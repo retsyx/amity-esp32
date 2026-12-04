@@ -2709,6 +2709,12 @@
 		(color 0 0 0 0)
 		(uuid "f83cc7da-854f-48d8-8293-7f5566c66d37")
 	)
+	(junction
+		(at 241.3 49.53)
+		(diameter 0)
+		(color 0 0 0 0)
+		(uuid "fc7a912b-9139-4a31-85d7-84c7978dce6e")
+	)
 	(no_connect
 		(at 132.08 88.9)
 		(uuid "0c83a784-342c-4654-8946-eb8002359d94")
@@ -3207,7 +3213,7 @@
 	)
 	(wire
 		(pts
-			(xy 217.17 49.53) (xy 265.43 49.53)
+			(xy 217.17 49.53) (xy 241.3 49.53)
 		)
 		(stroke
 			(width 0)
@@ -3244,6 +3250,16 @@
 			(type default)
 		)
 		(uuid "949835f9-4ed2-42eb-b954-e0ea8cd31d09")
+	)
+	(wire
+		(pts
+			(xy 241.3 49.53) (xy 265.43 49.53)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "9599bdd5-c127-43bf-b530-5bb31e10e1e2")
 	)
 	(wire
 		(pts
@@ -6573,6 +6589,83 @@
 			(project "hdmi"
 				(path "/d9471c7f-fc59-4490-a852-252dc0a6feaf"
 					(reference "R1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "power:PWR_FLAG")
+		(at 241.3 49.53 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board no)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "fa2cdad8-cf94-4eb2-88c7-268a4e0ca68f")
+		(property "Reference" "#FLG03"
+			(at 241.3 49.53 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "PWR_FLAG"
+			(at 241.3 45.72 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" ""
+			(at 241.3 49.53 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 241.3 49.53 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Special symbol for telling ERC where power comes from"
+			(at 241.3 49.53 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "3d9d2576-068e-4110-9760-c42f7117032f")
+		)
+		(instances
+			(project "hdmi"
+				(path "/d9471c7f-fc59-4490-a852-252dc0a6feaf"
+					(reference "#FLG03")
 					(unit 1)
 				)
 			)
