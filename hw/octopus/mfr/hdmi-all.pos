@@ -1,12 +1,12 @@
-### Footprint positions - created on 2026-12-04T11:08:44 ###
+### Footprint positions - created on 2026-12-04T11:19:28 ###
 ### Printed by KiCad version 10.0.6
 ## Unit = mm, Angle = deg.
 ## Side : All
 # Ref     Val                Package                                              PosX       PosY       Rot  Side
-C1        1uF                C_0603_1608Metric                                145.7750   -88.6000    0.0000  top
+C1        1uF                C_0603_1608Metric                                145.7750   -89.2000    0.0000  top
 D1        4148               D_0603_1608Metric                                162.5700   -94.7500   90.0000  top
 D2        4148               D_0603_1608Metric                                160.5300   -94.7500   90.0000  top
-D3        ESD3.3             D_SOD-923                                        145.4000   -87.0000  180.0000  top
+D3        ESD3.3             D_SOD-923                                        145.4000   -87.6000  180.0000  top
 D4        4148               D_0603_1608Metric                                178.3700   -94.7500   90.0000  top
 D5        4148               D_0603_1608Metric                                176.3300   -94.7500   90.0000  top
 D6        4148               D_0603_1608Metric                                155.4300   -87.2500  -90.0000  top
@@ -21,13 +21,13 @@ J1        E5J88-00AJG2-L     RJ45_Pulse_E5J88-00AJG2-L_Horizontal_EdgeMount   17
 J3        E5J88-00AJG2-L     RJ45_Pulse_E5J88-00AJG2-L_Horizontal_EdgeMount   155.4300   -75.6400    0.0000  top
 R1        27K                R_0603_1608Metric                                162.5700   -91.5000  -90.0000  top
 R2        27K                R_0603_1608Metric                                160.5300   -91.5000  -90.0000  top
-R3        10K                R_0603_1608Metric                                145.7750   -90.4000  180.0000  top
+R3        10K                R_0603_1608Metric                                145.7750   -91.0000  180.0000  top
 R4        27K                R_0603_1608Metric                                178.3700   -91.5000  -90.0000  top
 R5        27K                R_0603_1608Metric                                176.3300   -91.5000  -90.0000  top
 R6        27K                R_0603_1608Metric                                155.4300   -90.5000   90.0000  top
 R7        27K                R_0603_1608Metric                                157.4700   -90.5000   90.0000  top
 R8        27K                R_0603_1608Metric                                171.2300   -90.5000   90.0000  top
 R9        27K                R_0603_1608Metric                                173.2700   -90.5000   90.0000  top
-SW1       FW_RESET           SW_SPST_B3U-1000P                                141.7000   -90.4000    0.0000  top
+SW1       FW_RESET           SW_SPST_B3U-1000P                                141.7000   -91.0000    0.0000  top
 U1        XIAO-ESP32-S3-SMD  XIAO-ESP32-S3-SMD                                138.0370   -99.8900   90.0000  top
 ## End
