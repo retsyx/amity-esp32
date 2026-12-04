@@ -91,3 +91,4 @@ testbed-backups
 *_pcb.lck
 *_pro.lck
 *_sch.lck
+*.kicad_prl
