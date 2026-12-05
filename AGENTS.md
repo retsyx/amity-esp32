@@ -3,19 +3,12 @@
 ## General
 
 - Don't update this file unless explicity asked to do so.
-
 - This project is in early development. There is no need for backward compatibility with prior revisions of the software. This remains true as long as this instruction is in this file. Support only the current saved configuration format. When the software is more mature, this instruction will be replaced with an instruction to ensure backward compatibility between software revisions.
-
 - When working on a feature, don't change ancillary items that are not directly related to the feature. If in doubt, ask.
-
 - Don't babble in documents. Only update documents with information that is pertinent to the long term understanding of Amity's architecture and codebase.
-
 - Identify the actual invariant before “fixing” a race. Not every possible ordering is a bug.
-
 - Do not put internal protocol or build-profile terminology or descriptions into the UI or the top README.md.
-
-- Do not byline commits with co-authorship claims.
-
+- Do not byline commits with co-authorship claims. Don't talk about it.
 - When asked to make a change, make the change in a new temporary workspace, and commit the change to the current branch when done.
 
 ## Adapters
