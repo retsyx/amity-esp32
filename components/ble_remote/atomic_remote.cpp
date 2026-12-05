@@ -17,7 +17,28 @@ struct AtomicKey {
 // CouchClickerAtomic boards/shields/cca/cca.keymap, commit
 // 11b37040123b897e8d591d63446d87d770a79233. No d-pad activity aliases.
 // Consumer usages support equivalent standard-keyboard firmware builds.
+// Generic keyboards add number-row and keypad digits and media transport keys.
 constexpr AtomicKey keys[] = {
+    {0x07, 0x1e, RemoteButton::Digit1},    // 1-9, 0
+    {0x07, 0x1f, RemoteButton::Digit2},
+    {0x07, 0x20, RemoteButton::Digit3},
+    {0x07, 0x21, RemoteButton::Digit4},
+    {0x07, 0x22, RemoteButton::Digit5},
+    {0x07, 0x23, RemoteButton::Digit6},
+    {0x07, 0x24, RemoteButton::Digit7},
+    {0x07, 0x25, RemoteButton::Digit8},
+    {0x07, 0x26, RemoteButton::Digit9},
+    {0x07, 0x27, RemoteButton::Digit0},
+    {0x07, 0x59, RemoteButton::Digit1},    // Keypad 1-9, 0
+    {0x07, 0x5a, RemoteButton::Digit2},
+    {0x07, 0x5b, RemoteButton::Digit3},
+    {0x07, 0x5c, RemoteButton::Digit4},
+    {0x07, 0x5d, RemoteButton::Digit5},
+    {0x07, 0x5e, RemoteButton::Digit6},
+    {0x07, 0x5f, RemoteButton::Digit7},
+    {0x07, 0x60, RemoteButton::Digit8},
+    {0x07, 0x61, RemoteButton::Digit9},
+    {0x07, 0x62, RemoteButton::Digit0},
     {0x07, 0x28, RemoteButton::Select},    // Enter
     {0x07, 0x29, RemoteButton::Back},      // Escape
     {0x07, 0x3a, RemoteButton::Activity0}, // F1-F4
@@ -42,6 +63,10 @@ constexpr AtomicKey keys[] = {
     {0x0c, 0x46, RemoteButton::Back},
     {0x0c, 0x224, RemoteButton::Back},
     {0x0c, 0x223, RemoteButton::Home},
+    {0x0c, 0xb0, RemoteButton::Play},
+    {0x0c, 0xb1, RemoteButton::Pause},
+    {0x0c, 0xb7, RemoteButton::Stop},
+    {0x0c, 0xcd, RemoteButton::PlayPause},
     {0x0c, 0xe2, RemoteButton::Mute},
     {0x0c, 0xe9, RemoteButton::VolumeUp},
     {0x0c, 0xea, RemoteButton::VolumeDown},

@@ -42,7 +42,20 @@ const char *remote_button_name(RemoteButton button) {
     case RemoteButton::VolumeUp: return "Volume Up";
     case RemoteButton::VolumeDown: return "Volume Down";
     case RemoteButton::Mute: return "Mute";
+    case RemoteButton::Play: return "Play";
+    case RemoteButton::Stop: return "Stop";
+    case RemoteButton::Pause: return "Pause";
     case RemoteButton::PlayPause: return "Play/Pause";
+    case RemoteButton::Digit0: return "0";
+    case RemoteButton::Digit1: return "1";
+    case RemoteButton::Digit2: return "2";
+    case RemoteButton::Digit3: return "3";
+    case RemoteButton::Digit4: return "4";
+    case RemoteButton::Digit5: return "5";
+    case RemoteButton::Digit6: return "6";
+    case RemoteButton::Digit7: return "7";
+    case RemoteButton::Digit8: return "8";
+    case RemoteButton::Digit9: return "9";
     default: return "Unknown";
     }
 }

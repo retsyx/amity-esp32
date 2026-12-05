@@ -14,7 +14,7 @@
 
 using T = ble::RemoteCommandType;
 using Pair = std::pair<T, int>;
-enum class Key { Up, Down, Volume, Power, Shortcut, Right };
+enum class Key { Up, Down, Volume, Power, Shortcut, Right, Digit5 };
 struct Fixture {
     ble::RemoteProfile profile;
     std::vector<ble::RemoteCommand> events;
@@ -46,8 +46,8 @@ struct Fixture {
         siri.buttons(data, sizeof(data), at);
     }
     void key_at(Key key, bool down, ble::InputStamp at) {
-        constexpr uint16_t usages[] = {0x52, 0x51, 0x80, 0x66, 0x3a, 0x4f};
-        constexpr uint16_t bits[] = {0x200, 0x800, 2, 0x10, 8, 0x400};
+        constexpr uint16_t usages[] = {0x52, 0x51, 0x80, 0x66, 0x3a, 0x4f, 0x22};
+        constexpr uint16_t bits[] = {0x200, 0x800, 2, 0x10, 8, 0x400, 0};
         const auto i = static_cast<size_t>(key);
         if (profile == ble::RemoteProfile::Atomic) atomic.input(7, usages[i], down, at);
         else raw_siri(down ? mask | bits[i] : mask & ~bits[i], at);
@@ -600,7 +600,15 @@ static void siri_macro_lifecycle() {
                      {T::Press, 1}, {T::Release, 1}, {T::Activity, 0}});
 }
 
+static void keyboard_digit_presses_and_releases() {
+    Fixture f(ble::RemoteProfile::Atomic);
+    f.key(Key::Digit5, true, 100);
+    f.key(Key::Digit5, false, 200000);
+    f.expect({{T::Press, 0x25}, {T::Release, 0x25}});
+}
+
 int main() {
+    keyboard_digit_presses_and_releases();
     for (auto profile : {ble::RemoteProfile::Atomic, ble::RemoteProfile::Siri}) {
         held_state_changes(profile);
         activity_quarantine(profile);

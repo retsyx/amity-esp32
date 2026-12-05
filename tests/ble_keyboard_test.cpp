@@ -104,6 +104,16 @@ int main() {
     const uint16_t consumer[] = {0x30,0x41,0x42,0x43,0x44,0x45,0x46,0x224,0x223,0xe2,0xe9,0xea};
     const B consumer_keys[] = {B::Power,B::Select,B::Up,B::Down,B::Left,B::Right,B::Back,B::Back,B::Home,B::Mute,B::VolumeUp,B::VolumeDown};
     for (size_t i=0;i<sizeof(consumer)/sizeof(consumer[0]);++i) assert(ble::atomic_button(0x0c,consumer[i]) == consumer_keys[i]);
+    for (uint16_t i=0;i<10;++i) {
+        const auto digit=static_cast<B>(static_cast<uint16_t>(B::Digit0)+(i+1)%10);
+        assert(ble::atomic_button(7,0x1e + i) == digit && ble::atomic_button(7,0x59 + i) == digit);
+    }
+    const uint16_t media[] = {0xb0,0xb1,0xb7,0xcd};
+    const B media_keys[] = {B::Play,B::Pause,B::Stop,B::PlayPause};
+    for (size_t i=0;i<sizeof(media)/sizeof(media[0]);++i) assert(ble::atomic_button(0x0c,media[i]) == media_keys[i]);
+    assert(static_cast<uint16_t>(B::Digit0) == 0x20 && static_cast<uint16_t>(B::Digit9) == 0x29);
+    assert(static_cast<uint16_t>(B::Play) == 0x44 && static_cast<uint16_t>(B::Stop) == 0x45 && static_cast<uint16_t>(B::Pause) == 0x46);
+    assert(std::string(ble::remote_button_name(B::Digit7)) == "7" && std::string(ble::remote_button_name(B::Stop)) == "Stop");
     assert(!ble::atomic_button(7,0x04)); // Alphabetic keys unsupported.
     assert(!ble::atomic_button(7,0x3e)); // F5 is not an activity.
     assert(!ble::atomic_button(0x0c,0x28)); // Keyboard usages belong to their page.

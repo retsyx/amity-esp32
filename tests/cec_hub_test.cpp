@@ -305,6 +305,10 @@ static void playback_tests() {
     assert(t.contains(B, 8, {0x44, 0x44}) && !t.contains(B, 8, {0x44, 0x46}));
     context(h,"Source B"); t.sent.clear(); assert(press(h,0x61,"Source B"));
     assert(t.contains(B, 8, {0x44, 0x46}) && !t.contains(B, 8, {0x44, 0x44}));
+    // Digits and media transport keys belong to the source, never audio.
+    for (uint8_t key = 0x20; key <= 0x29; ++key) assert(!amity::Hub::audio_key(key));
+    for (const uint8_t key : {0x44, 0x45, 0x46, 0x61}) assert(!amity::Hub::audio_key(key));
+    t.sent.clear(); assert(press(h,0x25,"Source B")); assert(t.contains(B, 8, {0x44, 0x25}));
 }
 static void backpressure_tests(){
     const auto B=amity::BusSide::Back;
