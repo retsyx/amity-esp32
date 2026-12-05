@@ -118,6 +118,20 @@ int main() {
     const uint16_t cec_codes[] = {0x2a,0x30,0x31,0x44,0x45,0x46,0x47,0x48,0x49,0x4a,0x4b,0x4c};
     for (size_t i=0;i<sizeof(cec_codes)/sizeof(cec_codes[0]);++i) assert(static_cast<uint16_t>(cec_keys[i]) == cec_codes[i]);
     assert(ble::atomic_button(7,0x58) == B::Select && ble::atomic_button(7,0x63) == B::Dot);
+    const uint16_t keyboard_extra[] = {0x2a,0x4b,0x4e,0x75,0x76};
+    const B keyboard_extra_keys[] = {B::Clear,B::PageUp,B::PageDown,B::Help,B::Menu};
+    for (size_t i=0;i<sizeof(keyboard_extra)/sizeof(keyboard_extra[0]);++i)
+        assert(ble::atomic_button(7,keyboard_extra[i]) == keyboard_extra_keys[i]);
+    const uint16_t consumer_extra[] = {0x40,0x60,0x61,0x69,0x6a,0x6b,0x6c,0x83,0x8d,0x94,0x95};
+    const B consumer_extra_keys[] = {B::Menu,B::Siri,B::Subtitles,B::Red,B::Green,B::Blue,B::Yellow,
+                                     B::PreviousChannel,B::Guide,B::Back,B::Help};
+    for (size_t i=0;i<sizeof(consumer_extra)/sizeof(consumer_extra[0]);++i)
+        assert(ble::atomic_button(0x0c,consumer_extra[i]) == consumer_extra_keys[i]);
+    const B menu_keys[] = {B::Menu,B::Clear,B::PreviousChannel,B::Siri,B::Help,B::PageUp,B::PageDown,
+                           B::Subtitles,B::Guide,B::Blue,B::Red,B::Green,B::Yellow};
+    const uint16_t menu_codes[] = {0x0b,0x2c,0x32,0x35,0x36,0x37,0x38,0x51,0x53,0x71,0x72,0x73,0x74};
+    for (size_t i=0;i<sizeof(menu_codes)/sizeof(menu_codes[0]);++i) assert(static_cast<uint16_t>(menu_keys[i]) == menu_codes[i]);
+    assert(std::string(ble::remote_button_name(B::PreviousChannel)) == "Previous Channel");
     assert(std::string(ble::remote_button_name(B::Digit7)) == "7" && std::string(ble::remote_button_name(B::Stop)) == "Stop");
     assert(!ble::atomic_button(7,0x04)); // Alphabetic keys unsupported.
     assert(!ble::atomic_button(7,0x3e)); // F5 is not an activity.

@@ -55,6 +55,18 @@ const char *remote_button_name(RemoteButton button) {
     case RemoteButton::ChannelUp: return "Channel Up";
     case RemoteButton::ChannelDown: return "Channel Down";
     case RemoteButton::Dot: return ".";
+    case RemoteButton::Menu: return "Menu";
+    case RemoteButton::Clear: return "Clear";
+    case RemoteButton::PreviousChannel: return "Previous Channel";
+    case RemoteButton::Help: return "Help";
+    case RemoteButton::PageUp: return "Page Up";
+    case RemoteButton::PageDown: return "Page Down";
+    case RemoteButton::Subtitles: return "Subtitles";
+    case RemoteButton::Guide: return "Guide";
+    case RemoteButton::Red: return "Red";
+    case RemoteButton::Green: return "Green";
+    case RemoteButton::Yellow: return "Yellow";
+    case RemoteButton::Blue: return "Blue";
     case RemoteButton::Digit0: return "0";
     case RemoteButton::Digit1: return "1";
     case RemoteButton::Digit2: return "2";

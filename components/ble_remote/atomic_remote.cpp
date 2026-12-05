@@ -17,7 +17,7 @@ struct AtomicKey {
 // CouchClickerAtomic boards/shields/cca/cca.keymap, commit
 // 11b37040123b897e8d591d63446d87d770a79233. No d-pad activity aliases.
 // Consumer usages support equivalent standard-keyboard firmware builds.
-// Generic keyboards add number-row and keypad digits and media transport keys.
+// Generic keyboards add digits, navigation, colour and media transport keys.
 constexpr AtomicKey keys[] = {
     {0x07, 0x1e, RemoteButton::Digit1},    // 1-9, 0
     {0x07, 0x1f, RemoteButton::Digit2},
@@ -43,20 +43,26 @@ constexpr AtomicKey keys[] = {
     {0x07, 0x63, RemoteButton::Dot},       // Keypad .
     {0x07, 0x28, RemoteButton::Select},    // Enter
     {0x07, 0x29, RemoteButton::Back},      // Escape
+    {0x07, 0x2a, RemoteButton::Clear},     // Backspace
     {0x07, 0x3a, RemoteButton::Activity0}, // F1-F4
     {0x07, 0x3b, RemoteButton::Activity1},
     {0x07, 0x3c, RemoteButton::Activity2},
     {0x07, 0x3d, RemoteButton::Activity3},
     {0x07, 0x4a, RemoteButton::Home},
+    {0x07, 0x4b, RemoteButton::PageUp},
+    {0x07, 0x4e, RemoteButton::PageDown},
     {0x07, 0x4f, RemoteButton::Right},
     {0x07, 0x50, RemoteButton::Left},
     {0x07, 0x51, RemoteButton::Down},
     {0x07, 0x52, RemoteButton::Up},
     {0x07, 0x66, RemoteButton::Power},     // Keyboard Power
+    {0x07, 0x75, RemoteButton::Help},
+    {0x07, 0x76, RemoteButton::Menu},
     {0x07, 0x7f, RemoteButton::Mute},
     {0x07, 0x80, RemoteButton::VolumeUp},
     {0x07, 0x81, RemoteButton::VolumeDown},
     {0x0c, 0x30, RemoteButton::Power},
+    {0x0c, 0x40, RemoteButton::Menu},
     {0x0c, 0x41, RemoteButton::Select},
     {0x0c, 0x42, RemoteButton::Up},
     {0x0c, 0x43, RemoteButton::Down},
@@ -65,6 +71,16 @@ constexpr AtomicKey keys[] = {
     {0x0c, 0x46, RemoteButton::Back},
     {0x0c, 0x224, RemoteButton::Back},
     {0x0c, 0x223, RemoteButton::Home},
+    {0x0c, 0x60, RemoteButton::Siri},      // Info: Display Information
+    {0x0c, 0x61, RemoteButton::Subtitles},
+    {0x0c, 0x69, RemoteButton::Red},
+    {0x0c, 0x6a, RemoteButton::Green},
+    {0x0c, 0x6b, RemoteButton::Blue},
+    {0x0c, 0x6c, RemoteButton::Yellow},
+    {0x0c, 0x83, RemoteButton::PreviousChannel},
+    {0x0c, 0x8d, RemoteButton::Guide},
+    {0x0c, 0x94, RemoteButton::Back},      // Exit
+    {0x0c, 0x95, RemoteButton::Help},
     {0x0c, 0x9c, RemoteButton::ChannelUp},
     {0x0c, 0x9d, RemoteButton::ChannelDown},
     {0x0c, 0xb0, RemoteButton::Play},

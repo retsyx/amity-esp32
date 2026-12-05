@@ -13,12 +13,13 @@ enum class RemoteProfile { Atomic, Siri };
 // Logical buttons, independent of HID usages or wire bit order.
 enum class RemoteButton : uint16_t {
     Select = 0x00, Up = 0x01, Down = 0x02, Left = 0x03, Right = 0x04,
-    Home = 0x09, Back = 0x0d,
+    Home = 0x09, Menu = 0x0b, Back = 0x0d,
     Digit0 = 0x20, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
-    Dot = 0x2a, ChannelUp = 0x30, ChannelDown = 0x31, Siri = 0x35, Power = 0x40,
+    Dot = 0x2a, Clear = 0x2c, ChannelUp = 0x30, ChannelDown = 0x31, PreviousChannel = 0x32,
+    Siri = 0x35, Help = 0x36, PageUp = 0x37, PageDown = 0x38, Power = 0x40,
     VolumeUp = 0x41, VolumeDown = 0x42, Mute = 0x43, Play = 0x44, Stop = 0x45, Pause = 0x46,
     Record = 0x47, Rewind = 0x48, FastForward = 0x49, Eject = 0x4a, Next = 0x4b, Previous = 0x4c,
-    PlayPause = 0x61,
+    Subtitles = 0x51, Guide = 0x53, PlayPause = 0x61, Blue = 0x71, Red = 0x72, Green = 0x73, Yellow = 0x74,
     Activity0 = 0x100, Activity1, Activity2, Activity3,
 };
 // Log name of a non-activity button.
