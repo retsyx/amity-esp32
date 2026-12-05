@@ -49,6 +49,7 @@ struct Fixture {
         constexpr uint16_t usages[] = {0x52, 0x51, 0x80, 0x66, 0x3a, 0x4f, 0x22};
         constexpr uint16_t bits[] = {0x200, 0x800, 2, 0x10, 8, 0x400, 0};
         const auto i = static_cast<size_t>(key);
+        assert(profile == ble::RemoteProfile::Atomic || bits[i]); // Siri has no such button.
         if (profile == ble::RemoteProfile::Atomic) atomic.input(7, usages[i], down, at);
         else raw_siri(down ? mask | bits[i] : mask & ~bits[i], at);
     }
