@@ -39,6 +39,8 @@ constexpr AtomicKey keys[] = {
     {0x07, 0x60, RemoteButton::Digit8},
     {0x07, 0x61, RemoteButton::Digit9},
     {0x07, 0x62, RemoteButton::Digit0},
+    {0x07, 0x58, RemoteButton::Select},    // Keypad Enter
+    {0x07, 0x63, RemoteButton::Dot},       // Keypad .
     {0x07, 0x28, RemoteButton::Select},    // Enter
     {0x07, 0x29, RemoteButton::Back},      // Escape
     {0x07, 0x3a, RemoteButton::Activity0}, // F1-F4
@@ -63,9 +65,17 @@ constexpr AtomicKey keys[] = {
     {0x0c, 0x46, RemoteButton::Back},
     {0x0c, 0x224, RemoteButton::Back},
     {0x0c, 0x223, RemoteButton::Home},
+    {0x0c, 0x9c, RemoteButton::ChannelUp},
+    {0x0c, 0x9d, RemoteButton::ChannelDown},
     {0x0c, 0xb0, RemoteButton::Play},
     {0x0c, 0xb1, RemoteButton::Pause},
+    {0x0c, 0xb2, RemoteButton::Record},
+    {0x0c, 0xb3, RemoteButton::FastForward},
+    {0x0c, 0xb4, RemoteButton::Rewind},
+    {0x0c, 0xb5, RemoteButton::Next},
+    {0x0c, 0xb6, RemoteButton::Previous},
     {0x0c, 0xb7, RemoteButton::Stop},
+    {0x0c, 0xb8, RemoteButton::Eject},
     {0x0c, 0xcd, RemoteButton::PlayPause},
     {0x0c, 0xe2, RemoteButton::Mute},
     {0x0c, 0xe9, RemoteButton::VolumeUp},

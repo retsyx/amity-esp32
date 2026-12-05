@@ -15,8 +15,9 @@ enum class RemoteButton : uint16_t {
     Select = 0x00, Up = 0x01, Down = 0x02, Left = 0x03, Right = 0x04,
     Home = 0x09, Back = 0x0d,
     Digit0 = 0x20, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
-    Siri = 0x35, Power = 0x40,
+    Dot = 0x2a, ChannelUp = 0x30, ChannelDown = 0x31, Siri = 0x35, Power = 0x40,
     VolumeUp = 0x41, VolumeDown = 0x42, Mute = 0x43, Play = 0x44, Stop = 0x45, Pause = 0x46,
+    Record = 0x47, Rewind = 0x48, FastForward = 0x49, Eject = 0x4a, Next = 0x4b, Previous = 0x4c,
     PlayPause = 0x61,
     Activity0 = 0x100, Activity1, Activity2, Activity3,
 };

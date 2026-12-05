@@ -46,6 +46,15 @@ const char *remote_button_name(RemoteButton button) {
     case RemoteButton::Stop: return "Stop";
     case RemoteButton::Pause: return "Pause";
     case RemoteButton::PlayPause: return "Play/Pause";
+    case RemoteButton::Record: return "Record";
+    case RemoteButton::Rewind: return "Rewind";
+    case RemoteButton::FastForward: return "Fast Forward";
+    case RemoteButton::Eject: return "Eject";
+    case RemoteButton::Next: return "Next";
+    case RemoteButton::Previous: return "Previous";
+    case RemoteButton::ChannelUp: return "Channel Up";
+    case RemoteButton::ChannelDown: return "Channel Down";
+    case RemoteButton::Dot: return ".";
     case RemoteButton::Digit0: return "0";
     case RemoteButton::Digit1: return "1";
     case RemoteButton::Digit2: return "2";

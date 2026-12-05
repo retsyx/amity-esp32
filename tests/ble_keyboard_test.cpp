@@ -108,11 +108,16 @@ int main() {
         const auto digit=static_cast<B>(static_cast<uint16_t>(B::Digit0)+(i+1)%10);
         assert(ble::atomic_button(7,0x1e + i) == digit && ble::atomic_button(7,0x59 + i) == digit);
     }
-    const uint16_t media[] = {0xb0,0xb1,0xb7,0xcd};
-    const B media_keys[] = {B::Play,B::Pause,B::Stop,B::PlayPause};
+    const uint16_t media[] = {0x9c,0x9d,0xb0,0xb1,0xb2,0xb3,0xb4,0xb5,0xb6,0xb7,0xb8,0xcd};
+    const B media_keys[] = {B::ChannelUp,B::ChannelDown,B::Play,B::Pause,B::Record,B::FastForward,
+                            B::Rewind,B::Next,B::Previous,B::Stop,B::Eject,B::PlayPause};
     for (size_t i=0;i<sizeof(media)/sizeof(media[0]);++i) assert(ble::atomic_button(0x0c,media[i]) == media_keys[i]);
     assert(static_cast<uint16_t>(B::Digit0) == 0x20 && static_cast<uint16_t>(B::Digit9) == 0x29);
-    assert(static_cast<uint16_t>(B::Play) == 0x44 && static_cast<uint16_t>(B::Stop) == 0x45 && static_cast<uint16_t>(B::Pause) == 0x46);
+    const B cec_keys[] = {B::Dot,B::ChannelUp,B::ChannelDown,B::Play,B::Stop,B::Pause,
+                          B::Record,B::Rewind,B::FastForward,B::Eject,B::Next,B::Previous};
+    const uint16_t cec_codes[] = {0x2a,0x30,0x31,0x44,0x45,0x46,0x47,0x48,0x49,0x4a,0x4b,0x4c};
+    for (size_t i=0;i<sizeof(cec_codes)/sizeof(cec_codes[0]);++i) assert(static_cast<uint16_t>(cec_keys[i]) == cec_codes[i]);
+    assert(ble::atomic_button(7,0x58) == B::Select && ble::atomic_button(7,0x63) == B::Dot);
     assert(std::string(ble::remote_button_name(B::Digit7)) == "7" && std::string(ble::remote_button_name(B::Stop)) == "Stop");
     assert(!ble::atomic_button(7,0x04)); // Alphabetic keys unsupported.
     assert(!ble::atomic_button(7,0x3e)); // F5 is not an activity.

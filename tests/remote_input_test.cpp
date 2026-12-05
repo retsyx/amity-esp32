@@ -607,8 +607,19 @@ static void keyboard_digit_presses_and_releases() {
     f.expect({{T::Press, 0x25}, {T::Release, 0x25}});
 }
 
+static void keyboard_enter_keys_share_select() {
+    Fixture f(ble::RemoteProfile::Atomic);
+    f.atomic.input(7, 0x28, true, f.stamp(100));
+    f.atomic.input(7, 0x58, true, f.stamp(200));
+    f.atomic.input(7, 0x28, false, f.stamp(300));
+    f.expect({{T::Press, 0x00}}); // Keypad Enter still holds Select.
+    f.atomic.input(7, 0x58, false, f.stamp(400));
+    f.expect({{T::Press, 0x00}, {T::Release, 0x00}});
+}
+
 int main() {
     keyboard_digit_presses_and_releases();
+    keyboard_enter_keys_share_select();
     for (auto profile : {ble::RemoteProfile::Atomic, ble::RemoteProfile::Siri}) {
         held_state_changes(profile);
         activity_quarantine(profile);
