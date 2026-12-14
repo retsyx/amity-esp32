@@ -56,8 +56,11 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   resource/authentication lifetime, CLI/reporting and scan evidence/assertions.
 - `amity_harness/enrollment.py`: Pi Matter controller, factory-state checks,
   Wi-Fi enrollment and verification after the main's final reset.
-- `setup.py`: Pi software installation, deployment, reboot and readiness checks.
+- `setup.py`: Pi software installation, deployment, reboot, GitHub runner,
+  private credential prompts and readiness checks.
 - `run`: launches functional tests with the installed `.harness-python` runtime.
+- `run-suite`: the full functional suite under the bench lock, also run by the
+  manual **Bench tests** workflow; see [Full suite and bench CI](#full-suite-and-bench-ci).
 - `flash-duts`, `amity_harness/flashing.py`: USB-flash one application image onto every DUT.
 - `setup_runtime.py`, `runtime-requirements.txt`, `runtime-constraints.txt`: pinned USB,
   browser and HomeKit dependencies, with every transitive version fixed.
@@ -190,6 +193,35 @@ Rerunning the command updates the installation without creating
 duplicate adapters. Test scenarios still own their simulated equipment; setup
 does not create permanent CEC responders or configure DUTs.
 
+Setup also installs the pinned, checksum-verified GitHub Actions runner in the
+harness account's `~/actions-runner`. Once registered, the runner carries the
+`amity-bench` label, runs as a systemd service under the harness account, and
+finds the installation through `AMITY_HARNESS_ROOT` in its `.env`. The runner
+then updates itself. `--github-repo OWNER/REPO` overrides the repository taken
+from this checkout's GitHub `origin`; `--no-github-runner` skips the runner.
+
+After installation, setup asks on the operator's terminal for whatever
+authentication information the Pi lacks, then runs the full readiness check:
+
+- the bench Wi-Fi name and passphrase, asked once;
+- for `amity-dut` and `amity-dut-4`, the initial admin password and the Matter
+  setup PIN and discriminator (see [Main enrollment](#main-enrollment));
+- a runner registration token from the repository's **Settings → Actions →
+  Runners → New self-hosted runner** page, if the runner is not registered. A
+  blank entry skips registration.
+
+Secrets are not echoed and are confirmed by a second entry; they reach the Pi
+only over SSH standard input. Setup writes each missing file atomically with
+mode `0600` as the harness account and keeps existing files, so a rerun asks
+only for what is still missing. Without a terminal, setup lists what is missing
+and the readiness check fails as it would without `enrollment.json`.
+
+A self-hosted runner on a public repository must not run fork pull request
+workflows unreviewed: a fork could add a workflow that targets this runner,
+which has passwordless `sudo` on the bench LAN. Set **Settings → Actions →
+General → Fork pull request workflows** to require approval for all external
+contributors.
+
 Setup defaults to the SSH account's `~/amity/esp32` directory; `--root PATH` and
 `--ssh-port PORT` select another deployment directory or SSH port. Connect every
 DUT's USB data cable to the Pi before the readiness check.
@@ -202,18 +234,22 @@ sudo python3 cec-harness/setup.py
 
 Local installation exits with status `2` if a reboot is required. Reboot, then
 rerun the installation command to finish setup and check readiness. Add
-`--reboot` to reboot automatically; rerun installation afterward. To inspect an
-existing installation without deploying or changing anything:
+`--reboot` to reboot automatically; rerun installation afterward. Run from a
+terminal, local installation ends with the same prompts; registering the runner
+needs `--github-repo OWNER/REPO` when the Pi checkout has no GitHub `origin`.
+To inspect an existing installation without deploying or changing anything:
 
 ```sh
 python3 cec-harness/setup.py --check                 # on the Pi
 python3 cec-harness/setup.py --host pi@new-harness.local --check
 ```
 
-Setup installs infrastructure only. Supply the private bench Wi-Fi, factory
-Matter and initial administration credentials described below when running
-tests. These files and any optional firmware update bundle must be present on
-the Pi. The bench LAN must support IPv6 and multicast DNS, and the Pi must be
+`--check --without-credentials` skips the credential files. On the Pi, `python3
+cec-harness/setup.py --deploy ROOT` only replaces `ROOT`'s harness sources with
+this checkout's, as remote deployment does; it neither installs nor checks.
+
+The private credential files and any optional firmware update bundle must be
+present on the Pi. The bench LAN must support IPv6 and multicast DNS, and the Pi must be
 able to reach the DUT's HTTPS administration address. Functional execution
 needs no development computer once setup and file transfer are complete.
 
@@ -272,8 +308,8 @@ official SDK test attestation roots in `paa-root-certs/`. Its wheel cache is
 `.matter-wheels/`. These directories are at the repository root.
 `--verify-installed` checks the existing installation without changing files.
 
-Store the bench's factory enrollment credentials on the Pi in
-`~/.config/amity-harness/enrollment.json`, with mode `0600`:
+Setup's final prompts store the bench's factory enrollment credentials on the
+Pi in `~/.config/amity-harness/enrollment.json`, with mode `0600`:
 
 ```json
 {
@@ -299,6 +335,11 @@ contains the main's **provisioned initial** admin password:
 ```json
 {"admin_password": "replace-with-initial-admin-password"}
 ```
+
+Setup's prompts create `test-results/credentials/amity-dut.json` and, for the
+`_main4` variants, `test-results/credentials/amity-dut-4.json` and
+`test-results/credentials/amity-dut-4-enrollment.json` (the same Wi-Fi with
+`amity-dut-4`'s Matter values) under the repository root.
 
 The device must have an initial admin password; automatic preparation does not
 perform password onboarding. Factory reset regenerates the HTTPS certificate,
@@ -1518,6 +1559,36 @@ the runner aggregates preparation, scenarios and successful reset cleanup as
 described above. Each test bed contains its DUTs, components, scan evidence,
 CEC records and cleanup outcome. A failed run also includes an error. Test
 functions need no report-writing code.
+
+## Full suite and bench CI
+
+From the Pi's repository root, `./cec-harness/run-suite RESULTS IMAGES [--no-soak]`
+runs the full suite. IMAGES holds `amity-partition.bin` (image A),
+`amity-update-B.bin` and `amity-update-C.bin`: three distinct development-4T
+images built from one source. The suite holds the bench lock
+`test-results/functional/amity-bench.lock`, flashes A onto every DUT, then runs
+in order: CEC responder clearing, factory reset of every DUT, `enrollment`,
+`ble_keyboard`, `all` with the upgrade to B, `consortium_four_duts_main4` with
+the upgrade to C, the soak browser test and, only if every earlier stage
+passed, the soak. A failed stage factory-resets the bench and later stages still
+run. Standard output carries only stage results. RESULTS, under `test-results/`,
+keeps each stage's log and JSON report, the image checksums, `suite.log` (whose
+lines also record the Pi's Wi-Fi access point) and `exit`.
+
+```sh
+./cec-harness/run-suite test-results/functional/full-suite-1 firmware/
+```
+
+The **Bench tests** workflow runs the same suite on the `amity-bench` runner
+that setup registers. It starts only manually: **Actions → Bench tests → Run
+workflow**, with **soak** cleared to skip the soak. It builds the firmware,
+including the three bench images, then on the Pi takes the bench lock, deploys
+the checked-out harness into `AMITY_HARNESS_ROOT` with `setup.py --deploy`, runs
+the full readiness check and `run-suite` with results in
+`test-results/functional/ci-RUN-ATTEMPT/`. The public job log and summary show
+only stage results; evidence stays on the Pi. A run fails if the bench is
+locked. Deployment installs no software: if the readiness check fails, rerun
+`setup.py --host` from a development computer.
 
 ## Interactive use on amity-harness
 

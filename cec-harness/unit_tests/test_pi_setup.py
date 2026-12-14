@@ -75,7 +75,7 @@ class PiSetupTests(unittest.TestCase):
                 patch.object(setup, "install") as install, \
                 patch.object(setup, "run") as run:
             self.assertEqual(setup.main(["--check"]), 0)
-        check.assert_called_once_with(self.wiring)
+        check.assert_called_once_with(self.wiring, credentials=True)
         install.assert_not_called()
         run.assert_not_called()
 
@@ -124,14 +124,21 @@ class PiSetupTests(unittest.TestCase):
                 return SimpleNamespace(returncode=next(installs), stdout="")
             if remote == "cat /proc/sys/kernel/random/boot_id":
                 return SimpleNamespace(returncode=0, stdout=next(boot_ids) + "\n")
+            if remote.endswith("--credential-status"):
+                return SimpleNamespace(returncode=0, stdout='{"missing": ["admin:amity-dut-4"], "runner": "registered"}')
             return SimpleNamespace(returncode=0, stdout="")
 
         with patch.object(setup, "run", side_effect=run), \
                 patch.object(setup, "source_archive", return_value=b"source-archive") as archive, \
                 patch.object(setup.subprocess, "run") as deploy, \
-                patch.object(setup.time, "sleep"), redirect_stdout(io.StringIO()):
+                patch.object(setup.sys.stdin, "isatty", return_value=False), \
+                patch.object(setup.time, "sleep"), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(setup.main(["--host", "bench@new-harness.local"]), 0)
         self.assertEqual(sum(command.startswith("sudo -n python3") for command in commands), 3)
+        # Without a terminal, setup only reports missing credentials, then checks readiness.
+        self.assertEqual(commands[-2:], ["python3 -B /home/bench/amity/esp32/cec-harness/setup.py --credential-status",
+                                         "python3 -B /home/bench/amity/esp32/cec-harness/setup.py --check"])
+        self.assertIn("Missing private credentials: admin:amity-dut-4", output.getvalue())
         self.assertEqual(commands.count("sudo -n reboot"), 2)
         self.assertEqual(commands.count("cat /proc/sys/kernel/random/boot_id"), 4)
         archive.assert_called_once_with()
@@ -153,7 +160,7 @@ class PiSetupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "harness"
             expected = {"setup.py", "setup_matter.py", "setup_runtime.py", "run", "run.py", "fw-reset",
-                        "flash-duts", "README.md",
+                        "flash-duts", "run-suite", "README.md",
                         "TEST-HARNESS.md", "matter-requirements.txt",
                         "runtime-requirements.txt", "runtime-constraints.txt", "amity_harness/__init__.py",
                         "functional_tests/example.py", "unit_tests/test_example.py",
@@ -174,6 +181,7 @@ class PiSetupTests(unittest.TestCase):
                 target.write_text("source" if name in expected_assets else "private")
             (root / "run").chmod(0o755)
             (root / "flash-duts").chmod(0o755)
+            (root / "run-suite").chmod(0o755)
             external = Path(directory) / "private.py"
             external.write_text("never deploy")
             (root / "amity_harness/linked.py").symlink_to(external)
@@ -190,6 +198,7 @@ class PiSetupTests(unittest.TestCase):
                 self.assertTrue(all(contents.extractfile(item).read() == b"source" for item in members))
                 self.assertEqual(contents.getmember("cec-harness/run").mode & 0o777, 0o755)
                 self.assertEqual(contents.getmember("cec-harness/flash-duts").mode & 0o777, 0o755)
+                self.assertEqual(contents.getmember("cec-harness/run-suite").mode & 0o777, 0o755)
 
     @staticmethod
     def _archive(files):
@@ -343,6 +352,7 @@ class PiSetupTests(unittest.TestCase):
             with patch.object(setup, "BOOT", boot), patch.object(setup, "run", side_effect=run), \
                     patch.object(setup, "write_file", return_value=False), \
                     patch.object(setup, "retire_followers"), patch.object(setup, "configure_access"), \
+                    patch.object(setup, "install_actions_runner"), patch.object(setup, "maintain_runner"), \
                     patch("amity_harness.pi_cec_driver.ensure_driver", return_value=False), \
                     patch.object(setup, "awaiting_reboot", return_value=False), \
                     patch.object(setup.Path, "unlink"), \
@@ -354,7 +364,8 @@ class PiSetupTests(unittest.TestCase):
             self.assertIn("chromium", packages)
             invocations = [call.args for call in as_user.call_args_list]
             runtime = (self.account, [sys.executable, "-B", str(setup.HARNESS / "setup_runtime.py")])
-            readiness = (self.account, [sys.executable, "-B", str(setup.HARNESS / "setup.py"), "--check"])
+            readiness = (self.account, [sys.executable, "-B", str(setup.HARNESS / "setup.py"), "--check",
+                                        "--without-credentials"])
             self.assertIn(runtime, invocations)
             self.assertLess(invocations.index(runtime), invocations.index(readiness))
 
@@ -376,6 +387,7 @@ class PiSetupTests(unittest.TestCase):
             with patch.object(setup, "BOOT", boot), patch.object(setup, "run", side_effect=run), \
                     patch.object(setup, "write_file", return_value=False), \
                     patch.object(setup, "retire_followers"), patch.object(setup, "configure_access"), \
+                    patch.object(setup, "install_actions_runner"), patch.object(setup, "maintain_runner"), \
                     patch("amity_harness.pi_cec_driver.ensure_driver", return_value=False), \
                     patch.object(setup, "awaiting_reboot", return_value=False), \
                     patch.object(setup.Path, "unlink"), patch.object(setup, "as_user", side_effect=as_user), \
@@ -456,6 +468,7 @@ class PiSetupTests(unittest.TestCase):
                         patch.object(setup, "write_file", side_effect=write), \
                         patch.object(setup, "bluetooth_experimental", return_value=experimental), \
                         patch.object(setup, "retire_followers"), patch.object(setup, "configure_access"), \
+                    patch.object(setup, "install_actions_runner"), patch.object(setup, "maintain_runner"), \
                         patch("amity_harness.pi_cec_driver.ensure_driver", return_value=False), \
                         patch.object(setup, "awaiting_reboot", return_value=False), \
                         patch.object(setup.Path, "unlink"), \
@@ -693,6 +706,7 @@ class PiSetupTests(unittest.TestCase):
                     patch.object(setup, "run", side_effect=run), \
                     patch.object(setup, "write_file", side_effect=write), \
                     patch.object(setup, "retire_followers"), patch.object(setup, "configure_access"), \
+                    patch.object(setup, "install_actions_runner"), patch.object(setup, "maintain_runner"), \
                     patch("amity_harness.pi_cec_driver.ensure_driver", return_value=False), \
                     patch.object(setup, "as_user", return_value=SimpleNamespace(returncode=0)) as as_user, \
                     redirect_stdout(io.StringIO()):
@@ -700,13 +714,13 @@ class PiSetupTests(unittest.TestCase):
                 self.assertEqual(record.read_text(), "original-boot\n")
                 self.assertEqual(setup.install(self.account, self.wiring), setup.REBOOT_REQUIRED)
                 self.assertEqual(record.read_text(), "original-boot\n")
-                self.assertFalse(any(call.args[1][-1] == "--check" for call in as_user.call_args_list))
+                self.assertFalse(any("--check" in call.args[1] for call in as_user.call_args_list))
 
                 boot_id.write_text("new-boot\n")
                 self.assertFalse(setup.awaiting_reboot())
 
                 def failed_readiness(account, command, **kwargs):
-                    if command[-1] == "--check":
+                    if "--check" in command:
                         raise subprocess.CalledProcessError(1, command)
                     return SimpleNamespace(returncode=0)
 
@@ -717,7 +731,7 @@ class PiSetupTests(unittest.TestCase):
                 as_user.side_effect = None
                 self.assertEqual(setup.install(self.account, self.wiring), 0)
                 self.assertFalse(record.exists())
-                self.assertEqual(as_user.call_args.args[1][-1], "--check")
+                self.assertEqual(as_user.call_args.args[1][-2:], ["--check", "--without-credentials"])
 
     def test_atomic_write_retains_original_backup_and_repairs_unchanged_permissions(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -818,6 +832,414 @@ class PiSetupTests(unittest.TestCase):
                 setup.check_cec(self.wiring)
         self.assertEqual(raised.exception.errno, errno.EBUSY)
         closed.assert_called_once_with(7)
+
+
+class BenchCredentialAndRunnerTests(unittest.TestCase):
+    ENROLLMENT = {"wifi_ssid": "bench", "wifi_password": "bench passphrase",
+                  "matter_pin_code": 20202021, "matter_discriminator": 3840}
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        base = Path(self.directory.name)
+        self.home, self.root = base / "home", base / "amity" / "esp32"
+        self.home.mkdir()
+        harness = patch.object(setup, "HARNESS", self.root / "cec-harness")
+        harness.start()
+        self.addCleanup(harness.stop)
+        self.account = SimpleNamespace(pw_name="bench", pw_dir=str(self.home), pw_uid=1001, pw_gid=1001)
+
+    @staticmethod
+    def answers(*values):
+        """A prompt stub that records each prompt and returns queued answers."""
+        queue, prompts = list(values), []
+
+        def ask(prompt):
+            prompts.append(prompt)
+            return queue.pop(0)
+        ask.prompts = prompts
+        ask.queue = queue
+        return ask
+
+    def test_github_origin_parsing_accepts_ssh_and_https_forms_only(self):
+        for url in ("git@github.com:owner/amity-esp32.git", "git@github.com:owner/amity-esp32",
+                    "ssh://git@github.com/owner/amity-esp32.git", "https://github.com/owner/amity-esp32.git\n",
+                    "https://github.com/owner/amity-esp32/"):
+            with self.subTest(url=url):
+                self.assertEqual(setup.github_repository(url), "owner/amity-esp32")
+        for url in ("git@gitlab.com:owner/repo.git", "https://example.com/owner/repo", "owner/repo", ""):
+            with self.subTest(url=url):
+                self.assertIsNone(setup.github_repository(url))
+        self.assertEqual(setup.repository_argument("owner/amity-esp32"), "owner/amity-esp32")
+        for value in ("owner", "owner/repo.git", "owner/repo/extra", "https://github.com/owner/repo"):
+            with self.subTest(value=value), self.assertRaises(setup.argparse.ArgumentTypeError):
+                setup.repository_argument(value)
+
+    def test_local_deploy_replaces_sources_without_installing(self):
+        source = self.root.parent / "checkout" / "cec-harness"
+        (source / "amity_harness").mkdir(parents=True)
+        (source / "run.py").write_text("new")
+        (source / "amity_harness/__init__.py").write_text("new")
+        target = self.root.parent / "installed"
+        (target / "cec-harness/unit_tests").mkdir(parents=True)
+        (target / "cec-harness/unit_tests/test_removed.py").write_text("old")
+        (target / "test-results").mkdir()
+        (target / "test-results/kept.json").write_text("kept")
+        with patch.object(setup, "HARNESS", source), patch.object(setup.os, "geteuid", return_value=1001), \
+                patch.object(setup, "validate_platform") as platform_check, \
+                patch.object(setup, "install") as install, redirect_stdout(io.StringIO()):
+            self.assertEqual(setup.main(["--deploy", str(target)]), 0)
+        platform_check.assert_not_called()
+        install.assert_not_called()
+        self.assertEqual({str(path.relative_to(target)) for path in target.rglob("*") if path.is_file()},
+                         {"cec-harness/run.py", "cec-harness/amity_harness/__init__.py", "test-results/kept.json"})
+
+    def test_local_deploy_rejects_root_relative_paths_and_other_operations(self):
+        for argv, euid in ((["--deploy", "relative/root"], 1001), (["--deploy", "/tmp/root"], 0),
+                           (["--deploy", "/tmp/root", "--host", "bench@new-harness.local"], 1001),
+                           (["--deploy", "/tmp/root", "--check"], 1001),
+                           (["--without-credentials"], 1001)):
+            with self.subTest(argv=argv), patch.object(setup.os, "geteuid", return_value=euid), \
+                    patch.object(setup.subprocess, "run") as deploy, patch.object(setup, "remote") as remote, \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                self.assertEqual(setup.main(argv), 1)
+            deploy.assert_not_called()
+            remote.assert_not_called()
+
+    def test_credential_status_lists_missing_files_and_runner_state(self):
+        files = setup.credential_files(self.root, self.home)
+        self.assertEqual({key: str(path) for key, path in files.items()}, {
+            "admin:amity-dut": str(self.root / "test-results/credentials/amity-dut.json"),
+            "enrollment:amity-dut": str(self.home / ".config/amity-harness/enrollment.json"),
+            "admin:amity-dut-4": str(self.root / "test-results/credentials/amity-dut-4.json"),
+            "enrollment:amity-dut-4": str(self.root / "test-results/credentials/amity-dut-4-enrollment.json")})
+        files["admin:amity-dut"].parent.mkdir(parents=True)
+        files["admin:amity-dut"].write_text("{}")
+        runner = self.home / "actions-runner"
+        self.assertEqual(setup.credential_status(self.home, True),
+                         {"missing": ["enrollment:amity-dut", "admin:amity-dut-4", "enrollment:amity-dut-4"],
+                          "runner": "absent"})
+        runner.mkdir()
+        (runner / "config.sh").write_text("")
+        self.assertEqual(setup.credential_status(self.home, True)["runner"], "unregistered")
+        (runner / ".runner").write_text("{}")
+        self.assertEqual(setup.credential_status(self.home, True)["runner"], "registered")
+        self.assertEqual(setup.credential_status(self.home, False)["runner"], "disabled")
+
+    def test_stored_credentials_are_private_new_files_and_existing_files_are_kept(self):
+        files = setup.credential_files(self.root, self.home)
+        files["admin:amity-dut"].parent.mkdir(parents=True)
+        files["admin:amity-dut"].write_text("previous")
+        values = {"admin:amity-dut": {"admin_password": "replaced"},
+                  "admin:amity-dut-4": {"admin_password": "initial password"},
+                  "enrollment:amity-dut": self.ENROLLMENT,
+                  "enrollment:amity-dut-4": {**self.ENROLLMENT, "matter_discriminator": 1234}}
+        with redirect_stdout(io.StringIO()) as output:
+            setup.store_credentials(values, self.home)
+        self.assertNotIn("initial password", output.getvalue())
+        self.assertEqual(files["admin:amity-dut"].read_text(), "previous")
+        self.assertEqual(json.loads(files["admin:amity-dut-4"].read_text()), {"admin_password": "initial password"})
+        self.assertEqual(json.loads(files["enrollment:amity-dut"].read_text()), self.ENROLLMENT)
+        self.assertEqual(json.loads(files["enrollment:amity-dut-4"].read_text())["matter_discriminator"], 1234)
+        for key in ("admin:amity-dut-4", "enrollment:amity-dut", "enrollment:amity-dut-4"):
+            self.assertEqual(stat.S_IMODE(files[key].stat().st_mode), 0o600)
+        for directory in (self.home / ".config", self.home / ".config/amity-harness"):
+            self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
+        self.assertFalse(any(path.name.startswith(".amity-") for path in files["admin:amity-dut"].parent.iterdir()))
+        # The readers accept what setup writes.
+        with patch("amity_harness.enrollment.DEFAULT_CREDENTIALS", str(files["enrollment:amity-dut"])):
+            setup.check_enrollment_credentials()
+
+    def test_invalid_or_unknown_credentials_write_nothing(self):
+        for values in ({"enrollment:amity-dut": {**self.ENROLLMENT, "wifi_password": "short"},
+                        "admin:amity-dut": {"admin_password": "valid"}},
+                       {"admin:amity-dut": {"admin_password": ""}},
+                       {"admin:amity-dut": {"admin_password": "valid", "extra": 1}},
+                       {"admin:amity-dut-2": {"admin_password": "valid"}}, ["admin:amity-dut"]):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                setup.store_credentials(values, self.home)
+        self.assertFalse((self.root / "test-results").exists())
+        self.assertFalse((self.home / ".config").exists())
+
+    def test_store_dispatch_reads_stdin_as_the_harness_account_only(self):
+        document = json.dumps({"admin:amity-dut": {"admin_password": "from stdin"}})
+        with patch.object(setup.os, "geteuid", return_value=0), patch.object(setup, "store_credentials") as store, \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(setup.main(["--store-credentials"]), 1)
+        store.assert_not_called()
+        with patch.object(setup.os, "geteuid", return_value=1001), patch.object(setup.sys, "stdin", io.StringIO(document)), \
+                patch.object(setup, "store_credentials") as store:
+            self.assertEqual(setup.main(["--store-credentials"]), 0)
+        self.assertEqual(store.call_args.args[0], json.loads(document))
+
+    def test_prompts_ask_wifi_once_confirm_secrets_and_never_echo_them(self):
+        ask = self.answers("bench", "3840", "1234")
+        secret = self.answers("admin one", "admin one",
+                              "short",                                # rejected before its repeat
+                              "bench passphrase", "other passphrase",  # mismatched repeat
+                              "bench passphrase", "bench passphrase",
+                              "20202021", "20202021",
+                              "secret four", "secret four",
+                              "12ab", "20202022", "20202022")
+        missing = ["admin:amity-dut", "enrollment:amity-dut", "admin:amity-dut-4", "enrollment:amity-dut-4"]
+        with redirect_stdout(io.StringIO()) as output:
+            values = setup.collect_credentials(missing, ask=ask, ask_secret=secret)
+        self.assertEqual(values, {
+            "admin:amity-dut": {"admin_password": "admin one"},
+            "enrollment:amity-dut": self.ENROLLMENT,
+            "admin:amity-dut-4": {"admin_password": "secret four"},
+            "enrollment:amity-dut-4": {**self.ENROLLMENT, "matter_pin_code": 20202022, "matter_discriminator": 1234}})
+        self.assertEqual(sum("Wi-Fi network name" in prompt for prompt in ask.prompts), 1)
+        self.assertEqual(sum(prompt.startswith("Bench Wi-Fi passphrase") for prompt in secret.prompts), 3)
+        self.assertEqual(ask.queue + secret.queue, [])
+        printed = output.getvalue()
+        self.assertIn("passphrase", printed)
+        self.assertIn("The entries differ", printed)
+        self.assertIn("Enter a whole number", printed)
+        for value in ("admin one", "short", "bench passphrase", "other passphrase", "20202021", "12ab"):
+            self.assertNotIn(value, printed)
+
+    def test_prompts_ask_only_for_missing_entries_and_cancel_cleanly(self):
+        ask, secret = self.answers(), self.answers("only admin", "only admin")
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(setup.collect_credentials(["admin:amity-dut-4"], ask=ask, ask_secret=secret),
+                             {"admin:amity-dut-4": {"admin_password": "only admin"}})
+        self.assertEqual(ask.prompts, [])
+
+        def closed(prompt):
+            raise EOFError
+        with self.assertRaisesRegex(ValueError, "cancelled"):
+            setup.collect_credentials(["admin:amity-dut"], ask=closed, ask_secret=closed)
+
+    def test_finish_registers_a_runner_once_a_token_is_entered(self):
+        registered, stored = [], []
+        status = {"missing": ["admin:amity-dut"], "runner": "unregistered"}
+        secret = self.answers("admin", "admin", "  AAAATOKEN1234  ")
+        with redirect_stdout(io.StringIO()) as output:
+            setup.finish(status, lambda: "owner/amity-esp32", store=stored.append,
+                         register=lambda repository, token: registered.append((repository, token)),
+                         interactive=True, ask=self.answers(), ask_secret=secret)
+        self.assertEqual(stored, [{"admin:amity-dut": {"admin_password": "admin"}}])
+        self.assertEqual(registered, [("owner/amity-esp32", "AAAATOKEN1234")])
+        printed = output.getvalue()
+        self.assertIn("https://github.com/owner/amity-esp32/settings/actions/runners/new", printed)
+        self.assertIn("Require approval for all external contributors", printed)
+        self.assertNotIn("AAAATOKEN1234", printed)
+        self.assertNotIn("not registered", printed)
+
+    def test_finish_without_a_terminal_or_token_only_reports_what_remains(self):
+        status = {"missing": ["enrollment:amity-dut"], "runner": "unregistered"}
+        repository = unittest.mock.Mock(return_value="owner/amity-esp32")
+        with redirect_stdout(io.StringIO()) as output:
+            setup.finish(status, repository, store=self.fail, register=self.fail, interactive=False)
+        self.assertIn("Missing private credentials: enrollment:amity-dut", output.getvalue())
+        self.assertIn("runner is not registered", output.getvalue())
+        repository.assert_not_called()
+        with redirect_stdout(io.StringIO()) as output:
+            setup.finish({"missing": [], "runner": "unregistered"}, repository, store=self.fail,
+                         register=self.fail, interactive=True, ask_secret=self.answers(""))
+        self.assertIn("runner is not registered", output.getvalue())
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "--github-repo"):
+            setup.finish({"missing": [], "runner": "unregistered"}, lambda: None, store=self.fail,
+                         register=self.fail, interactive=True)
+
+    def test_remote_finish_sends_secrets_only_on_ssh_stdin(self):
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append((command, kwargs.get("input")))
+            if command[-1].endswith("--credential-status"):
+                return SimpleNamespace(returncode=0, stdout=json.dumps(
+                    {"missing": ["admin:amity-dut"], "runner": "unregistered"}))
+            return SimpleNamespace(returncode=0, stdout="")
+
+        ssh = setup.ssh_command("bench@new-harness.local")
+        command = ["python3", "-B", "/home/bench/amity/esp32/cec-harness/setup.py"]
+        args = setup.argparse.Namespace(no_github_runner=False, github_repo="owner/amity-esp32")
+        with patch.object(setup, "run", side_effect=run), \
+                patch.object(setup.sys.stdin, "isatty", return_value=True), \
+                patch.object(setup.getpass, "getpass", side_effect=["admin secret", "admin secret", "TOKEN123456"]), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(setup.finish_remote(ssh, command, args), 0)
+        remote = [call[0][-1] for call in calls]
+        self.assertEqual(remote, [
+            "python3 -B /home/bench/amity/esp32/cec-harness/setup.py --credential-status",
+            "python3 -B /home/bench/amity/esp32/cec-harness/setup.py --store-credentials",
+            "sudo -n python3 -B /home/bench/amity/esp32/cec-harness/setup.py --register-runner owner/amity-esp32",
+            "python3 -B /home/bench/amity/esp32/cec-harness/setup.py --check"])
+        self.assertEqual(json.loads(calls[1][1]), {"admin:amity-dut": {"admin_password": "admin secret"}})
+        self.assertEqual(calls[2][1], "TOKEN123456\n")
+        self.assertFalse(any(secret in " ".join(call[0]) for call in calls for secret in ("admin secret", "TOKEN123456")))
+        self.assertTrue(all("StrictHostKeyChecking=yes" in call[0] for call in calls))
+
+    def test_runner_registration_passes_the_token_only_in_the_environment(self):
+        runner = self.home / "actions-runner"
+        runner.mkdir()
+        (runner / "config.sh").write_text("")
+        with patch.object(setup, "as_user") as as_user, patch.object(setup, "maintain_runner") as maintain, \
+                patch.object(setup.socket, "gethostname", return_value="amity-harness"), \
+                redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "token is required"):
+                setup.register_runner(self.account, "owner/amity-esp32", "")
+            setup.register_runner(self.account, "owner/amity-esp32", "TOKEN123456")
+        command, kwargs = as_user.call_args.args[1], as_user.call_args.kwargs
+        self.assertEqual(command, [str(runner / "config.sh"), "--unattended", "--url",
+                                   "https://github.com/owner/amity-esp32", "--labels", "amity-bench",
+                                   "--name", "amity-harness", "--replace"])
+        self.assertNotIn("TOKEN123456", " ".join(command))
+        self.assertEqual(kwargs["env"]["ACTIONS_RUNNER_INPUT_TOKEN"], "TOKEN123456")
+        self.assertEqual(kwargs["cwd"], runner)
+        maintain.assert_called_once_with(self.account)
+        (runner / ".runner").write_text("{}")
+        as_user.reset_mock()
+        with patch.object(setup, "as_user") as as_user, patch.object(setup, "maintain_runner"):
+            setup.register_runner(self.account, "owner/amity-esp32", "")
+        as_user.assert_not_called()
+
+    def test_register_dispatch_requires_root_and_reads_the_token_from_stdin(self):
+        with patch.object(setup.os, "geteuid", return_value=1001), patch.object(setup, "register_runner") as register, \
+                redirect_stderr(io.StringIO()):
+            self.assertEqual(setup.main(["--register-runner", "owner/amity-esp32"]), 1)
+        register.assert_not_called()
+        with patch.object(setup.os, "geteuid", return_value=0), patch.object(setup.sys, "stdin", io.StringIO("TOKEN\n")), \
+                patch.object(setup, "account_for", return_value=self.account), \
+                patch.object(setup, "register_runner") as register:
+            self.assertEqual(setup.main(["--register-runner", "owner/amity-esp32"]), 0)
+        register.assert_called_once_with(self.account, "owner/amity-esp32", "TOKEN")
+
+    def test_runner_service_is_installed_once_and_restarted_only_when_the_root_changes(self):
+        runner = self.home / "actions-runner"
+        runner.mkdir()
+        (runner / ".runner").write_text("{}")
+        (runner / ".env").write_text("LANG=C.UTF-8\n")
+        with patch.object(setup, "run") as run, patch.object(setup.os, "chown") as chown:
+            setup.maintain_runner(self.account)
+            self.assertEqual([call.args[0] for call in run.call_args_list],
+                             [[str(runner / "svc.sh"), "install", "bench"], [str(runner / "svc.sh"), "start"]])
+            self.assertTrue(all(call.kwargs["cwd"] == runner for call in run.call_args_list))
+            self.assertEqual((runner / ".env").read_text(), f"LANG=C.UTF-8\nAMITY_HARNESS_ROOT={self.root}\n")
+            chown.assert_called_with(runner / ".env", 1001, 1001)
+            unit = "actions.runner.owner-amity-esp32.amity-harness.service"
+            (runner / ".service").write_text(unit + "\n")
+            run.reset_mock()
+            setup.maintain_runner(self.account)
+            run.assert_called_once_with(["systemctl", "start", unit])
+            run.reset_mock()
+            with patch.object(setup, "HARNESS", self.root.parent / "moved" / "cec-harness"):
+                setup.maintain_runner(self.account)
+            run.assert_called_once_with(["systemctl", "restart", unit])
+            self.assertEqual((runner / ".env").read_text(),
+                             f"LANG=C.UTF-8\nAMITY_HARNESS_ROOT={self.root.parent / 'moved'}\n")
+            (runner / ".service").write_text("evil.service; reboot\n")
+            with self.assertRaisesRegex(ValueError, "service name"):
+                setup.maintain_runner(self.account)
+        (runner / ".runner").unlink()
+        with patch.object(setup, "run") as run:
+            setup.maintain_runner(self.account)
+        run.assert_not_called()
+
+    def test_runner_download_must_match_the_pinned_checksum_before_unpacking(self):
+        payload = b"runner archive"
+        with patch.object(setup.urllib.request, "urlopen", return_value=io.BytesIO(payload)), \
+                patch.object(setup, "as_user") as as_user, patch.object(setup, "run") as run, \
+                redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                setup.install_actions_runner(self.account)
+        as_user.assert_not_called()
+        run.assert_not_called()
+        runner = self.home / "actions-runner"
+
+        def unpack(account, command, **kwargs):
+            if command[0] == "mkdir":
+                runner.mkdir(parents=True, exist_ok=True)
+            elif command[0] == "tar":
+                self.assertEqual(Path(command[2]).read_bytes(), payload)
+                (runner / "config.sh").write_text("")
+            return SimpleNamespace(returncode=0)
+
+        with patch.object(setup, "RUNNER_SHA256", hashlib.sha256(payload).hexdigest()), \
+                patch.object(setup.urllib.request, "urlopen", side_effect=lambda *args, **kwargs: io.BytesIO(payload)) \
+                as download, patch.object(setup, "as_user", side_effect=unpack) as as_user, \
+                patch.object(setup, "run") as run, patch.object(setup.os, "chown"), redirect_stdout(io.StringIO()):
+            self.assertTrue(setup.install_actions_runner(self.account))
+            self.assertEqual([call.args[1][:2] for call in as_user.call_args_list],
+                             [["mkdir", "-p"], ["tar", "-xzf"]])
+            self.assertEqual(as_user.call_args.args[1][-2:], ["-C", str(runner)])
+            run.assert_called_once_with([str(runner / "bin/installdependencies.sh")])
+            # A current unpacked release, or any registered runner, is left alone.
+            self.assertFalse(setup.install_actions_runner(self.account))
+            (runner / setup.RUNNER_MARKER).write_text("older\n")
+            (runner / ".runner").write_text("{}")
+            self.assertFalse(setup.install_actions_runner(self.account))
+            self.assertEqual(download.call_count, 1)
+
+    def test_install_skips_the_runner_when_disabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            boot = Path(directory)
+            (boot / "config.txt").write_text("[all]\n")
+
+            def run(command, **kwargs):
+                if command[0] == "dtc":
+                    Path(command[command.index("-o") + 1]).write_bytes(b"compiled overlay")
+                return SimpleNamespace(returncode=0, stdout="")
+
+            for enabled in (True, False):
+                with self.subTest(enabled=enabled), patch.object(setup, "BOOT", boot), \
+                        patch.object(setup, "run", side_effect=run), \
+                        patch.object(setup, "write_file", return_value=False), \
+                        patch.object(setup, "retire_followers"), patch.object(setup, "configure_access"), \
+                        patch.object(setup, "install_actions_runner") as runner, \
+                        patch.object(setup, "maintain_runner") as maintain, \
+                        patch("amity_harness.pi_cec_driver.ensure_driver", return_value=False), \
+                        patch.object(setup, "awaiting_reboot", return_value=False), patch.object(setup.Path, "unlink"), \
+                        patch.object(setup, "install_hci_python"), \
+                        patch.object(setup, "as_user", return_value=SimpleNamespace(returncode=0)), \
+                        redirect_stdout(io.StringIO()):
+                    self.assertEqual(setup.install(self.account, Wiring.from_markdown(), runner=enabled), 0)
+                self.assertEqual(runner.call_count, int(enabled))
+                self.assertEqual(maintain.call_count, int(enabled))
+
+    def test_remote_installation_forwards_no_runner_and_check_options(self):
+        commands = []
+
+        def run(command, **kwargs):
+            commands.append(command[-1])
+            if len(commands) == 1:
+                return SimpleNamespace(returncode=0, stdout='{"home":"/home/bench","boot":"original"}')
+            if command[-1].endswith("--credential-status --no-github-runner"):
+                return SimpleNamespace(returncode=0, stdout='{"missing": [], "runner": "disabled"}')
+            return SimpleNamespace(returncode=0, stdout="")
+
+        with patch.object(setup, "run", side_effect=run), patch.object(setup, "source_archive", return_value=b""), \
+                patch.object(setup.subprocess, "run"), patch.object(setup.sys.stdin, "isatty", return_value=True), \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(setup.main(["--host", "bench@new-harness.local", "--no-github-runner"]), 0)
+        self.assertIn("sudo -n python3 -B /home/bench/amity/esp32/cec-harness/setup.py --no-github-runner", commands)
+        self.assertEqual(commands[-1], "python3 -B /home/bench/amity/esp32/cec-harness/setup.py --check")
+        commands.clear()
+        with patch.object(setup, "run", side_effect=run):
+            self.assertEqual(setup.main(["--host", "bench@new-harness.local", "--check", "--without-credentials"]), 0)
+        self.assertEqual(commands[-1],
+                         "python3 -B /home/bench/amity/esp32/cec-harness/setup.py --check --without-credentials")
+
+    def test_local_installation_prompts_then_checks_as_the_harness_account(self):
+        wiring = Wiring.from_markdown()
+        with patch.object(setup, "validate_platform"), patch.object(setup.Wiring, "from_markdown", return_value=wiring), \
+                patch.object(setup, "account_for", return_value=self.account), \
+                patch.object(setup.os, "geteuid", return_value=0), \
+                patch.object(setup, "install", return_value=0) as install, \
+                patch.object(setup.sys.stdin, "isatty", return_value=True), \
+                patch.object(setup.getpass, "getpass", side_effect=["admin", "admin"]), \
+                patch.object(setup, "credential_status", return_value={"missing": ["admin:amity-dut"],
+                                                                      "runner": "registered"}), \
+                patch.object(setup, "as_user", return_value=SimpleNamespace(returncode=0)) as as_user, \
+                redirect_stdout(io.StringIO()):
+            self.assertEqual(setup.main([]), 0)
+        install.assert_called_once_with(self.account, wiring, runner=True)
+        store, check = as_user.call_args_list
+        self.assertEqual(store.args[1][-1], "--store-credentials")
+        self.assertEqual(json.loads(store.kwargs["input"]), {"admin:amity-dut": {"admin_password": "admin"}})
+        self.assertEqual(check.args[1][-1], "--check")
 
 
 if __name__ == "__main__":
