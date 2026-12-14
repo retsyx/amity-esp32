@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import ctypes
 import fcntl
+import getpass
 import glob
 import hashlib
 import inspect
@@ -16,11 +17,13 @@ import platform
 import pwd
 import re
 import shlex
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import urllib.request
 
 from amity_harness.pi_boot import boot_config, overlay_source
 from amity_harness.wiring import Wiring
@@ -45,6 +48,22 @@ RUNTIME_PYTHON = HARNESS.parent / ".harness-python/bin/python"
 # the BLE keyboard's raw HCI link-drop helper.
 HCI_PYTHON = HARNESS.parent / ".harness-python/bin/python-hci"
 CAP_NET_RAW = 13
+# GitHub Actions runner for the bench workflow. Setup installs this pinned
+# release once; a registered runner then updates itself.
+RUNNER_VERSION = "2.339.0"
+RUNNER_URL = ("https://github.com/actions/runner/releases/download/"
+              f"v{RUNNER_VERSION}/actions-runner-linux-arm64-{RUNNER_VERSION}.tar.gz")
+RUNNER_SHA256 = "e129f0ffb318df105d5bfe077981e1e064fda500be5e9f115574f490d0e21429"
+RUNNER_LABEL = "amity-bench"
+RUNNER_MARKER = ".amity-runner-archive"
+# The default main and the main of the explicit _main4 variants (run.py
+# main_duts). Setup runs on system Python without the functional-test runtime,
+# so it cannot import run.py.
+BENCH_MAINS = ("amity-dut", "amity-dut-4")
+APPROVAL_WARNING = (
+    "In a public repository, set Settings -> Actions -> General -> fork pull request workflows to "
+    "\"Require approval for all external contributors\". Otherwise a fork pull request can add a "
+    "workflow that runs on this bench runner, which has passwordless sudo on the bench LAN.")
 
 
 def run(command, **kwargs):
@@ -198,7 +217,91 @@ def configure_access(account):
     run(["udevadm", "settle"])
 
 
-def install(account, wiring):
+def runner_directory(home):
+    return Path(home) / "actions-runner"
+
+
+def runner_state(home):
+    directory = runner_directory(home)
+    if not (directory / "config.sh").is_file():
+        return "absent"
+    return "registered" if (directory / ".runner").is_file() else "unregistered"
+
+
+def install_actions_runner(account):
+    """Unpack the pinned, checksum-verified runner once, as the harness account."""
+    directory = runner_directory(account.pw_dir)
+    marker = directory / RUNNER_MARKER
+    if (directory / ".runner").is_file() or (
+            (directory / "config.sh").is_file() and marker.is_file()
+            and marker.read_text().strip() == RUNNER_SHA256):
+        return False
+    print("Installing the GitHub Actions runner", flush=True)
+    with tempfile.TemporaryDirectory(prefix="amity-runner-") as staging:
+        archive = Path(staging) / "actions-runner.tar.gz"
+        digest = hashlib.sha256()
+        with urllib.request.urlopen(RUNNER_URL, timeout=60) as response, archive.open("wb") as output:
+            for chunk in iter(lambda: response.read(1 << 20), b""):
+                digest.update(chunk)
+                output.write(chunk)
+        if digest.hexdigest() != RUNNER_SHA256:
+            raise ValueError("The GitHub runner download does not match its pinned checksum")
+        os.chmod(staging, 0o755)
+        os.chmod(archive, 0o644)
+        as_user(account, ["mkdir", "-p", str(directory)])
+        as_user(account, ["tar", "-xzf", str(archive), "-C", str(directory)])
+    run([str(directory / "bin/installdependencies.sh")])
+    write_file(marker, RUNNER_SHA256 + "\n")
+    os.chown(marker, account.pw_uid, account.pw_gid)
+    return True
+
+
+def runner_environment(account, directory):
+    """Tell bench jobs where this harness is installed."""
+    path = directory / ".env"
+    lines = path.read_text().splitlines() if path.is_file() else []
+    updated = [line for line in lines if not line.startswith("AMITY_HARNESS_ROOT=")]
+    updated.append(f"AMITY_HARNESS_ROOT={HARNESS.parent}")
+    if updated == lines:
+        return False
+    write_file(path, "\n".join(updated) + "\n")
+    os.chown(path, account.pw_uid, account.pw_gid)
+    return True
+
+
+def maintain_runner(account):
+    """Keep a registered runner's service installed, running and pointed at this root."""
+    directory = runner_directory(account.pw_dir)
+    if not (directory / ".runner").is_file():
+        return
+    changed = runner_environment(account, directory)
+    service = directory / ".service"
+    if not service.is_file():
+        run([str(directory / "svc.sh"), "install", account.pw_name], cwd=directory)
+        run([str(directory / "svc.sh"), "start"], cwd=directory)
+        return
+    unit = service.read_text().strip()
+    if not re.fullmatch(r"actions\.runner\.[A-Za-z0-9_.-]+\.service", unit):
+        raise ValueError("Unexpected GitHub runner service name; reinstall the runner service")
+    run(["systemctl", "restart" if changed else "start", unit])
+
+
+def register_runner(account, repository, token):
+    """Register the runner with the bench label; the token reaches it only by environment."""
+    directory = runner_directory(account.pw_dir)
+    if not (directory / "config.sh").is_file():
+        raise ValueError("The GitHub runner is not installed; rerun setup")
+    if not (directory / ".runner").is_file():
+        if not token:
+            raise ValueError("A GitHub runner registration token is required")
+        print(f"Registering this Pi as a {RUNNER_LABEL} runner for {repository}", flush=True)
+        as_user(account, [str(directory / "config.sh"), "--unattended", "--url", "https://github.com/" + repository,
+                          "--labels", RUNNER_LABEL, "--name", socket.gethostname(), "--replace"],
+                cwd=directory, env={**os.environ, "ACTIONS_RUNNER_INPUT_TOKEN": token})
+    maintain_runner(account)
+
+
+def install(account, wiring, runner=True):
     # Render/validate all wiring and the existing boot file before any mutation.
     source = overlay_source(wiring)
     config_path = BOOT / "config.txt"
@@ -245,10 +348,14 @@ def install(account, wiring):
     install_hci_python()
     print("Installing and verifying the pinned Matter controller", flush=True)
     as_user(account, [sys.executable, "-B", str(HARNESS / "setup_matter.py")])
+    if runner:
+        install_actions_runner(account)
+        maintain_runner(account)
     if awaiting_reboot():
         print("Installation complete; a reboot must apply the CEC wiring.", flush=True)
         return REBOOT_REQUIRED
-    as_user(account, [sys.executable, "-B", str(HARNESS / "setup.py"), "--check"])
+    # Private credentials are requested after installation, then checked.
+    as_user(account, [sys.executable, "-B", str(HARNESS / "setup.py"), "--check", "--without-credentials"])
     REBOOT_RECORD.unlink(missing_ok=True)
     return 0
 
@@ -318,7 +425,191 @@ def check_enrollment_credentials():
     _read_credentials(path)
 
 
-def check_ready(wiring):
+def credential_files(root, home):
+    """Private bench files the functional suite reads, keyed "kind:DUT"."""
+    from amity_harness.enrollment import DEFAULT_CREDENTIALS
+    directory = Path(root) / "test-results/credentials"
+    files = {}
+    for dut in BENCH_MAINS:
+        files["admin:" + dut] = directory / f"{dut}.json"
+        files["enrollment:" + dut] = (Path(home) / Path(DEFAULT_CREDENTIALS).relative_to("~")
+                                      if dut == BENCH_MAINS[0] else directory / f"{dut}-enrollment.json")
+    return files
+
+
+def credential_status(home, runner):
+    """Missing private files and the runner state; never reads secret contents."""
+    missing = [key for key, path in credential_files(HARNESS.parent, home).items() if not path.exists()]
+    return {"missing": missing, "runner": runner_state(home) if runner else "disabled"}
+
+
+def _admin_password(value):
+    if not isinstance(value, str) or not value or "\x00" in value:
+        raise ValueError("The admin password must be non-empty text")
+    return value
+
+
+def store_credentials(values, home):
+    """Validate every value, then create each missing file privately; existing files are kept."""
+    from amity_harness.enrollment import _credentials
+    files = credential_files(HARNESS.parent, home)
+    if not isinstance(values, dict) or not set(values) <= set(files):
+        raise ValueError("Unknown bench credential entries")
+    documents = {}
+    for key, value in values.items():
+        if key.startswith("enrollment:"):
+            documents[key] = _credentials(value)
+        elif not isinstance(value, dict) or set(value) != {"admin_password"}:
+            raise ValueError("Admin credentials require exactly admin_password")
+        else:
+            documents[key] = {"admin_password": _admin_password(value["admin_password"])}
+    for key, document in documents.items():
+        if write_private(files[key], json.dumps(document, indent=2) + "\n"):
+            print("Saved " + str(files[key]), flush=True)
+        else:
+            print("Kept existing " + str(files[key]), flush=True)
+
+
+def write_private(path, text):
+    """Atomically create a 0600 file under 0700 new directories; never replace one."""
+    path = Path(path)
+    created = []
+    parent = path.parent
+    while not parent.exists():
+        created.append(parent)
+        parent = parent.parent
+    for directory in reversed(created):
+        directory.mkdir(mode=0o700)
+        os.chmod(directory, 0o700)
+    fd, temporary = tempfile.mkstemp(prefix=".amity-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as output:
+            output.write(text)
+            output.flush()
+            os.fsync(output.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        os.unlink(temporary)
+
+
+def _ask(prompt, validate, *, secret=False, confirm=None, ask=None, ask_secret=None):
+    """Repeat until valid; errors describe the rule, never the entered value."""
+    ask, ask_secret = ask or input, ask_secret or getpass.getpass
+    confirm = secret if confirm is None else confirm
+    while True:
+        try:
+            text = (ask_secret if secret else ask)(prompt + ": ")
+            if confirm and validate(text) != validate(ask_secret("Repeat " + prompt[0].lower() + prompt[1:] + ": ")):
+                print("The entries differ; try again.", flush=True)
+                continue
+            return validate(text)
+        except ValueError as error:
+            print(error, flush=True)
+        except (EOFError, KeyboardInterrupt):
+            raise ValueError("Credential entry cancelled") from None
+
+
+def _number(text):
+    if not re.fullmatch(r"\s*[0-9]{1,8}\s*", text):
+        raise ValueError("Enter a whole number")
+    return int(text)
+
+
+def _enrollment_field(name, convert=str):
+    """Check one field with the harness's own enrollment rules."""
+    def validate(text):
+        from amity_harness.enrollment import _credentials
+        value = convert(text)
+        _credentials({"wifi_ssid": "bench", "wifi_password": "passphrase", "matter_pin_code": 20202021,
+                      "matter_discriminator": 0, name: value})
+        return value
+    return validate
+
+
+def collect_credentials(missing, *, ask=None, ask_secret=None):
+    """Prompt on the operator's terminal for each missing entry; Wi-Fi is asked once."""
+    from amity_harness.enrollment import _credentials
+    prompts = {"ask": ask, "ask_secret": ask_secret}
+    values, wifi = {}, None
+    for dut in BENCH_MAINS:
+        if "admin:" + dut in missing:
+            values["admin:" + dut] = {"admin_password": _ask(
+                f"{dut} initial admin password", _admin_password, secret=True, **prompts)}
+        if "enrollment:" + dut in missing:
+            if wifi is None:
+                wifi = {"wifi_ssid": _ask("Bench Wi-Fi network name (2.4 GHz)",
+                                          _enrollment_field("wifi_ssid"), **prompts),
+                        "wifi_password": _ask("Bench Wi-Fi passphrase", _enrollment_field("wifi_password"),
+                                              secret=True, **prompts)}
+            values["enrollment:" + dut] = _credentials({
+                **wifi,
+                "matter_pin_code": _ask(f"{dut} Matter setup PIN (not the manual pairing code)",
+                                        _enrollment_field("matter_pin_code", _number), secret=True, **prompts),
+                "matter_discriminator": _ask(f"{dut} Matter discriminator (0-4095)",
+                                             _enrollment_field("matter_discriminator", _number), **prompts)})
+    return values
+
+
+def github_repository(url):
+    """OWNER/REPO from a GitHub SSH or HTTPS remote URL."""
+    match = re.fullmatch(r"(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)"
+                         r"([A-Za-z0-9-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?", url.strip())
+    return match.group(1) if match else None
+
+
+def repository_argument(value):
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", value) or value.endswith(".git"):
+        raise argparse.ArgumentTypeError("use OWNER/REPO")
+    return value
+
+
+def origin_repository():
+    try:
+        result = subprocess.run(["git", "-C", str(HARNESS.parent), "remote", "get-url", "origin"],
+                                capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+    return github_repository(result.stdout) if result.returncode == 0 else None
+
+
+def _runner_token(text):
+    if not re.fullmatch(r"\s*[A-Za-z0-9_-]{0,256}\s*", text):
+        raise ValueError("Paste only the registration token")
+    return text.strip()
+
+
+def finish(status, repository, *, store, register, interactive, ask=None, ask_secret=None):
+    """Ask for missing authentication info after installation, then report what remains."""
+    missing, runner = list(status["missing"]), status["runner"]
+    prompts = {"ask": ask, "ask_secret": ask_secret}
+    if interactive and missing:
+        print("Enter the bench's private credentials (secrets are not echoed).", flush=True)
+        store(collect_credentials(missing, **prompts))
+        missing = []
+    if interactive and runner == "unregistered":
+        repository = repository()
+        if not repository:
+            raise ValueError("Supply --github-repo OWNER/REPO to register the bench runner, or --no-github-runner")
+        print(f"Create a runner registration token at https://github.com/{repository}/settings/actions/runners/new "
+              "(Settings -> Actions -> Runners -> New self-hosted runner). It expires after an hour.", flush=True)
+        token = _ask("GitHub runner registration token (blank to skip)", _runner_token,
+                     secret=True, confirm=False, **prompts)
+        if token:
+            register(repository, token)
+            runner = "registered"
+            print("Warning: " + APPROVAL_WARNING, flush=True)
+    if missing:
+        print("Missing private credentials: " + ", ".join(missing)
+              + ". Rerun setup from a terminal to enter them; see README.md.", flush=True)
+    if runner in {"absent", "unregistered"}:
+        print(f"The {RUNNER_LABEL} GitHub runner is not registered; rerun setup from a terminal.", flush=True)
+
+
+def check_ready(wiring, credentials=True):
     """Read hardware/software state without transmitting, pairing or pressing GPIOs."""
     if os.geteuid() == 0:
         raise ValueError("Readiness must run as the normal harness account")
@@ -358,7 +649,8 @@ def check_ready(wiring):
         run(["systemctl", "is-active", "--quiet", service])
     if not any(line.split()[-1] != "lo" for line in Path("/proc/net/if_inet6").read_text().splitlines() if line.strip()):
         raise ValueError("A network interface needs IPv6 for Matter commissioning")
-    check_enrollment_credentials()
+    if credentials:
+        check_enrollment_credentials()
     print(f"Harness ready: {len(wiring.cec)} CEC wires, {len(wiring.reset)} reset inputs, "
           f"{len(wiring.identities)} USB DUTs, BLE, Matter and browser verified.")
 
@@ -384,7 +676,7 @@ def source_archive():
     with tarfile.open(fileobj=archive, mode="w:gz") as output:
         top_level = {"setup.py", "setup_matter.py", "matter-requirements.txt", "setup_runtime.py",
                      "runtime-requirements.txt", "runtime-constraints.txt", "run", "run.py",
-                     "fw-reset", "flash-duts", "README.md", "TEST-HARNESS.md",
+                     "fw-reset", "flash-duts", "run-suite", "README.md", "TEST-HARNESS.md",
                      "DIAGNOSTICS.md"}
         packages = {"amity_harness", "functional_tests", "unit_tests", "browser_tests"}
         for path in sorted(HARNESS.rglob("*")):
@@ -414,6 +706,48 @@ def deploy_command(root):
             "tar -xzf - --no-same-owner -C \"$staging\"; " + replace)
 
 
+def deploy_local(root):
+    """Replace ROOT's harness sources with this checkout's, as a remote deployment does."""
+    if os.geteuid() == 0:
+        raise ValueError("Deploy as the harness account, not root")
+    if not root.startswith("/") or any(character in root for character in "\x00\r\n"):
+        raise ValueError("--deploy needs an absolute repository directory")
+    print(f"Deploying harness sources to {root}", flush=True)
+    subprocess.run(["sh", "-c", deploy_command(root)], input=source_archive(), check=True)
+    return 0
+
+
+def finish_remote(ssh, command, args):
+    """Collect missing authentication info on this terminal and send it over SSH stdin."""
+    flags = ["--no-github-runner"] if args.no_github_runner else []
+    status = json.loads(run([*ssh, shlex.join([*command, "--credential-status", *flags])],
+                            capture_output=True).stdout)
+
+    def store(values):
+        run([*ssh, shlex.join([*command, "--store-credentials"])], input=json.dumps(values))
+
+    def register(repository, token):
+        run([*ssh, shlex.join(["sudo", "-n", *command, "--register-runner", repository])], input=token + "\n")
+
+    finish(status, lambda: args.github_repo or origin_repository(), store=store, register=register,
+           interactive=sys.stdin.isatty())
+    return run([*ssh, shlex.join([*command, "--check"])], check=False).returncode
+
+
+def finish_local(account, args):
+    def store(values):
+        as_user(account, [sys.executable, "-B", str(HARNESS / "setup.py"), "--store-credentials"],
+                input=json.dumps(values))
+
+    def register(repository, token):
+        register_runner(account, repository, token)
+
+    finish(credential_status(account.pw_dir, not args.no_github_runner),
+           lambda: args.github_repo or origin_repository(), store=store, register=register,
+           interactive=sys.stdin.isatty())
+    return as_user(account, [sys.executable, "-B", str(HARNESS / "setup.py"), "--check"], check=False).returncode
+
+
 def remote(args):
     ssh = ssh_command(args.host, args.ssh_port, bootstrap=not args.check)
     preflight = ("import json,platform,sys\nfrom pathlib import Path\n"
@@ -427,17 +761,19 @@ def remote(args):
         raise ValueError("--root must be an absolute Pi repository directory")
     command = ["python3", "-B", root + "/cec-harness/setup.py"]
     if args.check:
-        return run([*ssh, shlex.join([*command, "--check"])], check=False).returncode
+        check = ["--check", *(["--without-credentials"] if args.without_credentials else [])]
+        return run([*ssh, shlex.join([*command, *check])], check=False).returncode
     # Establish admin authority before copying any sources.
     run([*ssh, "sudo -n true"])
     print(f"Deploying harness sources to {args.host}:{root}", flush=True)
     subprocess.run([*ssh, deploy_command(root)], input=source_archive(), check=True)
     # An old image can need one reboot for matching kernel headers and another
     # for the generated CEC overlay. Resume the entire idempotent installation.
+    installation = [*command, *(["--no-github-runner"] if args.no_github_runner else [])]
     for stage in range(3):
-        result = run([*ssh, shlex.join(["sudo", "-n", *command])], check=False)
+        result = run([*ssh, shlex.join(["sudo", "-n", *installation])], check=False)
         if result.returncode != REBOOT_REQUIRED:
-            return result.returncode
+            return result.returncode or finish_remote(ssh, command, args)
         print("Rebooting the Pi; setup will resume when SSH returns", flush=True)
         run([*ssh, "sudo -n reboot"], check=False, capture_output=True)
         deadline = time.monotonic() + args.reboot_timeout
@@ -461,12 +797,46 @@ def main(argv=None):
     parser.add_argument("--check", action="store_true", help="verify an existing installation without provisioning")
     parser.add_argument("--reboot", action="store_true", help="reboot after a local installation if required")
     parser.add_argument("--reboot-timeout", type=int, default=240)
+    parser.add_argument("--without-credentials", action="store_true",
+                        help="with --check, skip the private credential files")
+    parser.add_argument("--github-repo", type=repository_argument, metavar="OWNER/REPO",
+                        help="repository for the bench runner (default: this checkout's GitHub origin)")
+    parser.add_argument("--no-github-runner", action="store_true",
+                        help="do not install or register the GitHub Actions bench runner")
+    parser.add_argument("--deploy", metavar="ROOT",
+                        help="only copy this checkout's harness sources into ROOT on this machine")
+    # Pi-side steps of the final credential and runner prompts.
+    parser.add_argument("--credential-status", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--store-credentials", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--register-runner", type=repository_argument, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         if args.ssh_port is not None and not 1 <= args.ssh_port <= 65535:
             raise ValueError("SSH port must be between 1 and 65535")
         if args.reboot_timeout <= 0:
             raise ValueError("Reboot timeout must be positive")
+        if args.without_credentials and not args.check:
+            raise ValueError("--without-credentials applies only to --check")
+        internal = [args.deploy is not None, args.credential_status, args.store_credentials,
+                    args.register_runner is not None]
+        if sum(internal) > 1 or (any(internal) and (args.host or args.check or args.root or args.ssh_port
+                                                     or args.user or args.reboot)):
+            raise ValueError("--deploy and the internal setup steps take no other setup options")
+        if args.deploy is not None:
+            return deploy_local(args.deploy)
+        if args.credential_status:
+            print(json.dumps(credential_status(Path.home(), not args.no_github_runner)))
+            return 0
+        if args.store_credentials:
+            if os.geteuid() == 0:
+                raise ValueError("Store credentials as the harness account")
+            store_credentials(json.loads(sys.stdin.read()), Path.home())
+            return 0
+        if args.register_runner:
+            if os.geteuid() != 0:
+                raise ValueError("Runner registration needs sudo")
+            register_runner(account_for(args.user), args.register_runner, sys.stdin.readline().strip())
+            return 0
         if args.host:
             if args.user or args.reboot:
                 raise ValueError("--user and --reboot are local options; remote setup handles its own reboot")
@@ -479,18 +849,19 @@ def main(argv=None):
         account = account_for(args.user)
         if args.check:
             if os.geteuid() == 0:
-                return as_user(account, [sys.executable, "-B", str(HARNESS / "setup.py"), "--check"]).returncode
-            check_ready(wiring)
+                check = ["--check", *(["--without-credentials"] if args.without_credentials else [])]
+                return as_user(account, [sys.executable, "-B", str(HARNESS / "setup.py"), *check]).returncode
+            check_ready(wiring, credentials=not args.without_credentials)
             return 0
         if os.geteuid() != 0:
             raise ValueError("Run local installation with sudo python3 cec-harness/setup.py")
-        result = install(account, wiring)
+        result = install(account, wiring, runner=not args.no_github_runner)
         if result == REBOOT_REQUIRED:
             if args.reboot:
                 run(["systemctl", "reboot"])
             else:
                 print("Run sudo reboot, then rerun sudo python3 cec-harness/setup.py; remote setup handles this automatically.")
-        return result
+        return result or finish_local(account, args)
     except (OSError, ValueError, RuntimeError, ImportError, subprocess.CalledProcessError, subprocess.TimeoutExpired,
             asyncio.TimeoutError) as error:
         print("Harness setup failed: " + str(error), file=sys.stderr)

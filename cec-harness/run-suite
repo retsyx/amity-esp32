@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Run the full functional suite on this bench.
+#
+#   cec-harness/run-suite RESULTS IMAGES [--no-soak]
+#
+# IMAGES holds amity-partition.bin (image A), amity-update-B.bin and
+# amity-update-C.bin, three distinct images built from one source. Every DUT is
+# flashed with A; the ordinary stage upgrades A -> B and the four-board stage
+# B -> C. A failed stage is recorded and the bench is factory-reset so later
+# stages still run. The soak runs last, and only if every earlier stage passed.
+#
+# Standard output carries stage results only. Stage logs, JSON evidence and
+# suite.log, whose stage lines also record the Pi's Wi-Fi access point, stay in
+# RESULTS, a directory under test-results/ that no earlier suite used. Holds the
+# bench lock; a caller that already holds it passes it as file descriptor 9.
+set -uo pipefail
+umask 077
+
+usage() {
+    printf 'Usage: %s RESULTS IMAGES [--no-soak]\n' "$0" >&2
+    exit 64
+}
+
+[[ $# -eq 2 || ( $# -eq 3 && $3 == --no-soak ) ]] || usage
+soak=1
+[[ $# -eq 3 ]] && soak=0
+
+results=$(realpath -m -- "$1")
+images=$(realpath -e -- "$2") || usage
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+cd "$root" || exit 1
+mkdir -p test-results/functional || exit 1
+case $results/ in
+    "$root"/test-results/?*/) ;;
+    *) printf 'RESULTS must be a directory under %s/test-results\n' "$root" >&2; exit 64 ;;
+esac
+
+lock=$root/test-results/functional/amity-bench.lock
+if [[ $(readlink /proc/$$/fd/9 2>/dev/null) != "$lock" ]]; then
+    exec 9>"$lock"
+fi
+if ! flock -n 9; then
+    echo "The bench is locked by another run" >&2
+    exit 75
+fi
+
+mkdir -p -- "$results" || exit 1
+if [[ -e $results/suite.log || -e $results/exit ]]; then
+    printf 'RESULTS already holds a suite run: %s\n' "$results" >&2
+    exit 64
+fi
+trap 'status=$?; printf "%s\n" "$status" > "$results/.exit.tmp"; mv "$results/.exit.tmp" "$results/exit"' EXIT
+for image in amity-partition.bin amity-update-B.bin amity-update-C.bin; do
+    if ! cp -- "$images/$image" "$results/$image"; then
+        printf 'Missing image %s in %s\n' "$image" "$images" >&2
+        exit 66
+    fi
+done
+
+python=$root/.harness-python/bin/python
+failed=()
+
+wifi() {
+    /usr/sbin/iw dev wlan0 link 2>/dev/null | awk '/^Connected to/{print $3; found=1; exit} END{if(!found)print "disconnected"}'
+}
+
+note() {
+    local line
+    line="$(date -Is) $*"
+    printf '%s\n' "$line"
+    printf '%s (Pi Wi-Fi %s)\n' "$line" "$(wifi)" >> "$results/suite.log"
+}
+
+run_stage() {
+    local stage=$1
+    shift
+    note "start $stage"
+    if "$@" >"$results/$stage.log" 2>&1; then
+        note "pass $stage"
+    else
+        local status=$?
+        note "fail $stage ($status)"
+        return "$status"
+    fi
+}
+
+clear_cec() {
+    PYTHONPATH=cec-harness "$python" -B - <<'EOF'
+from amity_harness.cec import LinuxCecBackend
+from amity_harness.wiring import Wiring
+
+for gpio in sorted(set(Wiring.from_markdown().cec.values())):
+    LinuxCecBackend(gpio).open().close()
+    print(f"Cleared CEC responder on GPIO {gpio}", flush=True)
+EOF
+}
+
+reset_bench() {
+    local dut
+    local -a pids=()
+    local status=0
+    while read -r dut; do
+        "$python" -B cec-harness/fw-reset "$dut" 10.5 &
+        pids+=("$!")
+    done < <(PYTHONPATH=cec-harness "$python" -B -c \
+        'from amity_harness.wiring import Wiring; print(*Wiring.from_markdown().identities, sep="\n")')
+    if [[ ${#pids[@]} -eq 0 ]]; then
+        return 1
+    fi
+    for pid in "${pids[@]}"; do
+        wait "$pid" || status=1
+    done
+    return "$status"
+}
+
+run_test() {
+    local stage=$1
+    shift
+    run_stage "$stage" cec-harness/run \
+        --credentials test-results/credentials/amity-dut.json \
+        --dut-credentials amity-dut-4=test-results/credentials/amity-dut-4.json \
+        --dut-enrollment-credentials amity-dut-4=test-results/credentials/amity-dut-4-enrollment.json \
+        --insecure --url https://amity.local --log-level DEBUG \
+        --output "$results/$stage.json" "$@"
+}
+
+recover() {
+    failed+=("$1")
+    run_stage "reset-after-$1" reset_bench || true
+}
+
+(cd "$results" && sha256sum amity-partition.bin amity-update-B.bin amity-update-C.bin) >> "$results/suite.log"
+run_stage clear-cec clear_cec || recover clear-cec
+if ! run_stage flash cec-harness/flash-duts "$results/amity-partition.bin"; then
+    note "done; flashing failed, no tests run"
+    exit 1
+fi
+run_stage reset-bench reset_bench || recover reset-bench
+run_test enrollment --test enrollment || recover enrollment
+run_test ble-keyboard --test ble_keyboard || recover ble-keyboard
+run_test all --test all --firmware "$results/amity-update-B.bin" || recover all
+run_test consortium-main4 --test consortium_four_duts_main4 --firmware "$results/amity-update-C.bin" \
+    || recover consortium-main4
+run_stage browser env PYTHONPATH=cec-harness "$python" -B cec-harness/browser_tests/soak_browser.py \
+    || failed+=(browser)
+if [[ $soak -eq 0 ]]; then
+    note "soak not requested"
+elif [[ ${#failed[@]} -eq 0 ]]; then
+    run_test soak --soak || failed+=(soak)
+else
+    note "soak not run: earlier stages failed"
+fi
+note "done; failed stages: ${failed[*]:-none}"
+exit $(( ${#failed[@]} > 0 ))

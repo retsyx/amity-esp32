@@ -1,0 +1,85 @@
+# Copyright 2026.
+# This file is part of Amity-esp32.
+# Amity-esp32 is free software: you can redistribute it and/or modify it under the terms of the
+# GNU General Public License as published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+
+name: Bench tests
+
+# The full functional suite on the self-hosted bench (cec-harness/README.md).
+# Manual only: the bench runner must never run code from push or pull request events.
+on:
+  workflow_dispatch:
+    inputs:
+      soak:
+        description: Run the two-hour soak after every other stage passes
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    name: Firmware
+    uses: ./.github/workflows/build-firmware.yml
+    with:
+      bench_images: true
+
+  bench:
+    name: Functional suite
+    needs: firmware
+    runs-on: [self-hosted, Linux, ARM64, amity-bench]
+    timeout-minutes: 480
+    concurrency:
+      group: amity-bench
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out harness
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            cec-harness
+            components/web_admin/assets
+
+      - name: Download bench firmware
+        uses: actions/download-artifact@v8
+        with:
+          name: amity-bench-firmware-${{ github.sha }}
+          path: ${{ runner.temp }}/bench-firmware
+
+      # This log is public. Only stage results are printed; evidence stays on the bench.
+      - name: Run functional suite
+        env:
+          IMAGES: ${{ runner.temp }}/bench-firmware
+          SOAK: ${{ inputs.soak }}
+        run: |
+          set +e -uo pipefail
+          root=${AMITY_HARNESS_ROOT:?The bench runner was not registered by cec-harness/setup.py}
+          results=$root/test-results/functional/ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT
+          mkdir -p "$results"
+          # Held across deployment and the whole suite; run-suite inherits it.
+          exec 9>"$root/test-results/functional/amity-bench.lock"
+          if ! flock -n 9; then
+            echo "::error::The bench is in use by another run"
+            exit 75
+          fi
+          if ! python3 -B cec-harness/setup.py --deploy "$root" >"$results/deploy.log" 2>&1; then
+            echo "::error::Harness deployment failed; see $results/deploy.log on the bench"
+            exit 1
+          fi
+          if ! python3 -B "$root/cec-harness/setup.py" --check >"$results/readiness.log" 2>&1; then
+            echo "::error::The bench is not ready; see $results/readiness.log on the bench and rerun cec-harness/setup.py --host"
+            exit 1
+          fi
+          options=()
+          [[ $SOAK == true ]] || options+=(--no-soak)
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          "$root/cec-harness/run-suite" "$results" "$IMAGES" "${options[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+          status=$?
+          printf '```\n\nEvidence on the bench: `%s`\n' "$results" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
