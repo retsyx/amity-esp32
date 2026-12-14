@@ -166,7 +166,7 @@ class PartitionStagingTest(unittest.TestCase):
                 sources.append('\n'.join(line for line in (ROOT/'components/system_services'/source).read_text().splitlines() if not line.startswith('#include')))
             cpp=base/'test.cpp';cpp.write_text(PREFIX+'\n'.join(sources)+SUITE)
             include=[];link=[]
-            if Path('/opt/homebrew/opt/openssl@3').exists():include=['-I/opt/homebrew/opt/openssl@3/include'];link=['-L/opt/homebrew/opt/openssl@3/lib']
+            if Path('/opt/homebrew/opt/openssl').exists():include=['-I/opt/homebrew/opt/openssl/include'];link=['-L/opt/homebrew/opt/openssl/lib']
             command=shlex.split(os.environ.get('CXX','c++'))+['-std=c++17','-Wall','-Wextra','-Werror','-Wno-deprecated-declarations','-g','-fsanitize=address,undefined','-I'+str(base),'-I'+str(ROOT/'components/system_services/include'),'-I'+str(ROOT/'components/amity_system/include')]+include+[str(cpp)]+link+['-lcrypto','-o',str(base/'test')]
             subprocess.run(command,check=True);subprocess.run([str(base/'test')],check=True)
 
