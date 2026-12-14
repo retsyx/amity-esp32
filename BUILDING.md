@@ -111,6 +111,14 @@ Override these assignments in menuconfig to match the carrier, or set both GPIOs
 
 GPIO mapping is included in the firmware identity, so an update for a different profile or mapping is rejected. Use a separate build directory for each carrier mapping and qualify its electrical behavior and simultaneous CEC timing before use.
 
+`sdkconfig.development-4t` selects the development carrier with these four default adapter pairs and the setup/reset button on GPIO4, as used by the functional test bench. CI builds it alongside the default profile. To build it locally:
+
+```sh
+idf.py -B build-4t -D SDKCONFIG=build-4t/sdkconfig \
+  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.development-4t" set-target esp32s3
+idf.py -B build-4t -D SDKCONFIG=build-4t/sdkconfig build provisioning-package
+```
+
 To prepare a fresh device:
 
 ```sh
