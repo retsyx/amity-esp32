@@ -60,9 +60,9 @@ class HardwareReleaseTests(unittest.TestCase):
         (cls.base / 'test.cpp').write_text(CPP)
         cls.binaries = {}
         include = []; libraries = []
-        if Path('/opt/homebrew/opt/openssl@3').exists():
-            include = ['-I/opt/homebrew/opt/openssl@3/include']
-            libraries = ['-L/opt/homebrew/opt/openssl@3/lib']
+        if Path('/opt/homebrew/opt/openssl').exists():
+            include = ['-I/opt/homebrew/opt/openssl/include']
+            libraries = ['-L/opt/homebrew/opt/openssl/lib']
         sources = ['components/system_services/release_manifest.cpp', 'components/consortium/json.cpp',
                    'components/consortium/update.cpp', 'components/consortium/wire.cpp',
                    'components/consortium/owned_intent.cpp', 'components/consortium/settings.cpp', 'components/amity_system/model.cpp']

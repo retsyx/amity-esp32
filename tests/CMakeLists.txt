@@ -39,8 +39,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 find_program(PYTHON3 python3 REQUIRED)
-if(APPLE AND NOT OPENSSL_ROOT_DIR AND EXISTS /opt/homebrew/opt/openssl@3)
-    set(OPENSSL_ROOT_DIR /opt/homebrew/opt/openssl@3)
+if(APPLE AND NOT OPENSSL_ROOT_DIR AND EXISTS /opt/homebrew/opt/openssl)
+    set(OPENSSL_ROOT_DIR /opt/homebrew/opt/openssl)
 endif()
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
