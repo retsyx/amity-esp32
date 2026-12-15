@@ -9,6 +9,7 @@ class Element {
  append(...items){this.children.push(...items);}
  replaceChildren(...items){this.children=[];this.append(...items);}
  get childNodes(){return this.children;}
+ get parentElement(){return this.parent??=new Element();}
  get isConnected(){return true;}
  isEqualNode(other){return JSON.stringify([this.tag,this.textContent,this.className,this.hidden,this.disabled,this.value,this.dataset,this.attributes])===JSON.stringify([other.tag,other.textContent,other.className,other.hidden,other.disabled,other.value,other.dataset,other.attributes])&&this.children.length===other.children.length&&this.children.every((child,index)=>child.isEqualNode(other.children[index]));}
  addEventListener(name,callback){(this.listeners[name]??=[]).push(callback);}
@@ -266,10 +267,10 @@ function fixture({adapter=false}={}){
  const peerRssi=signals.get('diagnostics').children[5].children[2];
  signals.values.system.membership.peers[0].wifi_rssi=-58;await signals.tick();assert.deepEqual(rows()[5],['','','RSSI -58 dBm',' · ','channel 1']);
  assert.equal(signals.get('diagnostics').children[5].children[2],peerRssi,'A changed value updates its existing cell');
- assert.equal(rows()[9],'Disconnected');
- signals.values.remotes={connected:true,bonded:true,rssi:-61,name:'Siri Remote, Gen 3',battery:80,charging:null};await signals.tick();
+ assert.equal(rows()[9],'Not paired');
+ signals.values.remotes={max_remotes:2,remotes:[{address:'F0:1D:BC:12:34:56',connected:true,rssi:-61,name:'Siri Remote, Gen 3',battery:80,charging:null}]};await signals.tick();
  assert.deepEqual(rows()[9],['Siri Remote, Gen 3',' · ','RSSI -61 dBm',' · ','80% battery'],'A connected remote shows its name, signal and battery');
- signals.values.remotes.rssi=null;await signals.tick();assert.deepEqual(rows()[9],['Siri Remote, Gen 3',' · ','','','80% battery']);
+ signals.values.remotes.remotes[0].rssi=null;await signals.tick();assert.deepEqual(rows()[9],['Siri Remote, Gen 3',' · ','','','80% battery']);
  signals.fail('system');await signals.tick();assert.deepEqual(rows().filter((_,index)=>index%2===0),['Firmware ','Wi-Fi ','Remote ']);
  assert.deepEqual(signals.message(),{text:'',error:false},'A diagnostics read failure is not a polling failure');
  console.log('PASS shipped polling recovery UI:full-cycle recovery; bounded same-receipt GET recovery with cancelled timeout and no POST replay; HTTP/auth/schema/terminal errors and message ownership');

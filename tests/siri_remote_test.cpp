@@ -376,9 +376,64 @@ static void swipe_tests() {
     assert((events == std::vector<Event>{{T::Swipe, 3, 2}}));
 }
 
+// Two Siri Remotes on one controller track their own contacts and clicks. A
+// click or a lost link quarantines only that remote's touches.
+static void two_remote_tests() {
+    using Swipe = std::tuple<T, int, uint8_t, uint8_t>;
+    std::vector<Swipe> events;
+    ble::RemoteInputController policy([](ble::RemoteCommand command, void *context) {
+        static_cast<std::vector<Swipe> *>(context)->emplace_back(command.type, command.value, command.count, command.remote);
+        return command.type == T::Press || command.type == T::Release || command.type == T::Swipe;
+    }, &events);
+    policy.synchronize(1, 0);
+    policy.tick(ble::RemoteInputController::wait_for_release_us);
+    std::array<ble::SiriInputAdapter, 2> remotes{{ble::SiriInputAdapter(policy, 0), ble::SiriInputAdapter(policy, 1)}};
+    uint64_t now = ble::RemoteInputController::wait_for_release_us;
+    const auto contact = [&](uint8_t remote, uint16_t timestamp, int x, uint8_t pressure = 30) {
+        const auto data = touch(timestamp, x, 0, pressure);
+        remotes[remote].touches(data.data(), data.size(), {++now, 1, 0});
+    };
+    const auto click = [&](uint8_t remote, uint16_t state) {
+        const uint8_t data[] = {static_cast<uint8_t>(state), static_cast<uint8_t>(state >> 8)};
+        remotes[remote].buttons(data, sizeof(data), {++now, 1, 0});
+    };
+    contact(0, 100, 0);
+    contact(1, 100, 1000); // Another remote's contact is not a jump of this one.
+    contact(0, 200, 310);
+    contact(1, 200, 1310);
+    contact(0, 2300, 310, 0);
+    contact(1, 2300, 1310, 0);
+    assert((events == std::vector<Swipe>{{T::Swipe, 4, 1, 0}, {T::Swipe, 4, 1, 1}}));
+
+    events.clear();
+    click(1, 8);
+    contact(0, 3000, 0);
+    contact(0, 3100, 310);
+    contact(1, 3000, 0);
+    contact(1, 3100, 310);
+    click(1, 0);
+    contact(1, 3200, 620); // Its held finger stays blocked after the click.
+    contact(1, 3300, 620, 0);
+    contact(0, 5000, 310, 0);
+    assert((events == std::vector<Swipe>{{T::Press, 0, 0, 0}, {T::Swipe, 4, 1, 0}, {T::Release, 0, 0, 0}}));
+
+    events.clear();
+    contact(0, 6000, 0);
+    contact(1, 6000, 0);
+    policy.cancel(1); // Remote 1's link is lost.
+    remotes[1].cancel();
+    contact(0, 6100, 310);
+    contact(1, 6100, 310);
+    contact(1, 6200, 310, 0);
+    contact(1, 6300, 0);
+    contact(1, 6400, 310);
+    assert((events == std::vector<Swipe>{{T::Swipe, 4, 1, 0}, {T::Swipe, 4, 1, 1}}));
+}
+
 int main() {
     protocol_tests();
     button_tests();
     swipe_tests();
-    puts("Siri Gen2/3 profile, buttons, standby, macro, cancellation and swipe tests passed");
+    two_remote_tests();
+    puts("Siri Gen2/3 profile, buttons, standby, macro, cancellation, swipe and two-remote tests passed");
 }

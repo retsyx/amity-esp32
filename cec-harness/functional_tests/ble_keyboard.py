@@ -31,10 +31,18 @@ def test_ble_keyboard_lifecycle():
                 raise AssertionError("BLE pairing lifecycle changed the main boot or consortium")
             state = main.request("/api/remotes")
             generation = state.get("remote_generation") if isinstance(state, dict) else None
+            remotes = state.get("remotes") if isinstance(state, dict) else None
             if (not isinstance(state, dict) or state.get("boot_id") != boot
-                    or any(type(state.get(flag)) is not bool for flag in flags)
+                    or any(type(state.get(flag)) is not bool for flag in ("ready", "connecting", "pairing", "scanning"))
+                    or not isinstance(remotes, list) or any(not isinstance(remote, dict) for remote in remotes)
+                    or any(type(remote.get(flag)) is not bool for remote in remotes
+                           for flag in ("connected", "connecting", "unpairing"))
                     or not isinstance(generation, str) or not generation.isascii() or not generation.isdecimal()):
                 raise AssertionError("The remote UI has no valid pairing lifecycle state")
+            # The UI lists each paired remote; these flags summarize the list.
+            state = dict(state, bonded=bool(remotes), connected=any(remote["connected"] for remote in remotes),
+                         connecting=state["connecting"] or any(remote["connecting"] for remote in remotes),
+                         unpairing=any(remote["unpairing"] for remote in remotes))
             return {key: state[key] for key in (*flags, "boot_id", "remote_generation")}
 
         def unpaired(state):

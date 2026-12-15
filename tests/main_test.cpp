@@ -611,9 +611,12 @@ void install_interfaces() {
         CHECK(tasks_named("remote_input").empty());
         return ESP_OK;
     });
-    install<&ble_remote_set_siri_callback>([](ble_remote_siri_callback_t, void *) {});
-    install<&ble_remote_set_disconnect_callback>([](ble_remote_disconnect_callback_t, void *) {});
-    install<&ble_remote_start>([](ble_remote_key_callback_t, void *) {
+    install<&ble_remote_set_siri_callback>([](ble_remote_siri_callback_t callback, void *) { CHECK(callback == remote_siri); });
+    install<&ble_remote_set_disconnect_callback>([](ble_remote_disconnect_callback_t callback, void *) {
+        CHECK(callback == remote_disconnect);
+    });
+    install<&ble_remote_start>([](ble_remote_key_callback_t callback, void *) {
+        CHECK(callback == remote_key);
         CHECK(tasks_named("remote_input").size() == 1);
         return ESP_OK;
     });
@@ -1627,6 +1630,159 @@ void release_timing() {
     CHECK((released == std::vector<uint8_t>{4, 4, 4}));
 }
 
+// The remote input task over the real controller while activity 0 of
+// generation 1 is current. Hub key calls are recorded as "hold <key>" for a
+// remote key press, "press <key>" for a swipe step and "release <key>". Each
+// turn of the task's loop reads the remote activity generation once; while no
+// input is queued, that read runs the scenario's next step, and the task
+// leaves after the last. The first step passes the startup release gate.
+std::vector<std::string> hub_keys;
+std::vector<std::function<void()>> input_steps;
+void run_input_task(std::vector<std::function<void()>> steps) {
+    input_steps = {[] { amity_fake::advance_us(int64_t(ble::RemoteInputController::wait_for_release_us)); }};
+    input_steps.insert(input_steps.end(), steps.begin(), steps.end());
+    install<&amity::HubService::set_coordinator_authority>([](amity::HubService &, bool) {});
+    hub.set_coordinator_authority(true);
+    original_interfaces_enabled.store(true);
+    input_queue = xQueueCreate(32, sizeof(Input));
+    volume_queue = xQueueCreate(8, sizeof(VolumeAdjustment));
+    install<&amity::HubService::activity_setup_in_progress>([](const amity::HubService &) { return false; });
+    install<&amity::HubService::activity_selection>([](const amity::HubService &) { return uint32_t{0}; });
+    install<&amity::HubService::activity_state>([](const amity::HubService &) {
+        return amity::HubService::ActivityState{1, 0};
+    });
+    install<&amity::HubService::press_key_for_activity>([](amity::HubService &, uint8_t key, uint32_t generation,
+                                                           bool repeat) {
+        CHECK(generation == 1);
+        hub_keys.push_back((repeat ? "hold " : "press ") + std::to_string(key));
+        return true;
+    });
+    install<&amity::HubService::release_key>([](amity::HubService &, uint8_t key) {
+        hub_keys.push_back("release " + std::to_string(key));
+        return true;
+    });
+    install<&amity::HubService::activity_generation>([](const amity::HubService &) {
+        static std::size_t next = 0;
+        if (!uxQueueMessagesWaiting(input_queue)) {
+            if (next == input_steps.size()) throw amity_fake::LeaveTask{};
+            input_steps[next++]();
+        }
+        return uint32_t{1};
+    });
+    try {
+        input_task(nullptr);
+    } catch (const amity_fake::LeaveTask &) {
+    }
+}
+void atomic_key(uint8_t remote, uint16_t usage, bool down) { remote_key(remote, 0x07, usage, down, nullptr); }
+void siri_buttons(uint8_t remote, uint16_t mask) {
+    const uint8_t data[] = {static_cast<uint8_t>(mask), static_cast<uint8_t>(mask >> 8)};
+    remote_siri(remote, BLE_REMOTE_SIRI_BUTTONS, data, sizeof(data), nullptr);
+}
+// One finger on a Siri Remote's touch surface, at x on the centre line.
+void siri_touch(uint8_t remote, uint16_t time, int x, uint8_t pressure = 30) {
+    uint8_t data[11]{0x32, static_cast<uint8_t>(time), static_cast<uint8_t>(time >> 8)};
+    const unsigned packed_x = static_cast<unsigned>(x - 360) & 0xfff, packed_y = static_cast<unsigned>(-360) & 0xfff;
+    data[4] = static_cast<uint8_t>(packed_x);
+    data[5] = static_cast<uint8_t>((packed_x >> 8) | ((packed_y & 15) << 4));
+    data[6] = static_cast<uint8_t>(packed_y >> 4);
+    data[9] = pressure;
+    data[10] = 8;
+    remote_siri(remote, BLE_REMOTE_SIRI_TOUCH, data, sizeof(data), nullptr);
+}
+std::vector<std::string> input_log() {
+    std::vector<std::string> out;
+    for (const auto &line : amity_fake::log_lines())
+        if (line.tag == "remote_input" && line.message.rfind("Key release stage", 0) != 0) out.push_back(line.message);
+    return out;
+}
+
+// Two remotes control the system at once. Each keeps its own Siri button
+// state, so one remote's report neither releases nor restarts the other's
+// buttons, and its log names the remote. The same key held on both remotes is
+// held once, until the last remote releases it.
+void remote_input_two_remotes() {
+    run_input_task({
+        [] { siri_buttons(0, 0x200); },
+        [] { siri_buttons(1, 0x400); },
+        [] { siri_buttons(1, 0); },
+        [] { siri_buttons(0, 0); },
+        [] { siri_buttons(0, 0x002); },
+        [] { atomic_key(1, 0x80, true); },
+        [] { siri_buttons(0, 0); },
+        [] { atomic_key(1, 0x80, false); },
+    });
+    CHECK((hub_keys == std::vector<std::string>{"hold 1", "hold 4", "release 4", "release 1", "hold 65", "release 65"}));
+    CHECK((input_log() == std::vector<std::string>{
+                              "Key press/release logging enabled",
+                              "Siri: Up pressed (buttons=0x0200 remote=0)",
+                              "Siri: Right pressed (buttons=0x0400 remote=1)",
+                              "Siri: Right released (buttons=0x0000 remote=1)",
+                              "Siri: Up released (buttons=0x0000 remote=0)",
+                              "Siri: Volume Up pressed (buttons=0x0002 remote=0)",
+                              "Atomic: Volume Up pressed (page=0x0007 usage=0x0080 remote=1)",
+                              "Siri: Volume Up released (buttons=0x0000 remote=0)",
+                              "Atomic: Volume Up released (page=0x0007 usage=0x0080 remote=1)",
+                          }));
+}
+
+// A remote's lost link releases only its own keys. The other remote's hold
+// continues, and the lost remote's unchanged state cannot replay a key.
+void remote_input_disconnect() {
+    run_input_task({
+        [] { atomic_key(0, 0x4f, true); },
+        [] { siri_buttons(1, 0x002); },
+        [] { remote_disconnect(1, nullptr); },
+        [] { CHECK((hub_keys == std::vector<std::string>{"hold 4", "hold 65", "release 65"})); },
+        [] { siri_buttons(1, 0x002); },
+        [] { atomic_key(0, 0x4f, false); },
+        [] { siri_buttons(1, 0); },
+        [] { siri_buttons(1, 0x002); },
+        [] { siri_buttons(1, 0); },
+    });
+    CHECK((hub_keys ==
+           std::vector<std::string>{"hold 4", "hold 65", "release 65", "release 4", "hold 65", "release 65"}));
+    CHECK(amity_fake::logged("Remote input reset (remote=1)") && !amity_fake::logged("Remote input reset (remote=0)"));
+}
+
+// Swipe steps continue when another remote's link is lost, and stop when the
+// link of the remote that swiped is lost.
+void remote_input_swipe_disconnect(uint8_t lost, std::size_t steps) {
+    const auto wait = [] { amity_fake::advance_ms(300); };
+    run_input_task({
+        [] { siri_touch(0, 100, 0); },
+        [] { siri_touch(0, 200, 930); }, // Three steps right.
+        [lost] { remote_disconnect(lost, nullptr); },
+        wait, wait, wait,
+        [] { siri_touch(0, 9000, 930, 0); },
+    });
+    CHECK(hub_keys == std::vector<std::string>(steps, "press 4"));
+}
+void remote_input_swipe_other_lost() { remote_input_swipe_disconnect(1, 3); }
+void remote_input_swipe_own_lost() { remote_input_swipe_disconnect(0, 1); }
+
+// Input from a link index outside the remotes is lost input: it is not
+// queued, and the task cancels every remote's held keys.
+void remote_input_unknown_remote() {
+    run_input_task({
+        [] { atomic_key(0, 0x80, true); },
+        [] { atomic_key(1, 0x4f, true); },
+        [] {
+            atomic_key(BLE_REMOTE_MAX_REMOTES, 0x52, true);
+            CHECK(input_lost.load() && !uxQueueMessagesWaiting(input_queue));
+        },
+        [] {
+            CHECK(!input_lost.load());
+            siri_buttons(BLE_REMOTE_MAX_REMOTES, 0x200);
+            CHECK(input_lost.exchange(false) && !uxQueueMessagesWaiting(input_queue));
+            remote_disconnect(BLE_REMOTE_MAX_REMOTES, nullptr);
+            CHECK(input_lost.exchange(false) && !uxQueueMessagesWaiting(input_queue));
+        },
+    });
+    CHECK((hub_keys == std::vector<std::string>{"hold 65", "hold 4", "release 4", "release 65"}));
+    CHECK(amity_fake::logged("Input lost; pending input cancelled"));
+}
+
 // A rename moves the administration hostname: the station's network hostname,
 // then the delegated alias with the station's addresses, its HTTPS service and
 // HomeKit's name, and only then is the old alias removed. HomeKit's own side,
@@ -1804,12 +1960,23 @@ void rename_member() {
 
 // The remote battery task, once a second: it flushes the Matter state that a
 // failed publication kept, polls memory, network diagnostics, the Wi-Fi signal
-// and the peer update timeout, and passes the remote's status to Matter.
+// and the peer update timeout, and passes the earliest paired remote's status
+// to Matter.
 const std::vector<std::string> battery_turn{"amity_matter_flush_state", "system_services::log_memory_if_due",
                                             "amity::network_diagnostics::poll",
                                             "amity::network_diagnostics::poll_wifi_signal",
                                             "system_services::updates::poll_peer_timeout", "ble_remote_get_status",
                                             "amity_matter_update_remote"};
+// The status the remote battery task reads: by default one paired remote,
+// disconnected, that last reported 87 percent while charging.
+ble_remote_status_t battery_status() {
+    ble_remote_status_t status{};
+    status.count = 1;
+    status.remotes[0].battery_percent = 87;
+    status.remotes[0].charging = 1;
+    return status;
+}
+ble_remote_status_t remotes_status = battery_status();
 // Runs the remote battery task for two turns, each ending in its wait.
 void run_battery_task() {
     install<&amity_matter_flush_state>([] { return ESP_OK; });
@@ -1817,12 +1984,7 @@ void run_battery_task() {
     install<&amity::network_diagnostics::poll>([] {});
     install<&amity::network_diagnostics::poll_wifi_signal>([] {});
     install<&system_services::updates::poll_peer_timeout>([] {});
-    install<&ble_remote_get_status>([](ble_remote_status_t *status) {
-        status->bonded = true;
-        status->connected = false;
-        status->battery_percent = 87;
-        status->charging = 1;
-    });
+    install<&ble_remote_get_status>([](ble_remote_status_t *status) { *status = remotes_status; });
     amity_seam::clear_calls();
     const unsigned before = amity_fake::delays();
     amity_fake::on_delay([before](TickType_t ticks) {
@@ -1846,6 +2008,43 @@ void battery_task() {
     });
     run_battery_task();
     CHECK(!amity_fake::logged("Remote battery Matter update failed"));
+}
+// With two paired remotes, Matter shows the earliest paired remote, also
+// while only the other one is connected.
+void battery_earliest_remote() {
+    install_boot();
+    app_main();
+    remotes_status.count = 2;
+    remotes_status.remotes[1].connected = true;
+    remotes_status.remotes[1].battery_percent = 40;
+    remotes_status.remotes[1].charging = 0;
+    static unsigned updates = 0;
+    install<&amity_matter_update_remote>([](bool paired, bool connected, int battery, int charging) {
+        if (updates++) {
+            CHECK(paired && connected && battery == 15 && charging == -1);
+            return ESP_OK;
+        }
+        CHECK(paired && !connected && battery == 87 && charging == 1);
+        // The earliest remote reconnects before the next turn.
+        remotes_status.remotes[0].connected = true;
+        remotes_status.remotes[0].battery_percent = 15;
+        remotes_status.remotes[0].charging = -1;
+        return ESP_OK;
+    });
+    run_battery_task();
+    CHECK(updates == 2);
+}
+// Without a paired remote Matter reports none, whatever the unused entries hold.
+void battery_unpaired() {
+    install_boot();
+    app_main();
+    remotes_status.count = 0;
+    remotes_status.remotes[0].connected = remotes_status.remotes[1].connected = true;
+    install<&amity_matter_update_remote>([](bool paired, bool connected, int battery, int charging) {
+        CHECK(!paired && !connected && battery == -1 && charging == -1);
+        return ESP_OK;
+    });
+    run_battery_task();
 }
 // A failed Matter update is logged, and the task goes on.
 void battery_update_fails() {
@@ -1927,6 +2126,11 @@ int main(int argc, char **argv) {
         {"wifi-policy-verify-fails", wifi_policy_verify_fails},
         {"wifi-policy-stays-on", wifi_policy_stays_on},
         {"release-timing", release_timing},
+        {"remote-input-two-remotes", remote_input_two_remotes},
+        {"remote-input-disconnect", remote_input_disconnect},
+        {"remote-input-swipe-other-lost", remote_input_swipe_other_lost},
+        {"remote-input-swipe-own-lost", remote_input_swipe_own_lost},
+        {"remote-input-unknown-remote", remote_input_unknown_remote},
         {"rename-published", rename_published},
         {"rename-back", rename_back},
         {"rename-alias-fails", rename_alias_fails},
@@ -1941,6 +2145,8 @@ int main(int argc, char **argv) {
         {"rename-after-failed-registration", rename_after_failed_registration},
         {"rename-member", rename_member},
         {"battery-task", battery_task},
+        {"battery-earliest-remote", battery_earliest_remote},
+        {"battery-unpaired", battery_unpaired},
         {"battery-update-fails", battery_update_fails},
     });
 }

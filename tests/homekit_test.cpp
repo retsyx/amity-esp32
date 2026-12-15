@@ -637,9 +637,9 @@ void failed_stop() {
     CHECK(amity_homekit::stop() == ESP_OK && count("hap_amity_stop") == 3);
 }
 
-// The remote's battery: an unpaired remote reads full and not charging; a
-// paired remote's level and charging are absent until it reports them, and
-// 20 percent or less is low.
+// The remote's battery: without a paired remote it reads full and not
+// charging; a paired remote's level and charging are absent until it reports
+// them, and 20 percent or less is low.
 void remote_battery() {
     install_defaults();
     amity::SystemControl hub;
@@ -654,29 +654,64 @@ void remote_battery() {
     const std::vector<hap_status_t> known(3, HAP_STATUS_SUCCESS), absent(3, HAP_STATUS_RES_ABSENT);
     CHECK(read_all() == known && level.number() == 100 && low.number() == 0 && charging.number() == 0);
     state().remote = {};
-    state().remote.bonded = true;
-    state().remote.battery_percent = 75;
-    state().remote.charging = 1;
+    state().remote.count = 1;
+    auto &paired = state().remote.remotes[0];
+    paired.battery_percent = 75;
+    paired.charging = 1;
     CHECK(read_all() == absent && level.number() == 100 && charging.number() == 0);
-    state().remote.connected = true;
+    paired.connected = true;
     CHECK(read_all() == known && level.number() == 75 && low.number() == 0 && charging.number() == 1);
-    state().remote.battery_percent = 21;
+    paired.battery_percent = 21;
     CHECK(read_all() == known && low.number() == 0);
-    state().remote.battery_percent = 20;
+    paired.battery_percent = 20;
     CHECK(read_all() == known && level.number() == 20 && low.number() == 1);
-    state().remote.battery_percent = 10;
-    state().remote.charging = -1;
+    paired.battery_percent = 10;
+    paired.charging = -1;
     CHECK((read_all() == std::vector<hap_status_t>{HAP_STATUS_SUCCESS, HAP_STATUS_SUCCESS, HAP_STATUS_RES_ABSENT}));
     CHECK(level.number() == 10 && low.number() == 1 && charging.number() == 1);
-    state().remote.battery_percent = -1;
-    state().remote.charging = 0;
+    paired.battery_percent = -1;
+    paired.charging = 0;
     CHECK((read_all() == std::vector<hap_status_t>{HAP_STATUS_RES_ABSENT, HAP_STATUS_RES_ABSENT, HAP_STATUS_SUCCESS}));
     CHECK(level.number() == 10 && charging.number() == 0);
-    state().remote.battery_percent = 150;
+    paired.battery_percent = 150;
     CHECK(read_all() == known && level.number() == 100 && low.number() == 0);
     // An empty battery is a level, and low.
-    state().remote.battery_percent = 0;
+    paired.battery_percent = 0;
     CHECK(read_all() == known && level.number() == 0 && low.number() == 1);
+    // Unpairing it reads full and not charging again, whatever the unused
+    // entry holds.
+    state().remote.count = 0;
+    CHECK(read_all() == known && level.number() == 100 && low.number() == 0 && charging.number() == 0);
+}
+
+// With two paired remotes the battery is the earliest paired remote's. While
+// that remote is disconnected its readings are absent, even when the other
+// remote is connected and reports its own.
+void remote_battery_earliest() {
+    install_defaults();
+    amity::SystemControl hub;
+    install_hub(hub);
+    state().saved["hap_setup"] = setup_record();
+    CHECK(start(hub, callbacks()) == ESP_OK);
+    auto &remote = battery();
+    auto &level = remote.characteristic("68"), &low = remote.characteristic("79"), &charging = remote.characteristic("8F");
+    const auto read_all = [&] {
+        return std::vector<hap_status_t>{hap::read(level), hap::read(low), hap::read(charging)};
+    };
+    const std::vector<hap_status_t> known(3, HAP_STATUS_SUCCESS), absent(3, HAP_STATUS_RES_ABSENT);
+    state().remote = {};
+    state().remote.count = 2;
+    auto &earliest = state().remote.remotes[0], &later = state().remote.remotes[1];
+    earliest.battery_percent = 60;
+    earliest.charging = 0;
+    later.connected = true;
+    later.battery_percent = 15;
+    later.charging = 1;
+    CHECK(read_all() == absent && level.number() == 100 && charging.number() == 0);
+    earliest.connected = true;
+    CHECK(read_all() == known && level.number() == 60 && low.number() == 0 && charging.number() == 0);
+    later.connected = false;
+    CHECK(read_all() == known && level.number() == 60 && charging.number() == 0);
 }
 
 // Reads refresh the published values from the hub: power and the selected
@@ -816,6 +851,7 @@ int main(int argc, char **argv) {
                             {"stop-ignores-queued-open", stop_ignores_queued_open},
                             {"failed-stop", failed_stop},
                             {"remote-battery", remote_battery},
+                            {"remote-battery-earliest", remote_battery_earliest},
                             {"read-values", read_values},
                             {"write-dispatch", write_dispatch},
                             {"disabled-callbacks", disabled_callbacks},

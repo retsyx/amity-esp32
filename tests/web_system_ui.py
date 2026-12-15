@@ -39,7 +39,8 @@ def main(argv=None):
                   named_devices=[dict(octopus_id=controller, hostname='amity-living-room'),
                                  dict(octopus_id=member, hostname='amity-bedroom')],
                   membership=dict(membership_revision='1', peers=[dict(octopus_id=member, hostname='amity-bedroom', enrolled=True, ready=True, boot_id='b'*32)]))
-    remote = dict(bonded=False, ready=True, boot_id='b'*32, remote_generation='1')
+    remote = dict(ready=True, max_remotes=2, scanning=False, pairing=False, too_far=False, connecting=False,
+                  last_error=0, link_failed=False, remotes=[], boot_id='b'*32, remote_generation='1')
     fixture = dict(posts=[], operations={}, next_id=100, scans=0, fail_save=False, fail_add=True, config=configuration, remove_mode='scheduled', remove_release=False, admission=dict(scan_id=None, phase='idle', error='', candidates=[], candidate_id=None))
     errors, checks = [], []
     initial_status_requested, initial_status_ready = Event(), Event()
@@ -176,7 +177,10 @@ def main(argv=None):
                 assert body['expected_boot_id'] == remote['boot_id']
                 assert body['expected_remote_generation'] == remote['remote_generation']
                 assert re.fullmatch('[0-9a-f]{32}', body['request_id'])
+                approval = {'request_id', 'expected_boot_id', 'expected_remote_generation'}
+                assert set(body) == (approval if self.path.endswith('/pair') else approval | {'address'})
                 remote['remote_generation'] = str(int(remote['remote_generation'])+1)
+                remote['remotes'] = [r for r in remote['remotes'] if r['address'] != body.get('address')]
                 return self.reply(dict(ok=True))
             else:
                 return self.reply(dict(error='Unknown fixture endpoint'), 404)
@@ -210,7 +214,7 @@ def main(argv=None):
             initial_status_ready.set()
             expect(page.locator('#activityList [data-start]').first).to_be_enabled()
             passed('Start waits for its first playback snapshot and accepts revision zero')
-            expect(page.locator('nav button')).to_have_text(['Activities', 'Remote', 'Matter', 'HomeKit', 'Amity devices', 'Advanced'])
+            expect(page.locator('nav button')).to_have_text(['Activities', 'Remotes', 'Matter', 'HomeKit', 'Amity devices', 'Advanced'])
             expect(page.locator('#systemActivities, #equipment, #settings')).to_have_count(0)
             passed('original navigation and activity list plus exactly one added-device tab')
             assert not [p for p, _ in fixture['posts'] if p != '/api/login']
@@ -290,16 +294,24 @@ def main(argv=None):
                 page.locator('#toggleRemote').click()
             assert any(p == '/api/remotes/pair' for p, _ in fixture['posts'])
             expect(page.get_by_text('Change screen or owner', exact=True)).to_have_count(0)
-            passed('original Remote tab pairs locally without owner or screen assignment UI')
-            remote['bonded'] = True
+            passed('original Remotes tab pairs locally without owner or screen assignment UI')
+            entry = dict(connected=True, connecting=False, waiting=False, unpairing=False, battery=80, charging=None,
+                         rssi=-61, last_error=0, link_failed=False)
+            remote['remotes'] = [dict(entry, address='F0:1D:BC:12:34:56', name='Siri Remote, Gen 3'),
+                                 dict(entry, address='D4:8A:FC:9E:21:07', name='Couch Clicker Atomic')]
             page.evaluate('refresh()')
-            expect(page.locator('#toggleRemote')).to_have_text('Unpair remote')
-            page.once('dialog', lambda dialog: dialog.accept())
+            expect(page.locator('#remoteList .remote-name')).to_have_text(['Siri Remote, Gen 3', 'Couch Clicker Atomic'])
+            expect(page.locator('#toggleRemote')).to_be_hidden()
+            dialogs = []
+            page.once('dialog', lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
             with page.expect_response(lambda r: r.url.endswith('/api/remotes/unpair')):
-                page.locator('#toggleRemote').click()
+                page.get_by_role('button', name='Unpair Couch Clicker Atomic', exact=True).click()
             pair = [b for p, b in fixture['posts'] if p.endswith('/remotes/pair')][-1]
             unpair = [b for p, b in fixture['posts'] if p.endswith('/remotes/unpair')][-1]
             assert pair['request_id'] != unpair['request_id'] and unpair['expected_remote_generation'] == '2'
+            assert unpair['address'] == 'D4:8A:FC:9E:21:07' and dialogs == ['Unpair Couch Clicker Atomic?'], dialogs
+            expect(page.locator('#remoteList .remote-name')).to_have_text(['Siri Remote, Gen 3'])
+            expect(page.locator('#toggleRemote')).to_have_text('Pair another remote')
             passed('local Pair and Unpair retain the original controls with fresh boot and one-use generation guards')
             page.locator('[data-tab=amityDevices]').click()
             rows = page.locator('#managedAmityList > article')

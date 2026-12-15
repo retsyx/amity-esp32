@@ -201,6 +201,16 @@ dialog h3 { margin-bottom: 20px; font-size: 1.25rem; }
 .diagnostic-fields { display: grid; grid-template-columns: subgrid; }
 .diagnostic-fields span:not(:empty):not(:last-child) { padding-right: .3em; }
 
+/* Paired remotes: one row per remote, then pairing status and the Pair button. */
+#remotes { display: grid; gap: 16px; }
+#remotes > p { margin: 0; }
+#remoteStatus:empty, .remote-list:empty { display: none; }
+.remote-list { list-style: none; margin: 0; padding: 0; }
+.remote { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.remote:first-child { padding-top: 0; }
+.remote-name { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.remote button { flex: none; white-space: nowrap; }
+
 @media (max-width: 650px) {
   header, main { padding: 16px; }
   header { gap: 12px; }

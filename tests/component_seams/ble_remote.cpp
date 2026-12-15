@@ -20,7 +20,7 @@ void ble_remote_set_siri_callback(ble_remote_siri_callback_t callback, void *con
     AMITY_SEAM(ble_remote_set_siri_callback, callback, context);
 }
 esp_err_t ble_remote_start_pairing(uint32_t seconds) { return AMITY_SEAM(ble_remote_start_pairing, seconds); }
-esp_err_t ble_remote_unpair(void) { return AMITY_SEAM(ble_remote_unpair); }
+esp_err_t ble_remote_unpair(const uint8_t address[6]) { return AMITY_SEAM(ble_remote_unpair, address); }
 void ble_remote_get_status(ble_remote_status_t *status) { AMITY_SEAM(ble_remote_get_status, status); }
 void ble_remote_set_radio_hooks(ble_remote_radio_admit_t admit, ble_remote_radio_done_t done, void *context) {
     AMITY_SEAM(ble_remote_set_radio_hooks, admit, done, context);

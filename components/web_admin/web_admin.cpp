@@ -47,19 +47,26 @@ esp_err_t send(httpd_req_t *req,cJSON *root) {
     if(!s)return web::error(req,"Out of memory","503 Service Unavailable");
     auto e=web::json(req,s);cJSON_free(s);return e;
 }
+// Top-level setup fields describe only pairing another remote; remotes lists
+// the paired ones, earliest first.
 esp_err_t remotes(httpd_req_t *req) {
     ble_remote_status_t s{};ble_remote_get_status(&s);Json root(cJSON_CreateObject(),cJSON_Delete);
     cJSON_AddStringToObject(root.get(),"boot_id",system_services::boot_id());
     cJSON_AddStringToObject(root.get(),"remote_generation",amity::system::format_uint64(remote_approvals.generation()).c_str());
-    cJSON_AddBoolToObject(root.get(),"ready",s.ready);cJSON_AddBoolToObject(root.get(),"scanning",s.scanning);cJSON_AddBoolToObject(root.get(),"connected",s.connected);
-    cJSON_AddBoolToObject(root.get(),"bonded",s.bonded);cJSON_AddBoolToObject(root.get(),"connecting",s.connecting);
-    cJSON_AddBoolToObject(root.get(),"waiting",s.waiting);
-    cJSON_AddBoolToObject(root.get(),"pairing",s.pairing);
-    cJSON_AddBoolToObject(root.get(),"unpairing",s.unpairing);
-    cJSON_AddBoolToObject(root.get(),"too_far",s.too_far);
-    cJSON_AddBoolToObject(root.get(),"link_failed",s.link_failed);
-    cJSON_AddNumberToObject(root.get(),"battery",s.battery_percent);if(s.charging<0)cJSON_AddNullToObject(root.get(),"charging");else cJSON_AddBoolToObject(root.get(),"charging",s.charging==1);cJSON_AddNumberToObject(root.get(),"last_error",s.last_error);cJSON_AddStringToObject(root.get(),"name",s.peer.name);
-    if(s.rssi==127)cJSON_AddNullToObject(root.get(),"rssi");else cJSON_AddNumberToObject(root.get(),"rssi",s.rssi);
+    cJSON_AddBoolToObject(root.get(),"ready",s.ready);cJSON_AddNumberToObject(root.get(),"max_remotes",BLE_REMOTE_MAX_REMOTES);
+    cJSON_AddBoolToObject(root.get(),"scanning",s.scanning);cJSON_AddBoolToObject(root.get(),"pairing",s.pairing);
+    cJSON_AddBoolToObject(root.get(),"too_far",s.too_far);cJSON_AddBoolToObject(root.get(),"connecting",s.connecting);
+    cJSON_AddNumberToObject(root.get(),"last_error",s.last_error);cJSON_AddBoolToObject(root.get(),"link_failed",s.link_failed);
+    auto *list=cJSON_AddArrayToObject(root.get(),"remotes");
+    for(size_t i=0;i<s.count&&i<BLE_REMOTE_MAX_REMOTES;++i) {
+        const auto &r=s.remotes[i];auto *o=cJSON_CreateObject();cJSON_AddItemToArray(list,o);
+        cJSON_AddStringToObject(o,"address",format_remote_address(r.peer.address).c_str());cJSON_AddStringToObject(o,"name",r.peer.name);
+        cJSON_AddBoolToObject(o,"connected",r.connected);cJSON_AddBoolToObject(o,"connecting",r.connecting);
+        cJSON_AddBoolToObject(o,"waiting",r.waiting);cJSON_AddBoolToObject(o,"unpairing",r.unpairing);
+        cJSON_AddNumberToObject(o,"battery",r.battery_percent);if(r.charging<0)cJSON_AddNullToObject(o,"charging");else cJSON_AddBoolToObject(o,"charging",r.charging==1);
+        if(r.rssi==127)cJSON_AddNullToObject(o,"rssi");else cJSON_AddNumberToObject(o,"rssi",r.rssi);
+        cJSON_AddNumberToObject(o,"last_error",r.last_error);cJSON_AddBoolToObject(o,"link_failed",r.link_failed);
+    }
     return send(req,root.get());
 }
 esp_err_t matter(httpd_req_t *req) {
@@ -105,6 +112,12 @@ const char* command_failure(const std::string& path,esp_err_t error) {
     if(path=="/api/password")return error==ESP_ERR_INVALID_ARG?"Enter a password of no more than 128 bytes.":"Could not save password. Please try again.";
     if(path.rfind("/api/matter/",0)==0)return "Matter pairing could not be changed. Try again.";
     if(path.rfind("/api/homekit/",0)==0)return "HomeKit pairing could not be changed. Try again.";
+    if(path=="/api/remotes/unpair"&&error==ESP_ERR_NOT_FOUND)return "That remote is no longer paired.";
+    if(path=="/api/remotes/pair"&&error==ESP_ERR_INVALID_STATE) {
+        static_assert(BLE_REMOTE_MAX_REMOTES==2,"Name the remote limit below");
+        ble_remote_status_t s{};ble_remote_get_status(&s);
+        if(s.count>=BLE_REMOTE_MAX_REMOTES)return "Amity can pair up to two remotes. Unpair one to pair another.";
+    }
     if(path.rfind("/api/remotes/",0)==0)return "The remote could not be changed. Try again.";
     return "The request could not be completed. Try again.";
 }
@@ -201,7 +214,7 @@ esp_err_t api(httpd_req_t *req) {
             LocalRemoteRequest approval;
             if(!parse_local_remote_request(root.get(),path=="/api/remotes/pair",approval))return web::error(req,"Review the remote's current pairing state before continuing","400 Bad Request");
             const auto boot=amity::system::BootId::parse(system_services::boot_id()).value_or(amity::system::BootId{});
-            const auto admitted=remote_approvals.execute(boot,approval,[&]{return approval.pair?ble_remote_start_pairing(20):ble_remote_unpair();});
+            const auto admitted=remote_approvals.execute(boot,approval,[&]{return approval.pair?ble_remote_start_pairing(20):ble_remote_unpair(approval.address.data());});
             if(!admitted.accepted)return web::error(req,"The remote's pairing state changed. Review it before continuing.","409 Conflict");
             e=admitted.result;
             if(e!=ESP_OK){ESP_LOGW("web","%s failed: %s",path.c_str(),esp_err_to_name(e));return web::error(req,command_failure(path,e),"409 Conflict");}

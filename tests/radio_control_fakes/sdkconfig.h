@@ -9,4 +9,4 @@
 #pragma once
 // The Amity build configuration radio_control.cpp reads, checked against the
 // generated sdkconfig.h by sdk_parity/radio_control.def.
-#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 3
+#define CONFIG_BT_NIMBLE_MAX_CONNECTIONS 4

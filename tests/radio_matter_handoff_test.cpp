@@ -672,8 +672,9 @@ void table_overflow() {
     idle_matter();
     window_open = advertising = false;
     disable_matter();
-    for (uint16_t handle = 1; handle <= 4; ++handle) gap_connect(handle);
-    for (uint16_t handle = 1; handle <= 4; ++handle) gap_disconnect(handle);
+    constexpr uint16_t more = CONFIG_BT_NIMBLE_MAX_CONNECTIONS + 1;
+    for (uint16_t handle = 1; handle <= more; ++handle) gap_connect(handle);
+    for (uint16_t handle = 1; handle <= more; ++handle) gap_disconnect(handle);
     worker_once();
     CHECK(reservation().owner == RadioMode::matter_induction);
 }

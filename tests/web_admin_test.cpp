@@ -25,6 +25,7 @@
 #include "seams.hpp"
 #include "stall.hpp"
 #include <algorithm>
+#include <cstdio>
 #include <initializer_list>
 #include <iterator>
 #include <string>
@@ -539,6 +540,180 @@ void firmware_upload() {
                                                            "web_admin::configuration_is_passive"}));
 }
 
+// A paired remote as ble_remote_get_status reports it.
+ble_remote_paired_t paired_remote(std::initializer_list<uint8_t> address, const char *name) {
+    ble_remote_paired_t remote{};
+    std::copy(address.begin(), address.end(), remote.peer.address);
+    std::snprintf(remote.peer.name, sizeof(remote.peer.name), "%s", name);
+    remote.charging = remote.battery_percent = -1;
+    remote.rssi = 127;
+    return remote;
+}
+
+// ble_remote_get_status reports status.
+void remotes_status(const ble_remote_status_t &status) {
+    amity_seam::install<&ble_remote_get_status>([status](ble_remote_status_t *out) { *out = status; });
+}
+
+const cJSON *item(const cJSON *object, const char *key) { return cJSON_GetObjectItemCaseSensitive(object, key); }
+
+// A response body's error message.
+std::string error_message(const HttpRequest &request) {
+    Document body(cJSON_Parse(request.response->body.c_str()), cJSON_Delete);
+    return text(body.get(), "error");
+}
+
+// Handles a POST whose body arrives on a connected socket.
+esp_err_t submit(HttpRequest &request) {
+    request.socket = 7;
+    return web_admin::api(&request);
+}
+
+std::string approval(unsigned request, unsigned generation, const char *address = nullptr) {
+    char id[33];
+    std::snprintf(id, sizeof(id), "%032x", request);
+    std::string body = std::string("{\"request_id\":\"") + id + "\",\"expected_boot_id\":\"" + boot +
+                       "\",\"expected_remote_generation\":\"" + std::to_string(generation) + "\"";
+    if (address) body += std::string(",\"address\":\"") + address + "\"";
+    return body + "}";
+}
+
+// GET /api/remotes reports the setup of another remote at the top level and
+// each paired remote, earliest first, by address and name with its own link
+// state. Unknown charging and signal are null; the setup candidate is not
+// reported.
+void remotes_read() {
+    serve();
+    authenticated_requests(false);
+    ble_remote_status_t status{};
+    status.ready = status.pairing = status.too_far = status.link_failed = true;
+    status.last_error = 574;
+    std::snprintf(status.peer.name, sizeof(status.peer.name), "Candidate");
+    status.count = 2;
+    status.remotes[0] = paired_remote({0xF0, 0x1D, 0xBC, 0x12, 0x34, 0x56}, "Siri Remote, Gen 3");
+    status.remotes[0].connected = true;
+    status.remotes[0].charging = 1;
+    status.remotes[0].battery_percent = 80;
+    status.remotes[0].rssi = -61;
+    status.remotes[1] = paired_remote({0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F}, "Couch Clicker Atomic");
+    status.remotes[1].waiting = status.remotes[1].link_failed = true;
+    status.remotes[1].last_error = 8;
+    remotes_status(status);
+    HttpRequest request(HTTP_GET, "/api/remotes");
+    CHECK(web_admin::api(&request) == ESP_OK && request.response->status == "200 OK");
+    Document body(cJSON_Parse(request.response->body.c_str()), cJSON_Delete);
+    CHECK((keys(body.get()) == std::vector<std::string>{"boot_id", "connecting", "last_error", "link_failed",
+                                                        "max_remotes", "pairing", "ready", "remote_generation",
+                                                        "remotes", "scanning", "too_far"}));
+    CHECK(text(body.get(), "boot_id") == boot && text(body.get(), "remote_generation") == "0");
+    CHECK(cJSON_GetNumberValue(item(body.get(), "max_remotes")) == BLE_REMOTE_MAX_REMOTES);
+    CHECK(cJSON_IsTrue(item(body.get(), "ready")) && cJSON_IsTrue(item(body.get(), "pairing")) &&
+          cJSON_IsTrue(item(body.get(), "too_far")) && cJSON_IsTrue(item(body.get(), "link_failed")));
+    CHECK(cJSON_IsFalse(item(body.get(), "scanning")) && cJSON_IsFalse(item(body.get(), "connecting")));
+    CHECK(cJSON_GetNumberValue(item(body.get(), "last_error")) == 574);
+    const cJSON *list = item(body.get(), "remotes");
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 2);
+    const std::vector<std::string> fields{"address", "battery", "charging", "connected", "connecting", "last_error",
+                                          "link_failed", "name", "rssi", "unpairing", "waiting"};
+    const cJSON *first = cJSON_GetArrayItem(list, 0), *second = cJSON_GetArrayItem(list, 1);
+    CHECK(keys(first) == fields && keys(second) == fields);
+    CHECK(text(first, "address") == "F0:1D:BC:12:34:56" && text(first, "name") == "Siri Remote, Gen 3");
+    CHECK(cJSON_IsTrue(item(first, "connected")) && cJSON_IsTrue(item(first, "charging")));
+    CHECK(cJSON_IsFalse(item(first, "connecting")) && cJSON_IsFalse(item(first, "waiting")) &&
+          cJSON_IsFalse(item(first, "unpairing")) && cJSON_IsFalse(item(first, "link_failed")));
+    CHECK(cJSON_GetNumberValue(item(first, "battery")) == 80 && cJSON_GetNumberValue(item(first, "rssi")) == -61);
+    CHECK(cJSON_GetNumberValue(item(first, "last_error")) == 0);
+    CHECK(text(second, "address") == "0A:0B:0C:0D:0E:0F" && text(second, "name") == "Couch Clicker Atomic");
+    CHECK(cJSON_IsFalse(item(second, "connected")) && cJSON_IsTrue(item(second, "waiting")));
+    CHECK(cJSON_IsNull(item(second, "charging")) && cJSON_IsNull(item(second, "rssi")));
+    CHECK(cJSON_GetNumberValue(item(second, "battery")) == -1);
+    CHECK(cJSON_GetNumberValue(item(second, "last_error")) == 8 && cJSON_IsTrue(item(second, "link_failed")));
+
+    // Only the reported count of remotes is listed.
+    status.count = 0;
+    remotes_status(status);
+    HttpRequest none(HTTP_GET, "/api/remotes");
+    CHECK(web_admin::api(&none) == ESP_OK);
+    Document empty(cJSON_Parse(none.response->body.c_str()), cJSON_Delete);
+    CHECK(cJSON_IsArray(item(empty.get(), "remotes")) && cJSON_GetArraySize(item(empty.get(), "remotes")) == 0);
+}
+
+// Pair names no remote. When the most remotes are paired, the refusal says
+// how to pair another; other refusals keep the general message.
+void remotes_pair() {
+    serve();
+    authenticated_requests(false);
+    ble_remote_status_t status{};
+    status.ready = true;
+    status.count = 1;
+    status.remotes[0] = paired_remote({1, 2, 3, 4, 5, 6}, "Remote");
+    remotes_status(status);
+    esp_err_t started = ESP_OK;
+    amity_seam::install<&ble_remote_start_pairing>([&started](uint32_t seconds) {
+        CHECK(seconds == 20);
+        return started;
+    });
+    HttpRequest targeted(HTTP_POST, "/api/remotes/pair", approval(1, 0, "01:02:03:04:05:06"));
+    CHECK(submit(targeted) == ESP_FAIL && rejected(targeted, "400 Bad Request"));
+    CHECK(amity_seam::count("ble_remote_start_pairing") == 0);
+
+    HttpRequest pair(HTTP_POST, "/api/remotes/pair", approval(1, 0));
+    CHECK(submit(pair) == ESP_OK && pair.response->status == "200 OK");
+    Document accepted(cJSON_Parse(pair.response->body.c_str()), cJSON_Delete);
+    CHECK(cJSON_IsTrue(item(accepted.get(), "admitted")) && text(accepted.get(), "remote_generation") == "1");
+    CHECK(amity_seam::count("ble_remote_start_pairing") == 1);
+
+    started = ESP_ERR_INVALID_STATE;
+    HttpRequest busy(HTTP_POST, "/api/remotes/pair", approval(2, 1));
+    CHECK(submit(busy) == ESP_FAIL && rejected(busy, "409 Conflict"));
+    CHECK(error_message(busy) == "The remote could not be changed. Try again.");
+
+    status.count = BLE_REMOTE_MAX_REMOTES;
+    status.remotes[1] = paired_remote({6, 5, 4, 3, 2, 1}, "Other");
+    remotes_status(status);
+    HttpRequest full(HTTP_POST, "/api/remotes/pair", approval(3, 2));
+    CHECK(submit(full) == ESP_FAIL && rejected(full, "409 Conflict"));
+    CHECK(error_message(full) == "Amity can pair up to two remotes. Unpair one to pair another.");
+    CHECK(amity_seam::count("ble_remote_start_pairing") == 3);
+}
+
+// Unpair names the remote by address, which is part of the request's
+// identity: a replay with another address is refused. An address no longer
+// paired is reported as such.
+void remotes_unpair() {
+    serve();
+    authenticated_requests(false);
+    std::vector<std::vector<uint8_t>> unpaired;
+    esp_err_t result = ESP_OK;
+    amity_seam::install<&ble_remote_unpair>([&](const uint8_t address[6]) {
+        unpaired.emplace_back(address, address + 6);
+        return result;
+    });
+    for (const char *invalid : {"", "0A:0B:0C:0D:0E", "0A-0B-0C-0D-0E-0F"}) {
+        HttpRequest request(HTTP_POST, "/api/remotes/unpair", *invalid ? approval(1, 0, invalid) : approval(1, 0));
+        CHECK(submit(request) == ESP_FAIL && rejected(request, "400 Bad Request"));
+    }
+    CHECK(unpaired.empty());
+
+    HttpRequest unpair(HTTP_POST, "/api/remotes/unpair", approval(1, 0, "0A:0B:0C:0D:0E:0F"));
+    CHECK(submit(unpair) == ESP_OK && unpair.response->status == "200 OK");
+    CHECK((unpaired == std::vector<std::vector<uint8_t>>{{0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F}}));
+    HttpRequest repeated(HTTP_POST, "/api/remotes/unpair", approval(1, 0, "0a:0b:0c:0d:0e:0f"));
+    CHECK(submit(repeated) == ESP_OK && repeated.response->status == "200 OK");
+    Document duplicate(cJSON_Parse(repeated.response->body.c_str()), cJSON_Delete);
+    CHECK(cJSON_IsTrue(item(duplicate.get(), "duplicate")) && unpaired.size() == 1);
+    HttpRequest retargeted(HTTP_POST, "/api/remotes/unpair", approval(1, 0, "F0:1D:BC:12:34:56"));
+    CHECK(submit(retargeted) == ESP_FAIL && rejected(retargeted, "409 Conflict"));
+    CHECK(error_message(retargeted) == "The remote's pairing state changed. Review it before continuing.");
+    CHECK(unpaired.size() == 1);
+
+    result = ESP_ERR_NOT_FOUND;
+    HttpRequest unknown(HTTP_POST, "/api/remotes/unpair", approval(2, 1, "F0:1D:BC:12:34:56"));
+    CHECK(submit(unknown) == ESP_FAIL && rejected(unknown, "409 Conflict"));
+    CHECK(error_message(unknown) == "That remote is no longer paired.");
+    CHECK((unpaired.back() == std::vector<uint8_t>{0xF0, 0x1D, 0xBC, 0x12, 0x34, 0x56}));
+}
+
 // The harness consumes what the scenarios script: start() reads the scripted
 // role once and routes the handle web::start returned, each embedded asset
 // spans exactly its payload, and a request's scripted header and the scripted
@@ -601,6 +776,9 @@ int main(int argc, char **argv) {
                             {"firmware-unauthenticated", firmware_unauthenticated},
                             {"firmware-get", firmware_get},
                             {"firmware-upload", firmware_upload},
+                            {"remotes-read", remotes_read},
+                            {"remotes-pair", remotes_pair},
+                            {"remotes-unpair", remotes_unpair},
                             {"sanity", sanity},
                             {"strict", strict}});
 }

@@ -10,13 +10,16 @@
 // Including the implementation exposes its private worker without a test API.
 #include "../components/ble_remote/ble_remote.cpp"
 
+#include <array>
 #include <cassert>
 #include <cstdarg>
 #include <deque>
 #include <initializer_list>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 
 struct TestSemaphore { bool recursive, available; };
@@ -31,13 +34,34 @@ struct Connect {
     ble_gap_event_fn *callback;
     void *token;
     int64_t at;
+    // A connection to any listed remote through the filter accept list, or to `target`.
+    bool accept_list;
+    std::vector<ble_addr_t> listed;
+    ble_addr_t target;
 };
+// The test remotes. The first has a public identity, the second a random one.
+struct Device {
+    ble_addr_t address;
+    bool host_bond, controller_irk;
+    // The remote discarded its key and closes a link that offers it.
+    bool forgot_bond;
+};
+Device devices[2] = {{{BLE_ADDR_PUBLIC, {1, 2, 3, 4, 5, 6}}, false, false, false},
+                     {{1, {0x21, 0x22, 0x23, 0x24, 0x25, 0xe6}}, false, false, false}};
+ble_addr_t &peer = devices[0].address;
+bool &host_bond = devices[0].host_bond;
+bool &controller_irk = devices[0].controller_irk;
+// Another workflow's bond. Pairing and Unpair never remove it.
+constexpr ble_addr_t bystander{BLE_ADDR_PUBLIC, {9, 9, 9, 9, 9, 9}};
 int64_t now;
+// The clock moves this far once the next reading has been taken, as if the
+// worker were preempted there.
+int64_t clock_jump;
 unsigned steps, blocking_waits, cancellations, scans, security_calls, discovery_calls,
-    persisted, removed_bonds;
-bool synced = true, storage_peer = true, connecting, scanning, immediate_connect,
+    persisted, removed_bonds, accept_list_sets;
+bool synced = true, connecting, scanning, immediate_connect,
     disconnect_after_connect, disconnect_during_discovery, stop_during_connect, stop_during_security;
-int connect_error, cancel_error, discovery_error, bond_delete_error, peer_erase_error;
+int connect_error, cancel_error, discovery_error, bond_delete_error, remotes_error;
 int privacy_remove_error;
 // How the next pairing links end, one per connection attempt; a link without
 // an entry connects as usual. Each loss carries its HCI disconnect reason.
@@ -49,16 +73,17 @@ int security_loss, security_error;
 // A connection needs this long to reach the advertising remote; an attempt
 // with a shorter duration ends with NimBLE's connect timeout.
 int connect_latency_ms;
-bool host_bond, controller_irk;
 // A remote with a Database Hash can have its GATT layout saved.
 bool database_hash, disconnect_on_hash_read;
 uint8_t hash[16] = {0xa5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
-std::vector<uint8_t> layout;
+std::map<std::string, std::vector<uint8_t>> nvs;
 unsigned hash_reads, ccc_writes, layouts_saved;
-std::vector<ble_addr_t> privacy_removals, bond_removals;
+std::vector<ble_addr_t> privacy_removals, bond_removals, accept_list;
 unsigned recursive_depth, positive_keys, key_releases, disconnects;
-uint16_t live_handle = BLE_HS_CONN_HANDLE_NONE;
-ble_gap_conn_desc descriptor{};
+// Key and disconnect callbacks: the link index with the key, or 0xffff for a disconnect.
+std::vector<std::tuple<uint8_t, uint16_t, bool>> events;
+struct Conn { uint16_t handle; int device; ble_gap_event_fn *callback; void *token; ble_gap_conn_desc descriptor; };
+std::vector<Conn> conns;
 ble_gap_event_fn *scan_callback;
 void *scan_token;
 std::vector<Connect> connects;
@@ -66,21 +91,52 @@ std::vector<uint16_t> terminations;
 std::vector<std::string> warnings, infos;
 std::vector<std::unique_ptr<TestSemaphore>> semaphores;
 std::unique_ptr<TestQueue> queue;
-ble_addr_t peer{BLE_ADDR_PUBLIC, {1, 2, 3, 4, 5, 6}};
 constexpr uint8_t report_map[] = {
     0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07,
     0x19, 0x04, 0x29, 0x0b, 0x15, 0x00, 0x25, 0x01,
     0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xc0
 };
 
-void complete_connect(int status, const Connect &attempt, uint16_t handle = 42) {
+bool same(const ble_addr_t &a, const ble_addr_t &b) { return (a.type & 1) == (b.type & 1) && !memcmp(a.val, b.val, 6); }
+int device_of(const ble_addr_t &address) {
+    for (int i = 0; i < 2; ++i) if (same(devices[i].address, address)) return i;
+    return -1;
+}
+// Bond removal only ever targets a test remote, never another workflow's bond.
+Device &bonded_device(const ble_addr_t &address) {
+    assert(!same(address, bystander));
+    const int device = device_of(address);
+    assert(device >= 0);
+    return devices[device];
+}
+Conn *conn(uint16_t handle) {
+    for (auto &entry : conns) if (entry.handle == handle) return &entry;
+    return nullptr;
+}
+Conn *conn_of(int device) {
+    for (auto &entry : conns) if (entry.device == device) return &entry;
+    return nullptr;
+}
+uint16_t handle_of(int device) { return device ? 44 : 42; }
+std::array<uint8_t, 6> printed(const ble_addr_t &address) {
+    std::array<uint8_t, 6> result{};
+    for (size_t i = 0; i < 6; ++i) result[i] = address.val[5 - i];
+    return result;
+}
+
+void complete_connect(int status, const Connect &attempt, uint16_t handle, int device = 0) {
     connecting = false;
     if (!status) {
-        live_handle = handle;
-        descriptor = {};
-        descriptor.conn_handle = handle;
-        descriptor.peer_id_addr = peer;
-        descriptor.sec_state.bonded = true;
+        if (attempt.accept_list)
+            assert(std::any_of(attempt.listed.begin(), attempt.listed.end(),
+                               [&](const ble_addr_t &a) { return same(a, devices[device].address); }));
+        else assert(device_of(attempt.target) == device);
+        Conn entry{handle, device, attempt.callback, attempt.token, {}};
+        entry.descriptor.conn_handle = handle;
+        entry.descriptor.peer_id_addr = devices[device].address;
+        entry.descriptor.peer_id_addr.type &= 1;
+        entry.descriptor.sec_state.bonded = true;
+        conns.push_back(entry);
     }
     ble_gap_event event{};
     event.type = BLE_GAP_EVENT_CONNECT;
@@ -89,58 +145,101 @@ void complete_connect(int status, const Connect &attempt, uint16_t handle = 42) 
     attempt.callback(&event, attempt.token);
 }
 
-void complete_connect(int status = 0) {
+void complete_connect(int status = 0, int device = 0) {
     assert(!connects.empty());
     const auto attempt = connects.back(); // Callbacks can append future attempts.
-    complete_connect(status, attempt);
+    complete_connect(status, attempt, handle_of(device), device);
 }
 
-void disconnect(int reason = BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM)) {
-    assert(live_handle != BLE_HS_CONN_HANDLE_NONE);
+void disconnect(int reason = BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM), int device = 0) {
+    Conn *entry = conn_of(device);
+    assert(entry);
+    const Conn gone = *entry;
+    conns.erase(conns.begin() + (entry - conns.data()));
     ble_gap_event event{};
     event.type = BLE_GAP_EVENT_DISCONNECT;
     event.disconnect.reason = reason;
-    event.disconnect.conn = descriptor;
-    live_handle = BLE_HS_CONN_HANDLE_NONE;
-    connects.back().callback(&event, connects.back().token);
+    event.disconnect.conn = gone.descriptor;
+    gone.callback(&event, gone.token);
 }
 
 // NimBLE reports a central link only after reading the remote's features and
 // version. A link lost before then produces a disconnect without a connect.
-void lose_unreported_link(int reason) {
+void lose_unreported_link(int reason, int device = 0) {
     connecting = false;
     ble_gap_event event{};
     event.type = BLE_GAP_EVENT_DISCONNECT;
     event.disconnect.reason = reason;
     event.disconnect.conn.conn_handle = 43;
-    event.disconnect.conn.peer_id_addr = peer;
+    event.disconnect.conn.peer_id_addr = devices[device].address;
     connects.back().callback(&event, connects.back().token);
 }
 
-void notify(uint16_t attribute, std::initializer_list<uint8_t> bytes) {
+void notify(uint16_t attribute, std::initializer_list<uint8_t> bytes, int device = 0) {
+    const Conn *entry = conn_of(device);
+    assert(entry);
     const std::vector<uint8_t> data(bytes);
     os_mbuf mbuf{data.data(), uint16_t(data.size())};
     ble_gap_event event{};
     event.type = BLE_GAP_EVENT_NOTIFY_RX;
-    event.notify_rx.conn_handle = live_handle;
+    event.notify_rx.conn_handle = entry->handle;
     event.notify_rx.attr_handle = attribute;
     event.notify_rx.om = &mbuf;
-    connects.back().callback(&event, connects.back().token);
+    entry->callback(&event, entry->token);
 }
 
-ble::GattLayout saved_layout() {
+std::string layout_key(int device) {
+    char key[16];
+    ::layout_key(key, devices[device].address);
+    return key;
+}
+std::vector<uint8_t> layout(int device = 0) {
+    const auto found = nvs.find(layout_key(device));
+    return found == nvs.end() ? std::vector<uint8_t>{} : found->second;
+}
+ble::GattLayout saved_layout(int device = 0) {
     ble::GattLayout result;
-    assert(ble::decode_gatt_layout(layout.data(), layout.size(), result));
+    const auto data = layout(device);
+    assert(ble::decode_gatt_layout(data.data(), data.size(), result));
     return result;
+}
+// The saved remotes, earliest first.
+std::vector<ble::SavedRemote> saved() {
+    std::vector<ble::SavedRemote> result;
+    const auto found = nvs.find("remotes");
+    if (found != nvs.end()) assert(ble::decode_saved_remotes(found->second.data(), found->second.size(), 2, result));
+    return result;
+}
+bool saved_device(int device) {
+    const auto list = saved();
+    return std::any_of(list.begin(), list.end(), [&](const ble::SavedRemote &remote) {
+        return remote.type == (devices[device].address.type & 1) &&
+               !memcmp(remote.address.data(), devices[device].address.val, 6);
+    });
+}
+// Saves remotes as an earlier boot paired them, with their bonds.
+void save(std::initializer_list<std::pair<int, const char *>> list) {
+    std::vector<ble::SavedRemote> remotes;
+    for (const auto &[device, name] : list) {
+        ble::SavedRemote remote;
+        remote.type = devices[device].address.type & 1;
+        memcpy(remote.address.data(), devices[device].address.val, 6);
+        remote.name = name;
+        remotes.push_back(remote);
+        devices[device].host_bond = true;
+        devices[device].controller_irk = MYNEWT_VAL(BLE_HS_PVCY);
+    }
+    nvs["remotes"] = ble::encode_saved_remotes(remotes);
 }
 
 // The test remote advertises a connectable HID appearance to the search.
-void advertise() {
+void advertise(int device = 0, uint8_t address_type = 0xff) {
     assert(scanning && scan_callback);
     static constexpr uint8_t hid[] = {1};
     ble_gap_event event{};
     event.type = BLE_GAP_EVENT_DISC;
-    event.disc.addr = peer;
+    event.disc.addr = devices[device].address;
+    if (address_type != 0xff) event.disc.addr.type = address_type;
     event.disc.event_type = BLE_HCI_ADV_RPT_EVTYPE_ADV_IND;
     event.disc.rssi = -40;
     event.disc.data = hid;
@@ -159,6 +258,15 @@ ble_remote_status_t status() {
     ble_remote_get_status(&result);
     return result;
 }
+ble_remote_paired_t remote(size_t index = 0) {
+    const auto current = status();
+    assert(index < current.count);
+    return current.remotes[index];
+}
+bool is(const ble_remote_paired_t &remote, int device) {
+    return !memcmp(remote.peer.address, printed(devices[device].address).data(), 6);
+}
+esp_err_t unpair(int device = 0) { return ble_remote_unpair(printed(devices[device].address).data()); }
 
 // The retries a pairing search started, from their log lines.
 long retries_logged() {
@@ -182,6 +290,17 @@ ble_uuid_any_t uuid(uint16_t value) {
     result.u16.value = value;
     return result;
 }
+
+void record_keys() {
+    key_callback = [](uint8_t remote, uint16_t, uint16_t, bool pressed, void *) {
+        if (pressed) ++positive_keys; else ++key_releases;
+        events.emplace_back(remote, 0, pressed);
+    };
+    disconnect_callback = [](uint8_t remote, void *) {
+        ++disconnects;
+        events.emplace_back(remote, 0xffff, false);
+    };
+}
 } // namespace fake
 
 void test_ble_log(bool warning, const char *format, ...) {
@@ -192,7 +311,11 @@ void test_ble_log(bool warning, const char *format, ...) {
     va_end(args);
     (warning ? fake::warnings : fake::infos).emplace_back(text);
 }
-int64_t esp_timer_get_time() { return fake::now; }
+int64_t esp_timer_get_time() {
+    const int64_t time = fake::now;
+    fake::now += std::exchange(fake::clock_jump, int64_t(0));
+    return time;
+}
 
 SemaphoreHandle_t xSemaphoreCreateRecursiveMutex() {
     fake::semaphores.push_back(std::make_unique<TestSemaphore>(TestSemaphore{true, true}));
@@ -242,40 +365,34 @@ BaseType_t xTaskCreate(TaskFunction_t function, const char *, uint32_t, void *, 
     assert(function == worker); return pdPASS;
 }
 
-esp_err_t nvs_open(const char *, nvs_open_mode_t, nvs_handle_t *handle) { *handle = 1; return ESP_OK; }
+esp_err_t nvs_open(const char *name, nvs_open_mode_t, nvs_handle_t *handle) {
+    assert(!strcmp(name, "ble_remote")); *handle = 1; return ESP_OK;
+}
 void nvs_close(nvs_handle_t) {}
 esp_err_t nvs_get_blob(nvs_handle_t, const char *key, void *data, size_t *size) {
-    if (!strcmp(key, "layout")) {
-        if (fake::layout.empty()) return ESP_ERR_NVS_NOT_FOUND;
-        if (data) { assert(*size == fake::layout.size()); memcpy(data, fake::layout.data(), *size); }
-        *size = fake::layout.size();
-        return ESP_OK;
-    }
-    assert(!strcmp(key, "peer"));
-    if (!fake::storage_peer) return ESP_ERR_NVS_NOT_FOUND;
-    assert(*size == sizeof(fake::peer));
-    memcpy(data, &fake::peer, *size);
+    const auto found = fake::nvs.find(key);
+    if (found == fake::nvs.end()) return ESP_ERR_NVS_NOT_FOUND;
+    if (data) { assert(*size >= found->second.size()); memcpy(data, found->second.data(), found->second.size()); }
+    *size = found->second.size();
     return ESP_OK;
 }
 esp_err_t nvs_set_blob(nvs_handle_t, const char *key, const void *data, size_t size) {
-    if (!strcmp(key, "layout")) {
-        const auto bytes = static_cast<const uint8_t *>(data);
-        fake::layout.assign(bytes, bytes + size);
+    const std::string name = key;
+    assert(name.size() <= 15);
+    if (name == "remotes") {
+        if (fake::remotes_error) return fake::remotes_error;
+        ++fake::persisted;
+    } else {
+        assert(name[0] == 'l');
         ++fake::layouts_saved;
-        return ESP_OK;
     }
-    assert(!strcmp(key, "peer") && size == sizeof(fake::peer) && !memcmp(data, &fake::peer, size));
-    fake::storage_peer = true; ++fake::persisted; return ESP_OK;
+    const auto bytes = static_cast<const uint8_t *>(data);
+    fake::nvs[name].assign(bytes, bytes + size);
+    return ESP_OK;
 }
 esp_err_t nvs_erase_key(nvs_handle_t, const char *key) {
-    if (!strcmp(key, "layout")) {
-        if (fake::layout.empty()) return ESP_ERR_NVS_NOT_FOUND;
-        fake::layout.clear();
-        return ESP_OK;
-    }
-    assert(!strcmp(key, "peer"));
-    if (fake::peer_erase_error) return fake::peer_erase_error;
-    fake::storage_peer = false; return ESP_OK;
+    if (!strcmp(key, "remotes") && fake::remotes_error) return fake::remotes_error;
+    return fake::nvs.erase(key) ? ESP_OK : ESP_ERR_NVS_NOT_FOUND;
 }
 esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 
@@ -299,13 +416,22 @@ int ble_hs_adv_parse_fields(ble_hs_adv_fields *fields, const uint8_t *data, uint
     fields->appearance = 15 << 6; // HID category
     return 0;
 }
+int ble_gap_wl_set(const ble_addr_t *addresses, uint8_t count) {
+    // The controller refuses list changes while initiating from the list.
+    assert(!fake::connecting && count && count <= 12);
+    fake::accept_list.assign(addresses, addresses + count);
+    for (const auto &address : fake::accept_list) assert(address.type <= 1 && fake::device_of(address) >= 0);
+    ++fake::accept_list_sets;
+    return 0;
+}
 int ble_gap_connect(uint8_t own, const ble_addr_t *peer, int32_t duration,
                     const ble_gap_conn_params *params, ble_gap_event_fn *callback, void *token) {
-    assert(own == BLE_OWN_ADDR_PUBLIC && (peer->type & 1)==fake::peer.type &&
-           !memcmp(peer->val, fake::peer.val, sizeof(peer->val)));
+    assert(own == BLE_OWN_ADDR_PUBLIC && (!peer || fake::device_of(*peer) >= 0));
     assert(!fake::connecting && !fake::scanning);
-    fake::connects.push_back({duration, params != nullptr, params ? *params : ble_gap_conn_params{}, callback, token,
-                              fake::now});
+    fake::Connect attempt{duration, params != nullptr, params ? *params : ble_gap_conn_params{}, callback, token,
+                          fake::now, !peer, {}, peer ? *peer : ble_addr_t{}};
+    if (!peer) attempt.listed = fake::accept_list;
+    fake::connects.push_back(attempt);
     if (fake::connect_error) return fake::connect_error;
     fake::connecting = true;
     if (!fake::lost_links.empty()) {
@@ -334,9 +460,10 @@ int ble_gap_connect(uint8_t own, const ble_addr_t *peer, int32_t duration,
         assert(ble_remote_stop_pairing() == ESP_ERR_TIMEOUT); // The link is still closing.
         assert(ble_remote_pause_background(false) == ESP_OK); // Radio control resumes once idle.
     }
-    if (fake::immediate_connect) {
-        fake::complete_connect();
-        if (fake::disconnect_after_connect) fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_SPVN_TMO));
+    if (fake::immediate_connect && peer) { // Background connections wait for their remote.
+        const int device = fake::device_of(*peer);
+        fake::complete_connect(0, device);
+        if (fake::disconnect_after_connect) fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_SPVN_TMO), device);
     }
     return 0;
 }
@@ -349,12 +476,14 @@ int ble_gap_conn_cancel() {
     return 0;
 }
 int ble_gap_conn_find(uint16_t handle, ble_gap_conn_desc *out) {
-    if (handle == BLE_HS_CONN_HANDLE_NONE || handle != fake::live_handle) return BLE_HS_ENOTCONN;
-    *out = fake::descriptor; return 0;
+    const auto *entry = fake::conn(handle);
+    if (!entry) return BLE_HS_ENOTCONN;
+    *out = entry->descriptor; return 0;
 }
 int ble_gap_conn_rssi(uint16_t handle, int8_t *rssi) {
-    if (handle == BLE_HS_CONN_HANDLE_NONE || handle != fake::live_handle) return BLE_HS_ENOTCONN;
-    *rssi = -61; return 0;
+    const auto *entry = fake::conn(handle);
+    if (!entry) return BLE_HS_ENOTCONN;
+    *rssi = entry->device ? -70 : -61; return 0;
 }
 int ble_gap_terminate(uint16_t handle, uint8_t) {
     assert(handle != BLE_HS_CONN_HANDLE_NONE);
@@ -367,23 +496,30 @@ int ble_gap_disc(uint8_t own, int32_t duration, const ble_gap_disc_params *param
     ++fake::scans; fake::scanning = true; fake::scan_callback = callback; fake::scan_token = token; return 0;
 }
 int ble_gap_disc_cancel() { fake::scanning = false; return 0; }
+int ble_gap_disc_active() { return fake::scanning; }
 int ble_gap_security_initiate(uint16_t handle) {
-    assert(handle != BLE_HS_CONN_HANDLE_NONE && handle == fake::live_handle);
+    auto *entry = fake::conn(handle);
+    assert(entry);
+    auto &device = fake::devices[entry->device];
     ++fake::security_calls;
-    if (fake::security_loss || fake::security_error) {
+    // A remote that discarded its key closes a link offering the old one.
+    const int refused = device.host_bond && device.forgot_bond ? BLE_HS_HCI_ERR(BLE_ERR_AUTH_FAIL) : 0;
+    if (fake::security_loss || fake::security_error || refused) {
         // Neither a lost link nor a refusal leaves a bond. NimBLE ends the
         // pairing of a lost link before it reports the disconnect.
+        const int loss = refused ? refused : fake::security_loss;
         ble_gap_event event{};
         event.type = BLE_GAP_EVENT_ENC_CHANGE;
         event.enc_change.conn_handle = handle;
-        event.enc_change.status = fake::security_loss ? BLE_HS_ENOTCONN : fake::security_error;
-        fake::connects.back().callback(&event, fake::connects.back().token);
-        if (fake::security_loss) fake::disconnect(std::exchange(fake::security_loss, 0));
+        event.enc_change.status = loss ? BLE_HS_ENOTCONN : fake::security_error;
+        entry->callback(&event, entry->token);
+        if (loss) { fake::security_loss = 0; fake::disconnect(loss, entry->device); }
         return 0;
     }
-    fake::host_bond = true;
-    fake::controller_irk = MYNEWT_VAL(BLE_HS_PVCY);
-    fake::descriptor.sec_state.encrypted = true;
+    device.host_bond = true;
+    device.controller_irk = MYNEWT_VAL(BLE_HS_PVCY);
+    device.forgot_bond = false;
+    entry->descriptor.sec_state.encrypted = true;
     if (fake::stop_during_security) {
         // Stop arrives from the web task while the worker waits for bonding.
         assert(ble_remote_stop_pairing() == ESP_ERR_TIMEOUT); // The link is still closing.
@@ -392,7 +528,7 @@ int ble_gap_security_initiate(uint16_t handle) {
     ble_gap_event event{};
     event.type = BLE_GAP_EVENT_ENC_CHANGE;
     event.enc_change.conn_handle = handle;
-    fake::connects.back().callback(&event, fake::connects.back().token);
+    entry->callback(&event, entry->token);
     return 0;
 }
 int ble_hs_pvcy_remove_entry(uint8_t type, const uint8_t *address) {
@@ -401,22 +537,34 @@ int ble_hs_pvcy_remove_entry(uint8_t type, const uint8_t *address) {
     assert(!fake::connecting && !fake::scanning);
     ble_addr_t peer{}; peer.type = type & 1; memcpy(peer.val, address, sizeof(peer.val));
     fake::privacy_removals.push_back(peer);
-    assert(!memcmp(&peer, &fake::peer, sizeof(peer)));
+    auto &device = fake::bonded_device(peer);
+    assert(peer.type == (device.address.type & 1));
     if (fake::privacy_remove_error) return fake::privacy_remove_error;
-    if (!fake::controller_irk) return BLE_HS_HCI_ERR(BLE_ERR_UNK_CONN_ID);
-    fake::controller_irk = false;
+    if (!device.controller_irk) return BLE_HS_HCI_ERR(BLE_ERR_UNK_CONN_ID);
+    device.controller_irk = false;
     return 0;
 }
 int ble_store_util_delete_peer(const ble_addr_t *peer) {
     ++fake::removed_bonds; fake::bond_removals.push_back(*peer);
-    assert(!memcmp(peer, &fake::peer, sizeof(*peer)));
-    if (!fake::bond_delete_error) fake::host_bond = false;
+    auto &device = fake::bonded_device(*peer);
+    assert(peer->type == (device.address.type & 1));
+    if (!fake::bond_delete_error) device.host_bond = false;
     return fake::bond_delete_error;
+}
+int ble_store_read_peer_sec(const ble_store_key_sec *key, ble_store_value_sec *value) {
+    const int device = fake::device_of(key->peer_addr);
+    if (device < 0 || !fake::devices[device].host_bond) return BLE_HS_ENOENT;
+    *value = {};
+    value->peer_addr = key->peer_addr;
+    value->ltk_present = 1;
+    return 0;
 }
 int ble_att_set_preferred_mtu(uint16_t) { return 0; }
 int ble_gattc_disc_all_svcs(uint16_t handle, ble_gatt_disc_svc_fn *callback, void *token) {
+    const auto *entry = fake::conn(handle);
+    if (!entry) return BLE_HS_ENOTCONN;
     ++fake::discovery_calls;
-    if (fake::disconnect_during_discovery) { fake::disconnect(); return 0; }
+    if (fake::disconnect_during_discovery) { fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM), entry->device); return 0; }
     if (fake::discovery_error) return fake::discovery_error;
     const ble_gatt_error success{}, done{BLE_HS_EDONE, 0};
     const ble_gatt_svc service{1, 10, fake::uuid(0x1812)}, gatt{11, 14, fake::uuid(0x1801)};
@@ -425,6 +573,7 @@ int ble_gattc_disc_all_svcs(uint16_t handle, ble_gatt_disc_svc_fn *callback, voi
     callback(handle, &done, nullptr, token); return 0;
 }
 int ble_gattc_disc_all_chrs(uint16_t handle, uint16_t start, uint16_t end, ble_gatt_chr_fn *callback, void *token) {
+    if (!fake::conn(handle)) return BLE_HS_ENOTCONN;
     const ble_gatt_error success{}, done{BLE_HS_EDONE, 0};
     if (start == 11) {
         assert(fake::database_hash && end == 14);
@@ -440,6 +589,7 @@ int ble_gattc_disc_all_chrs(uint16_t handle, uint16_t start, uint16_t end, ble_g
     callback(handle, &done, nullptr, token); return 0;
 }
 int ble_gattc_disc_all_dscs(uint16_t handle, uint16_t start, uint16_t end, ble_gatt_dsc_fn *callback, void *token) {
+    if (!fake::conn(handle)) return BLE_HS_ENOTCONN;
     assert(start == 5 && end == 10);
     const ble_gatt_error success{}, done{BLE_HS_EDONE, 0};
     const ble_gatt_dsc ccc{6, fake::uuid(0x2902)}, reference{7, fake::uuid(0x2908)};
@@ -448,6 +598,8 @@ int ble_gattc_disc_all_dscs(uint16_t handle, uint16_t start, uint16_t end, ble_g
     callback(handle, &done, start, nullptr, token); return 0;
 }
 int ble_gattc_read_long(uint16_t handle, uint16_t attr_handle, uint16_t, ble_gatt_attr_fn *callback, void *token) {
+    const auto *entry = fake::conn(handle);
+    if (!entry) return BLE_HS_ENOTCONN;
     constexpr uint8_t reference[] = {0, 1};
     assert(attr_handle == 3 || attr_handle == 7 || (attr_handle == 13 && fake::database_hash));
     os_mbuf mbuf{attr_handle == 3 ? fake::report_map : reference,
@@ -456,7 +608,7 @@ int ble_gattc_read_long(uint16_t handle, uint16_t attr_handle, uint16_t, ble_gat
         ++fake::hash_reads;
         if (fake::disconnect_on_hash_read) {
             fake::disconnect_on_hash_read = false;
-            fake::disconnect();
+            fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM), entry->device);
             return BLE_HS_ENOTCONN;
         }
         mbuf = {fake::hash, sizeof(fake::hash)};
@@ -468,6 +620,7 @@ int ble_gattc_read_long(uint16_t handle, uint16_t attr_handle, uint16_t, ble_gat
 }
 int ble_gattc_write_flat(uint16_t handle, uint16_t attr, const void *value, uint16_t length,
                         ble_gatt_attr_fn *callback, void *token) {
+    if (!fake::conn(handle)) return BLE_HS_ENOTCONN;
     assert(attr == 6 && length == 2 && static_cast<const uint8_t *>(value)[0] == 1);
     ++fake::ccc_writes;
     const ble_gatt_error success{};
@@ -482,31 +635,40 @@ int ble_gattc_exchange_mtu(uint16_t handle, ble_gatt_mtu_fn *callback, void *tok
 int main(int argc, char **argv) {
     assert(argc == 2);
     const std::string scenario = argv[1];
-    if (scenario == "pairing" || scenario == "pairing-cleanup-privacy" ||
+    const bool unpaired = scenario == "pairing" || scenario == "pairing-cleanup-privacy" ||
         scenario == "pairing-cleanup-privacy-error" || scenario == "pairing-disconnected-privacy" ||
-        scenario == "pairing-disconnected-before-security" ||
-        scenario == "pairing-resolved-identity-error" ||
+        scenario == "pairing-disconnected-before-security" || scenario == "pairing-resolved-identity-error" ||
         scenario == "pairing-resolved-random-error" || scenario == "pairing-cleanup-retry" ||
-        scenario.rfind("pairing-retry", 0) == 0 || scenario.rfind("stop-pairing", 0) == 0) fake::storage_peer = false;
-    if (scenario == "pairing-resolved-random-error") fake::peer.type=1;
-    fake::host_bond = fake::storage_peer;
-    fake::controller_irk = fake::storage_peer && MYNEWT_VAL(BLE_HS_PVCY);
+        scenario.rfind("pairing-retry", 0) == 0 || scenario.rfind("stop-pairing", 0) == 0 ||
+        scenario == "earlier-firmware-bond";
+    const bool two = scenario == "two-remotes" || scenario == "unpair-one-keeps-other" ||
+        scenario == "unpair-first-order" || scenario == "pairing-full" || scenario == "remote-backoff";
+    if (scenario == "pairing-resolved-random-error") fake::peer.type = 1;
+    if (two) fake::save({{0, "First remote"}, {1, "Second remote"}});
+    else if (scenario == "restart-order") fake::save({{1, "Second remote"}, {0, "First remote"}});
+    else if (!unpaired) fake::save({{0, ""}});
+    if (scenario == "earlier-firmware-bond") {
+        // A single-remote firmware's saved peer and layout, and a bond the
+        // remote has since discarded.
+        fake::nvs["peer"] = std::vector<uint8_t>(sizeof(ble_addr_t), 1);
+        fake::nvs["layout"] = {1};
+        fake::host_bond = fake::controller_irk = fake::devices[0].forgot_bond = true;
+    }
     assert(ble_remote_start(nullptr, nullptr) == ESP_OK);
 
     if(scenario=="pairing-disconnected-before-security") {
         fake::immediate_connect=true;fake::disconnect_after_connect=true;
         open_peer(fake::peer);
         const auto status=fake::status();
-        assert(!status.connected && !status.connecting && !status.bonded);
-        assert(status.last_error==BLE_HS_ENOTCONN);
-        assert(!fake::security_calls && !fake::discovery_calls && !fake::storage_peer);
+        assert(!status.connecting && !status.count && status.last_error==BLE_HS_ENOTCONN);
+        assert(!fake::security_calls && !fake::discovery_calls && !fake::saved_device(0));
     }else if(scenario=="pairing-disconnected-privacy") {
         fake::immediate_connect=true;fake::disconnect_during_discovery=true;
         open_peer(fake::peer);
         assert(fake::security_calls==1 && fake::discovery_calls==1);
-        assert(fake::status().last_error==BLE_HS_ENOTCONN && !fake::status().connected);
+        assert(fake::status().last_error==BLE_HS_ENOTCONN && !fake::status().count);
         assert(fake::privacy_removals.size()==1 && fake::removed_bonds==1);
-        assert(!fake::controller_irk && !fake::host_bond && !fake::storage_peer);
+        assert(!fake::controller_irk && !fake::host_bond && !fake::saved_device(0));
         assert(fake::terminations.empty()); // The peer has already disconnected.
     }else if(scenario=="pairing-resolved-identity-error" || scenario=="pairing-resolved-random-error") {
         // Scan reports can use identity types before a connection descriptor exists.
@@ -517,28 +679,28 @@ int main(int argc, char **argv) {
         assert(fake::privacy_removals.size()==1 && fake::privacy_removals[0].type==fake::peer.type);
         assert(fake::removed_bonds==1 && fake::bond_removals[0].type==fake::peer.type);
     }else if(scenario=="unpair-privacy") {
-        assert(ble_remote_unpair()==ESP_OK);fake::run_steps(1);
-        assert(!fake::controller_irk && !fake::host_bond && !fake::storage_peer);
+        assert(fake::unpair()==ESP_OK);fake::run_steps(1);
+        assert(!fake::controller_irk && !fake::host_bond && !fake::saved_device(0));
         assert(fake::privacy_removals.size()==1 && fake::removed_bonds==1);
-        assert(!fake::status().unpairing && !fake::status().last_error);
-        // Repeating a completed UI Unpair has no owned peer left to revoke.
-        assert(ble_remote_unpair()==ESP_OK);fake::run_steps(1);
+        assert(!fake::status().count && !fake::status().last_error);
+        // Repeating a completed UI Unpair finds no paired remote to revoke.
+        assert(fake::unpair()==ESP_ERR_NOT_FOUND);fake::run_steps(1);
         assert(fake::privacy_removals.size()==1 && fake::removed_bonds==1);
         assert(!fake::status().last_error);
     }else if(scenario=="unpair-privacy-cancel") {
         fake::run_steps(1);assert(fake::connecting);
-        assert(ble_remote_unpair()==ESP_OK);fake::run_steps(1);
-        assert(fake::privacy_removals.empty() && !fake::removed_bonds && fake::storage_peer);
-        assert(fake::status().unpairing);
+        assert(fake::unpair()==ESP_OK);fake::run_steps(1);
+        assert(fake::privacy_removals.empty() && !fake::removed_bonds && fake::saved_device(0));
+        assert(fake::remote().unpairing && fake::unpair()==ESP_ERR_INVALID_STATE);
         fake::complete_connect(BLE_HS_EPREEMPTED);fake::run_steps(1);
         assert(fake::privacy_removals.size()==1 && fake::removed_bonds==1);
-        assert(!fake::controller_irk && !fake::host_bond && !fake::storage_peer);
-        assert(!fake::status().unpairing && !fake::status().last_error);
+        assert(!fake::controller_irk && !fake::host_bond && !fake::saved_device(0));
+        assert(!fake::status().count && !fake::status().last_error);
     }else if(scenario=="unpair-privacy-error") {
         fake::privacy_remove_error=77;
-        assert(ble_remote_unpair()==ESP_OK);fake::run_steps(1);
+        assert(fake::unpair()==ESP_OK);fake::run_steps(1);
         assert(fake::controller_irk && fake::host_bond && !fake::removed_bonds);
-        assert(fake::status().last_error==77 && !fake::status().unpairing);
+        assert(fake::status().last_error==77 && !fake::status().count && !fake::saved_device(0));
         fake::privacy_remove_error=0;
         assert(ble_remote_start_pairing(20)==ESP_OK);fake::run_steps(1);
         assert(fake::privacy_removals.size()==2 && fake::removed_bonds==1);
@@ -546,17 +708,19 @@ int main(int argc, char **argv) {
         assert(fake::status().pairing && fake::status().scanning && fake::scans==1);
     }else if(scenario=="unpair-privacy-connected") {
         fake::run_steps(1);fake::complete_connect();fake::run_steps(1);
-        assert(fake::status().connected);
-        assert(ble_remote_unpair()==ESP_OK);fake::run_steps(1);
+        assert(fake::remote().connected);
+        assert(fake::unpair()==ESP_OK);fake::run_steps(1);
         assert(fake::terminations.size()==1 && fake::privacy_removals.size()==1);
-        assert(!fake::controller_irk && !fake::host_bond && fake::status().unpairing);
+        assert(!fake::controller_irk && !fake::host_bond && fake::remote().unpairing);
+        // Its bond and saved entry are gone while its link closes: no longer paired.
+        assert(fake::unpair()==ESP_ERR_NOT_FOUND);
         fake::disconnect();fake::run_steps(1);
-        assert(!fake::status().unpairing && !fake::status().connected);
+        assert(!fake::status().count);
     }else if(scenario=="unpair-no-privacy") {
         assert(!MYNEWT_VAL(BLE_HS_PVCY));
-        assert(ble_remote_unpair()==ESP_OK);fake::run_steps(1);
+        assert(fake::unpair()==ESP_OK);fake::run_steps(1);
         assert(fake::privacy_removals.empty() && fake::removed_bonds==1 && !fake::host_bond);
-        assert(!fake::status().last_error && !fake::status().unpairing);
+        assert(!fake::status().last_error && !fake::status().count);
     }else if(scenario=="pairing-cleanup-privacy" || scenario=="pairing-cleanup-privacy-error") {
         fake::immediate_connect=true;fake::discovery_error=BLE_HS_ENOTSUP;
         if(scenario=="pairing-cleanup-privacy-error")fake::privacy_remove_error=77;
@@ -566,81 +730,86 @@ int main(int argc, char **argv) {
         if(fake::privacy_remove_error) {
             assert(fake::controller_irk && fake::host_bond && !fake::removed_bonds);
             fake::disconnect();fake::run_steps(1);
+            // The next Pair removes the bond before it searches.
             fake::privacy_remove_error=0;
-            assert(ble_remote_unpair()==ESP_OK);fake::run_steps(1);
-            assert(!fake::controller_irk && !fake::host_bond && !fake::status().last_error);
+            assert(ble_remote_start_pairing(20)==ESP_OK);fake::run_steps(1);
+            assert(!fake::controller_irk && !fake::host_bond && !fake::status().last_error && fake::status().scanning);
         } else assert(!fake::controller_irk && !fake::host_bond && fake::removed_bonds==1);
     }else if (scenario == "absence") {
         fake::run_steps(1);
-        const auto status = fake::status();
-        assert(status.waiting && status.bonded && !status.connecting && !status.connected && !status.last_error);
+        const auto remote = fake::remote();
+        assert(remote.waiting && !remote.connecting && !remote.connected && !remote.last_error);
         assert(fake::connects.size() == 1 && fake::connects[0].duration == BLE_HS_FOREVER);
         const auto &attempt = fake::connects[0];
+        // The controller connects to whichever listed remote advertises first.
+        assert(attempt.accept_list && attempt.listed.size() == 1 && fake::same(attempt.listed[0], fake::peer));
         assert(attempt.custom_params && attempt.params.scan_itvl == 0x80);
         assert(attempt.params.scan_window == attempt.params.scan_itvl);
         assert(attempt.params.itvl_min && attempt.params.itvl_max >= attempt.params.itvl_min);
         assert(attempt.params.supervision_timeout);
         fake::run_steps(1200); // Ten minutes of absence must remain one initiator.
-        assert(fake::connects.size() == 1 && !fake::blocking_waits && fake::warnings.empty());
-        assert(fake::status().waiting && !fake::status().last_error);
+        assert(fake::connects.size() == 1 && fake::accept_list_sets == 1 && !fake::blocking_waits && fake::warnings.empty());
+        assert(fake::remote().waiting && !fake::remote().last_error);
     } else if (scenario == "success") {
         fake::run_steps(1);
         fake::complete_connect();
-        assert(!fake::status().waiting && fake::status().connecting);
+        assert(!fake::remote().waiting && fake::remote().connecting);
         assert(!fake::security_calls && !fake::discovery_calls); // Setup belongs to the worker.
         const auto completion_time = fake::now;
         fake::run_steps(1);
         assert(fake::now == completion_time); // Completion wakes the worker promptly.
-        const auto status = fake::status();
-        assert(status.connected && status.bonded && !status.waiting && !status.connecting && !status.last_error);
-        assert(fake::security_calls == 1 && fake::discovery_calls == 1 && fake::persisted == 1);
+        const auto remote = fake::remote();
+        assert(remote.connected && !remote.waiting && !remote.connecting && !remote.last_error);
+        assert(fake::security_calls == 1 && fake::discovery_calls == 1);
+        assert(!fake::persisted && fake::saved_device(0)); // A reconnect leaves the saved remotes alone.
         fake::run_steps(60);
         assert(fake::connects.size() == 1 && fake::warnings.empty());
         fake::disconnect();
         const auto lost_time = fake::now;
         fake::run_steps(1);
         assert(fake::now == lost_time); // Link loss wakes the worker promptly.
-        assert(fake::connects.size() == 2 && fake::status().waiting && !fake::status().last_error);
+        assert(fake::connects.size() == 2 && fake::remote().waiting && !fake::remote().last_error);
     } else if (scenario == "unpair-delete-error") {
         fake::run_steps(1);fake::bond_delete_error=77;
-        assert(ble_remote_unpair()==ESP_OK);fake::run_steps(1);
+        assert(fake::unpair()==ESP_OK);fake::run_steps(1);
         assert(!fake::status().last_error && !fake::removed_bonds && fake::controller_irk);
         fake::complete_connect(BLE_HS_EPREEMPTED);fake::run_steps(1);
-        assert(!fake::status().unpairing&&!fake::status().bonded&&!fake::storage_peer&&fake::status().last_error==77);
+        assert(!fake::status().count&&!fake::saved_device(0)&&fake::status().last_error==77);
         assert(!fake::controller_irk && fake::host_bond);
         assert(fake::removed_bonds==1);
         fake::bond_delete_error=0;assert(ble_remote_start_pairing(20)==ESP_OK);fake::run_steps(1);
-        assert(fake::removed_bonds==2&&!fake::status().last_error&&fake::status().pairing&&!fake::status().bonded);
+        assert(fake::removed_bonds==2&&!fake::status().last_error&&fake::status().pairing&&!fake::status().count);
         assert(!fake::host_bond && fake::privacy_removals.size()==2);
     } else if (scenario == "unpair-storage-error") {
-        fake::peer_erase_error=ESP_ERR_TIMEOUT;
-        assert(ble_remote_unpair()==ESP_OK);fake::run_steps(1);
-        assert(!fake::status().unpairing&&fake::status().last_error==ESP_ERR_TIMEOUT&&fake::storage_peer);
+        fake::remotes_error=ESP_ERR_TIMEOUT;
+        assert(fake::unpair()==ESP_OK);fake::run_steps(1);
+        assert(!fake::status().count&&fake::status().last_error==ESP_ERR_TIMEOUT&&fake::saved_device(0));
         assert(fake::removed_bonds==1);
-        fake::peer_erase_error=0;fake::bond_delete_error=BLE_HS_ENOENT;
-        assert(ble_remote_unpair()==ESP_OK);fake::run_steps(1);
-        assert(fake::removed_bonds==2&&!fake::storage_peer&&!fake::status().last_error);
+        // The next Pair saves the remaining remotes before it searches.
+        fake::remotes_error=0;
+        assert(ble_remote_start_pairing(20)==ESP_OK);fake::run_steps(1);
+        assert(fake::removed_bonds==1&&!fake::saved_device(0)&&!fake::status().last_error&&fake::status().scanning);
     } else if (scenario == "unpair") {
         fake::run_steps(1);
         const auto stale = fake::connects.back();
-        assert(ble_remote_unpair() == ESP_OK);
+        assert(fake::unpair() == ESP_OK);
         fake::run_steps(1);
-        assert(fake::cancellations >= 1 && !fake::status().bonded && !fake::status().waiting);
-        assert(fake::storage_peer && !fake::removed_bonds && fake::privacy_removals.empty());
+        assert(fake::cancellations >= 1 && fake::remote().unpairing && !fake::remote().waiting);
+        assert(fake::saved_device(0) && !fake::removed_bonds && fake::privacy_removals.empty());
         fake::complete_connect(0, stale, 77);
         assert(fake::terminations.size() == 1 && fake::terminations.back() == 77);
         fake::run_steps(60);
         assert(fake::connects.size() == 1 && !fake::security_calls && !fake::persisted);
-        assert(!fake::storage_peer && fake::removed_bonds == 1 && !fake::controller_irk);
+        assert(!fake::saved_device(0) && fake::removed_bonds == 1 && !fake::controller_irk && !fake::status().count);
     } else if (scenario == "unpair-pairing") {
         fake::run_steps(1);
         const auto stale = fake::connects.back();
-        assert(ble_remote_unpair() == ESP_OK);
+        assert(fake::unpair() == ESP_OK);
         assert(ble_remote_start_pairing(20) == ESP_ERR_INVALID_STATE);
         fake::run_steps(1);
         fake::complete_connect(BLE_HS_EPREEMPTED);
         fake::run_steps(1);
-        assert(!fake::status().unpairing && !fake::status().bonded);
+        assert(!fake::status().count);
         assert(ble_remote_start_pairing(20) == ESP_OK);
         fake::run_steps(1);
         assert(fake::scans == 1 && fake::status().pairing && fake::status().scanning);
@@ -649,112 +818,115 @@ int main(int argc, char **argv) {
         assert(fake::terminations.size() == 1 && fake::terminations.back() == 77);
         fake::disconnect();
         fake::run_steps(10);
-        assert(!fake::status().bonded && !fake::status().connected && !fake::status().waiting);
+        assert(!fake::status().count && !fake::status().connecting);
         assert(!fake::security_calls && !fake::discovery_calls && !fake::persisted);
         assert(fake::connects.size() == 1 && fake::status().pairing);
     } else if (scenario == "unpair-cancel-error") {
         fake::run_steps(1);
         fake::cancel_error = BLE_HS_EBUSY;
-        assert(ble_remote_unpair() == ESP_OK);
+        assert(fake::unpair() == ESP_OK);
         fake::run_steps(1);
-        assert(fake::status().unpairing && !fake::status().bonded && fake::storage_peer);
+        assert(fake::remote().unpairing && fake::saved_device(0));
         assert(fake::cancellations == 1);
         fake::cancel_error = 0;
         fake::run_steps(10);
-        assert(fake::cancellations == 2 && fake::status().unpairing);
+        assert(fake::cancellations == 2 && fake::remote().unpairing);
         fake::complete_connect(BLE_HS_EPREEMPTED);
         fake::run_steps(1);
-        assert(!fake::status().unpairing && !fake::status().waiting && fake::connects.size() == 1);
-        assert(!fake::storage_peer && !fake::controller_irk && fake::removed_bonds==1);
+        assert(!fake::status().count && fake::connects.size() == 1);
+        assert(!fake::saved_device(0) && !fake::controller_irk && fake::removed_bonds==1);
     } else if (scenario == "unpair-before-completion") {
         fake::run_steps(1);
-        assert(ble_remote_unpair() == ESP_OK);
+        assert(fake::unpair() == ESP_OK);
         fake::complete_connect(); // Event races with accepted Unpair, before worker cleanup.
         assert(fake::terminations.size() == 1);
         fake::run_steps(60);
         assert(fake::connects.size() == 1 && !fake::security_calls && !fake::persisted);
-        assert(!fake::status().bonded && !fake::status().waiting);
+        assert(!fake::status().count && !fake::saved_device(0));
     } else if (scenario == "connect-error") {
         fake::connect_error = BLE_HS_EBUSY;
-        fake::run_steps(2); // The worker consumes the start error on its next turn and retries at once.
-        assert(fake::connects.size() == 2);
-        fake::run_steps(1); // The second failure waits a tenth of a second.
-        assert(fake::connects.size() == 2 && fake::status().last_error == BLE_HS_EBUSY);
-        assert(!fake::status().waiting && !fake::status().connecting);
+        fake::run_steps(1);
+        assert(fake::connects.size() == 1 && fake::remote().last_error == BLE_HS_EBUSY);
+        assert(!fake::remote().waiting && !fake::remote().connecting);
+        // The first failure is retried on the worker's next turn, the second
+        // after a tenth of a second.
+        fake::run_steps(2);
+        assert(fake::connects.size() == 3 && fake::connects[1].at - fake::connects[0].at == 500000);
+        assert(fake::connects[2].at - fake::connects[1].at == 100000);
         fake::connect_error = 0;
         fake::run_steps(1);
-        assert(fake::connects.size() == 3 && fake::status().waiting);
+        assert(fake::connects.size() == 4 && fake::remote().waiting && !fake::remote().last_error);
     } else if (scenario == "async-error") {
         fake::run_steps(1);
         fake::complete_connect(BLE_HS_EAUTHEN);
         fake::run_steps(1); // The first failure is retried at once.
-        assert(fake::connects.size() == 2 && fake::status().waiting);
+        assert(fake::connects.size() == 2 && fake::remote().waiting);
         assert(!fake::security_calls && !fake::discovery_calls);
         fake::complete_connect(BLE_HS_EAUTHEN);
         fake::run_steps(1);
-        assert(fake::connects.size() == 2 && fake::status().last_error == BLE_HS_EAUTHEN && !fake::status().waiting);
+        assert(fake::connects.size() == 2 && fake::remote().last_error == BLE_HS_EAUTHEN && !fake::remote().waiting);
         fake::run_steps(1);
-        assert(fake::connects.size() == 3 && fake::status().waiting);
+        assert(fake::connects.size() == 3 && fake::remote().waiting);
     } else if (scenario == "reconnect-backoff") {
         fake::connect_error = BLE_HS_EBUSY;
         fake::run_steps(80); // Eighty worker turns of refused attempts.
-        // A start error is seen on the worker's next half-second turn. Its
-        // retry then waits 0, 0.1, 0.2, 0.4, 0.8, 1.6 and 3.2 s, then 5 s.
-        const std::vector<int64_t> expected{500000, 600000, 700000, 900000, 1300000, 2100000, 3700000, 5500000};
+        // The first retry waits for the worker's next half-second turn; later
+        // ones wait 0.1, 0.2, 0.4, 0.8, 1.6 and 3.2 s, then 5 s.
+        const std::vector<int64_t> expected{500000, 100000, 200000, 400000, 800000, 1600000, 3200000, 5000000};
         assert(fake::connects.size() > expected.size());
         for (size_t i = 1; i < fake::connects.size(); ++i) {
             const auto gap = fake::connects[i].at - fake::connects[i - 1].at;
-            assert(gap == (i <= expected.size() ? expected[i - 1] : 5500000));
+            assert(gap == (i <= expected.size() ? expected[i - 1] : 5000000));
         }
-        // A ready link resets the backoff, so its next failure is retried at once.
+        // A link resets the backoff, so its next failure is retried at once.
         fake::connect_error = 0;
         fake::run_steps(12);
         fake::complete_connect();
         fake::run_steps(1);
-        assert(fake::status().connected);
+        assert(fake::remote().connected);
         const auto attempts = fake::connects.size();
         fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_MIC));
         fake::run_steps(1);
-        assert(fake::connects.size() == attempts + 1 && fake::status().waiting);
+        assert(fake::connects.size() == attempts + 1 && fake::remote().waiting);
     } else if (scenario == "discovery-error") {
         fake::discovery_error = BLE_HS_ENOTSUP;
         fake::run_steps(1);
         fake::complete_connect();
         fake::run_steps(1);
         assert(fake::security_calls == 1 && fake::discovery_calls == 1);
-        assert(fake::status().last_error == BLE_HS_ENOTSUP && !fake::status().connected);
+        assert(fake::remote().last_error == BLE_HS_ENOTSUP && !fake::remote().connected);
         assert(fake::terminations.size() == 1 && fake::warnings.size() == 1);
         fake::disconnect();
-        assert(fake::status().last_error == BLE_HS_ENOTSUP); // Cleanup must preserve setup error.
+        assert(fake::remote().last_error == BLE_HS_ENOTSUP); // Cleanup must preserve setup error.
         fake::discovery_error = 0;
         fake::run_steps(1); // The first failure is retried once the link is gone.
-        assert(fake::status().waiting && fake::connects.size() == 2);
+        assert(fake::remote().waiting && fake::connects.size() == 2);
     } else if (scenario == "disconnect-before-setup") {
         fake::run_steps(1);
         fake::complete_connect();
         fake::disconnect();
         fake::run_steps(1);
         assert(!fake::security_calls && !fake::discovery_calls);
-        assert(fake::status().waiting && fake::connects.size() == 2);
+        assert(fake::remote().waiting && fake::connects.size() == 2);
     } else if (scenario == "unreported-link-lost") {
         fake::run_steps(1);
         fake::lose_unreported_link(BLE_HS_HCI_ERR(BLE_ERR_CONN_ESTABLISHMENT));
         assert(!fake::warnings.empty() && fake::warnings[0].find("failed to establish") != std::string::npos);
         fake::run_steps(1);
         // The ended attempt does not leave the remote unattended: it is retried at once.
-        assert(fake::connects.size() == 2 && fake::status().waiting && !fake::security_calls);
+        assert(fake::connects.size() == 2 && fake::remote().waiting && !fake::security_calls);
         fake::complete_connect();
         fake::run_steps(1);
-        assert(fake::status().connected);
+        assert(fake::remote().connected);
     } else if (scenario == "host-reset") {
         fake::run_steps(1);
         fake::synced = false;
         fake::connecting = false; // Host reset discards controller procedures.
         fake::run_steps(1);
-        assert(!fake::status().ready && !fake::status().waiting);
+        assert(!fake::status().ready && !fake::remote().waiting);
         fake::synced = true;
         fake::run_steps(1);
-        assert(fake::status().ready && fake::status().waiting && fake::connects.size() == 2);
+        assert(fake::status().ready && fake::remote().waiting && fake::connects.size() == 2);
     } else if (scenario == "stop-pairing-search") {
         fake::run_steps(1);
         assert(ble_remote_start_pairing(20) == ESP_OK);
@@ -772,69 +944,70 @@ int main(int argc, char **argv) {
         fake::stop_during_connect = true;
         open_peer(fake::peer);
         assert(fake::connects.size() == 1 && fake::cancellations >= 1);
-        assert(!fake::status().connecting && !fake::status().bonded && !fake::status().last_error);
+        assert(!fake::status().connecting && !fake::status().count && !fake::status().last_error);
         assert(!fake::security_calls && !fake::persisted);
         fake::complete_connect(BLE_HS_EPREEMPTED);
         fake::run_steps(10);
-        assert(fake::connects.size() == 1 && !fake::status().connecting && !fake::status().bonded);
+        assert(fake::connects.size() == 1 && !fake::status().connecting && !fake::status().count);
         assert(!fake::status().last_error && !fake::persisted);
     } else if (scenario == "stop-pairing-security") {
         fake::immediate_connect = true;
         fake::stop_during_security = true;
         open_peer(fake::peer);
         assert(fake::security_calls == 1 && !fake::discovery_calls && !fake::persisted);
-        assert(!fake::status().connecting && !fake::status().connected && !fake::status().bonded);
+        assert(!fake::status().connecting && !fake::status().count);
         assert(!fake::status().last_error); // A stopped setup is not reported as a failure.
         assert(!fake::host_bond && fake::removed_bonds == 1); // The half-made bond is not kept.
         fake::disconnect();
         fake::run_steps(10);
-        assert(fake::connects.size() == 1 && !fake::status().bonded && !fake::status().last_error && !fake::persisted);
+        assert(fake::connects.size() == 1 && !fake::status().count && !fake::status().last_error && !fake::persisted);
     } else if (scenario == "saved-layout") {
         fake::database_hash = true;
-        key_callback=[](uint16_t,uint16_t,bool pressed,void*){if(pressed)++fake::positive_keys;else++fake::key_releases;};
+        fake::record_keys();
         fake::run_steps(1);
         fake::complete_connect();
         fake::run_steps(1);
-        assert(fake::status().connected && fake::discovery_calls == 1 && fake::layouts_saved == 1);
+        assert(fake::remote().connected && fake::discovery_calls == 1 && fake::layouts_saved == 1);
         const auto layout = fake::saved_layout();
         assert(layout.validators.size() == 1 && layout.validators[0].handle == 13);
         assert(layout.validators[0].value == std::vector<uint8_t>(fake::hash, fake::hash + sizeof(fake::hash)));
         assert(layout.maps.size() == 1 && layout.reports.size() == 1 && layout.reports[0].ccc == 6);
         const auto hash_reads = fake::hash_reads, ccc_writes = fake::ccc_writes;
-        // A dropped link is a warning with its reason and the last signal strength.
+        // A dropped link is a warning with its remote, its reason and the last signal strength.
         fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_SPVN_TMO));
         assert(fake::warnings.size() == 1 && fake::warnings[0].find("supervision timeout") != std::string::npos);
         assert(fake::warnings[0].find("-61 dBm") != std::string::npos);
+        assert(fake::warnings[0].find("Remote 0 (06:05:04:03:02:01)") == 0);
         fake::run_steps(1);
-        assert(fake::connects.size() == 2 && fake::status().waiting);
+        assert(fake::connects.size() == 2 && fake::remote().waiting);
         fake::complete_connect();
         fake::run_steps(1);
         // The reconnect reads only the hash, then repeats the subscription.
-        assert(fake::status().connected && fake::security_calls == 2 && fake::discovery_calls == 1);
+        assert(fake::remote().connected && fake::security_calls == 2 && fake::discovery_calls == 1);
         assert(fake::hash_reads == hash_reads + 1 && fake::ccc_writes == ccc_writes + 1 && fake::layouts_saved == 1);
         fake::notify(5, {0x01});
         fake::notify(5, {0x00});
         assert(fake::positive_keys == 1 && fake::key_releases == 1 && fake::warnings.size() == 1);
         // Unpair forgets the layout together with the remote.
-        assert(ble_remote_unpair() == ESP_OK);
+        assert(fake::unpair() == ESP_OK);
         fake::run_steps(1);
-        assert(fake::layout.empty() && !fake::storage_peer);
+        assert(fake::layout().empty() && !fake::saved_device(0));
     } else if (scenario == "disconnect-held-key") {
-        key_callback=[](uint16_t,uint16_t,bool pressed,void*){if(pressed)++fake::positive_keys;else++fake::key_releases;};
-        disconnect_callback=[](void*){++fake::disconnects;};
+        fake::record_keys();
         fake::run_steps(1);
         fake::complete_connect();
         fake::run_steps(1);
-        assert(fake::status().connected);
+        assert(fake::remote().connected);
         fake::notify(5, {0x01});
         assert(fake::positive_keys == 1);
         // Link loss cancels the held key through the disconnect callback alone.
         fake::disconnect();
         assert(fake::disconnects == 1 && fake::key_releases == 0);
+        assert(fake::events.back() == std::make_tuple(uint8_t(0), uint16_t(0xffff), false));
         fake::run_steps(1);
         fake::complete_connect();
         fake::run_steps(1);
-        assert(fake::status().connected);
+        assert(fake::remote().connected);
         fake::notify(5, {0x01}); // Still held after reconnecting: a new press.
         assert(fake::positive_keys == 2 && fake::key_releases == 0);
     } else if (scenario == "changed-layout") {
@@ -848,32 +1021,32 @@ int main(int argc, char **argv) {
         fake::hash[0] ^= 0xff; // The remote's database changed while it was away.
         fake::complete_connect();
         fake::run_steps(1);
-        assert(fake::status().connected && fake::discovery_calls == 2 && fake::layouts_saved == 2);
+        assert(fake::remote().connected && fake::discovery_calls == 2 && fake::layouts_saved == 2);
         assert(fake::saved_layout().validators[0].value[0] == fake::hash[0]);
     } else if (scenario == "lost-layout-validation") {
         fake::database_hash = true;
         fake::run_steps(1);
         fake::complete_connect();
         fake::run_steps(1);
-        const auto layout = fake::layout;
+        const auto layout = fake::layout();
         fake::disconnect();
         fake::run_steps(1);
         fake::disconnect_on_hash_read = true;
         fake::complete_connect();
         fake::run_steps(1);
         // Losing the link says nothing about the layout, so it is kept.
-        assert(!fake::status().connected && fake::layout == layout && fake::layouts_saved == 1);
+        assert(!fake::remote().connected && fake::layout() == layout && fake::layouts_saved == 1);
     } else if (scenario == "layout-without-hash") {
         fake::run_steps(1);
         fake::complete_connect();
         fake::run_steps(1);
-        assert(fake::status().connected && fake::layout.empty());
+        assert(fake::remote().connected && fake::layout().empty());
         fake::disconnect();
         fake::run_steps(1);
         fake::complete_connect();
         fake::run_steps(1);
         // Without a way to check a saved layout, every connection discovers.
-        assert(fake::status().connected && fake::discovery_calls == 2 && fake::layout.empty() && !fake::layouts_saved);
+        assert(fake::remote().connected && fake::discovery_calls == 2 && fake::layout().empty() && !fake::layouts_saved);
     } else if (scenario == "pairing-cleanup-retry") {
         // The remote bonds but fails setup, and removing that bond fails too.
         fake::immediate_connect = true;
@@ -887,12 +1060,12 @@ int main(int argc, char **argv) {
         assert(fake::host_bond && fake::controller_irk && fake::privacy_removals.size() == 1);
         fake::disconnect();
         fake::run_steps(1);
-        // The search ends rather than resuming and replacing the failed identity.
+        // The search ends rather than trying other remotes with a bond left behind.
         auto status = fake::status();
-        assert(!status.pairing && !status.scanning && !status.bonded && status.last_error == BLE_HS_ENOTSUP);
+        assert(!status.pairing && !status.scanning && !status.count && status.last_error == BLE_HS_ENOTSUP);
         assert(fake::scans == 1);
-        // The UI offers only Pair remote. Pair retries the removal before any
-        // search, and reports a repeated failure without starting one.
+        // Pair retries the removal before any search, and reports a repeated
+        // failure without starting one.
         assert(ble_remote_start_pairing(20) == ESP_OK);
         fake::run_steps(1);
         status = fake::status();
@@ -908,7 +1081,7 @@ int main(int argc, char **argv) {
         // The same remote pairs again without a restart.
         fake::advertise();
         fake::run_steps(1);
-        assert(fake::status().connected && fake::status().bonded && fake::storage_peer);
+        assert(fake::remote().connected && fake::saved_device(0));
     } else if (scenario == "pairing-retry-establishment" || scenario == "pairing-retry-supervision") {
         // The search's only remote: its link ends before NimBLE reports it.
         const int reason = BLE_HS_HCI_ERR(scenario == "pairing-retry-establishment" ? BLE_ERR_CONN_ESTABLISHMENT
@@ -926,8 +1099,8 @@ int main(int argc, char **argv) {
         fake::run_steps(1);
         status = fake::status();
         assert(fake::connects.size() == 2 && fake::connects[1].at - fake::connects[0].at == 500000);
-        assert(status.connected && status.bonded && !status.pairing && !status.last_error && fake::storage_peer);
-        assert(fake::scans == 1);
+        assert(status.count == 1 && status.remotes[0].connected && !status.pairing && !status.last_error);
+        assert(fake::scans == 1 && fake::saved_device(0));
         assert(!status.link_failed);
     } else if (scenario == "pairing-retry-unencrypted") {
         // Links lost before encryption: one just after NimBLE reports it, one
@@ -948,8 +1121,8 @@ int main(int argc, char **argv) {
         fake::run_steps(1);
         const auto status = fake::status();
         assert(fake::connects.size() == 3 && fake::security_calls == 2);
-        assert(status.connected && status.bonded && !status.pairing && !status.last_error && fake::storage_peer);
-        assert(!status.link_failed);
+        assert(status.count == 1 && status.remotes[0].connected && !status.pairing && !status.last_error);
+        assert(fake::saved_device(0) && !status.link_failed);
     } else if (scenario == "pairing-retry-exhausted") {
         // Three attempts in all. The last link error stands, and the remote is
         // not tried again while it keeps advertising.
@@ -969,7 +1142,7 @@ int main(int argc, char **argv) {
         fake::run_steps(40);
         const auto status = fake::status();
         assert(fake::connects.size() == 3 && fake::now > deadline);
-        assert(!status.pairing && !status.scanning && !status.bonded && status.last_error == last);
+        assert(!status.pairing && !status.scanning && !status.count && status.last_error == last);
         assert(status.link_failed);
         // The next Pair starts without the old failure.
         assert(ble_remote_start_pairing(20) == ESP_OK);
@@ -992,7 +1165,7 @@ int main(int argc, char **argv) {
         fake::run_steps(40);
         const auto status = fake::status();
         assert(fake::connects.size() == 1 && fake::now > deadline);
-        assert(!status.pairing && !status.bonded && status.last_error == refused);
+        assert(!status.pairing && !status.count && status.last_error == refused);
         assert(!status.link_failed);
     } else if (scenario == "pairing-retry-deadline") {
         // A remote first seen 3 s before the search ends. Its first attempt
@@ -1012,7 +1185,7 @@ int main(int argc, char **argv) {
         assert(fake::connects.size() == 2 && fake::lost_links.size() == 1 && fake::retries_logged() == 1);
         assert(deadline - fake::connects[0].at == 2500000 && fake::connects[0].duration == 10000);
         assert(deadline - fake::connects[1].at == 2000000 && fake::connects[1].duration == 2000);
-        assert(fake::now > deadline && !status.pairing && !status.bonded && status.last_error == last);
+        assert(fake::now > deadline && !status.pairing && !status.count && status.last_error == last);
         assert(status.link_failed);
     } else if (scenario == "pairing-retry-search-end") {
         // A link that fails 0.6 s before the search ends is not retried: the
@@ -1032,7 +1205,7 @@ int main(int argc, char **argv) {
         fake::run_steps(4);
         const auto status = fake::status();
         assert(fake::connects.size() == 1 && !fake::retries_logged() && fake::now > deadline);
-        assert(!status.pairing && !status.bonded && status.last_error == failed && status.link_failed);
+        assert(!status.pairing && !status.count && status.last_error == failed && status.link_failed);
     } else if (scenario == "pairing-retry-late-remote") {
         // A remote first seen 0.3 s before the search ends, which needs 0.4 s
         // to connect: its first attempt takes the full connection time.
@@ -1046,7 +1219,8 @@ int main(int argc, char **argv) {
         const auto status = fake::status();
         assert(fake::connects.size() == 1 && deadline - fake::connects[0].at == 300000);
         assert(fake::connects[0].duration == 10000);
-        assert(status.connected && status.bonded && !status.pairing && !status.last_error && fake::storage_peer);
+        assert(status.count == 1 && status.remotes[0].connected && !status.pairing && !status.last_error);
+        assert(fake::saved_device(0));
     } else if (scenario == "pairing-retry-connect-timeout") {
         // A remote that never answers: the attempt times out without a link,
         // and the remote is not tried again.
@@ -1063,7 +1237,7 @@ int main(int argc, char **argv) {
         fake::run_steps(40);
         const auto status = fake::status();
         assert(fake::connects.size() == 1 && !fake::retries_logged() && fake::now > deadline);
-        assert(!status.pairing && !status.bonded && status.last_error == BLE_HS_ETIMEOUT && !status.link_failed);
+        assert(!status.pairing && !status.count && status.last_error == BLE_HS_ETIMEOUT && !status.link_failed);
     } else if (scenario == "pairing-retry-setup-failure") {
         // A link lost after encryption, during discovery, is a failed setup:
         // the remote is not tried again.
@@ -1081,7 +1255,7 @@ int main(int argc, char **argv) {
         fake::run_steps(40);
         const auto status = fake::status();
         assert(fake::connects.size() == 1 && !fake::retries_logged() && fake::now > deadline);
-        assert(!status.pairing && !status.bonded && status.last_error == BLE_HS_ENOTCONN && !status.link_failed);
+        assert(!status.pairing && !status.count && status.last_error == BLE_HS_ENOTCONN && !status.link_failed);
     } else if (scenario == "pairing-retry-cleanup-failure") {
         // The link fails before security and removing the remote's bond fails
         // too: the search ends without a retry, and the next Pair removes the
@@ -1096,7 +1270,7 @@ int main(int argc, char **argv) {
         assert(fake::connects.size() == 1 && fake::removed_bonds == 1 && fake::status().last_error == failed);
         fake::run_steps(1);
         auto status = fake::status();
-        assert(!status.pairing && !status.scanning && !status.bonded && status.last_error == failed);
+        assert(!status.pairing && !status.scanning && !status.count && status.last_error == failed);
         assert(status.link_failed && fake::connects.size() == 1 && !fake::retries_logged() && fake::scans == 1);
         fake::bond_delete_error = 0;
         assert(ble_remote_start_pairing(20) == ESP_OK);
@@ -1105,16 +1279,281 @@ int main(int argc, char **argv) {
         assert(fake::removed_bonds == 2 && status.pairing && status.scanning && !status.last_error && fake::scans == 2);
         fake::advertise();
         fake::run_steps(1);
-        assert(fake::status().connected && fake::status().bonded && fake::storage_peer);
+        assert(fake::remote().connected && fake::saved_device(0));
     } else if (scenario == "pairing") {
         fake::immediate_connect = true;
         open_peer(fake::peer);
         assert(fake::connects.size() == 1 && fake::connects[0].duration == 10000);
-        assert(fake::status().connected && fake::status().bonded);
+        assert(fake::remote().connected && fake::saved_device(0));
         assert(fake::security_calls == 1 && fake::discovery_calls == 1);
+    } else if (scenario == "two-remotes") {
+        // One background connection lists both sleeping remotes.
+        using E = std::tuple<uint8_t, uint16_t, bool>;
+        fake::record_keys();
+        fake::run_steps(1);
+        assert(fake::connects.size() == 1 && fake::connects[0].accept_list && fake::connects[0].listed.size() == 2);
+        assert(fake::same(fake::connects[0].listed[0], fake::peer) &&
+               fake::same(fake::connects[0].listed[1], fake::devices[1].address));
+        assert(fake::is(fake::remote(0), 0) && fake::is(fake::remote(1), 1));
+        assert(fake::remote(0).waiting && fake::remote(1).waiting);
+        // The second remote wakes first and takes the first link. The first is
+        // still listened for, alone.
+        fake::complete_connect(0, 1);
+        fake::run_steps(1);
+        assert(fake::remote(1).connected && !fake::remote(0).connected && fake::remote(0).waiting);
+        assert(fake::connects.size() == 2 && fake::connects[1].accept_list && fake::connects[1].listed.size() == 1);
+        assert(fake::same(fake::connects[1].listed[0], fake::peer));
+        fake::complete_connect(0, 0);
+        fake::run_steps(1);
+        assert(fake::remote(0).connected && fake::remote(1).connected && !fake::remote(0).waiting);
+        assert(fake::connects.size() == 2 && fake::accept_list_sets == 2);
+        // Each remote's input carries its own link.
+        fake::notify(5, {0x01}, 0);
+        fake::notify(5, {0x01}, 1);
+        fake::notify(5, {0x00}, 0);
+        assert((fake::events == std::vector<E>{{1, 0, true}, {0, 0, true}, {1, 0, false}}));
+        assert(fake::remote(0).rssi == -61 && fake::remote(1).rssi == -70);
+        // Losing one link reports that link alone; the other remote keeps working.
+        fake::events.clear();
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_SPVN_TMO), 1);
+        fake::notify(5, {0x01}, 0);
+        assert((fake::events == std::vector<E>{{0, 0xffff, false}, {1, 0, true}}));
+        assert(fake::warnings.size() == 1 && fake::warnings[0].find("Remote 0 (Second remote) link down") == 0);
+        fake::run_steps(1);
+        assert(fake::remote(0).connected && fake::remote(1).waiting && !fake::remote(1).last_error);
+        assert(fake::connects.size() == 3 && fake::connects[2].listed.size() == 1);
+        assert(fake::same(fake::connects[2].listed[0], fake::devices[1].address));
+    } else if (scenario == "unpair-one-keeps-other") {
+        using E = std::tuple<uint8_t, uint16_t, bool>;
+        fake::record_keys();
+        fake::run_steps(1);
+        fake::complete_connect(0, 0);
+        fake::run_steps(1);
+        fake::complete_connect(0, 1);
+        fake::run_steps(1);
+        assert(fake::remote(0).connected && fake::remote(1).connected);
+        fake::notify(5, {0x01}, 0); // Both remotes hold a key.
+        fake::notify(5, {0x01}, 1);
+        fake::events.clear();
+        assert(fake::unpair(1) == ESP_OK);
+        assert(fake::terminations == std::vector<uint16_t>{44});
+        fake::notify(5, {0x00}, 1); // The unpaired remote's input stops at once.
+        fake::run_steps(1);
+        assert((fake::events == std::vector<E>{{1, 0xffff, false}}));
+        assert(fake::privacy_removals.size() == 1 && fake::same(fake::privacy_removals[0], fake::devices[1].address));
+        assert(!fake::devices[1].host_bond && fake::host_bond && fake::controller_irk);
+        assert(fake::saved().size() == 1 && fake::saved_device(0));
+        assert(fake::status().count == 2 && fake::remote(1).unpairing && !fake::remote(0).unpairing);
+        assert(ble_remote_start_pairing(20) == ESP_ERR_INVALID_STATE); // Until its link is down.
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL), 1);
+        fake::run_steps(1);
+        assert(fake::status().count == 1 && fake::is(fake::remote(0), 0) && fake::remote(0).connected);
+        // The other remote still holds its key, and releases it.
+        fake::notify(5, {0x00}, 0);
+        assert((fake::events == std::vector<E>{{1, 0xffff, false}, {0, 0, false}}));
+        assert(fake::disconnects == 1 && fake::connects.size() == 2 && fake::terminations.size() == 1);
+    } else if (scenario == "unpair-first-order") {
+        fake::run_steps(1);
+        assert(fake::unpair(0) == ESP_OK);
+        fake::run_steps(1);
+        // Bond removal waits for the controller to cancel the background connection.
+        assert(fake::privacy_removals.empty() && fake::remote(0).unpairing && !fake::remote(1).waiting);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        auto status = fake::status();
+        assert(status.count == 1 && fake::is(status.remotes[0], 1) && !strcmp(status.remotes[0].peer.name, "Second remote"));
+        assert(status.remotes[0].waiting && fake::connects.size() == 2 && fake::connects[1].listed.size() == 1);
+        assert(fake::saved().size() == 1 && fake::saved()[0].name == "Second remote");
+        assert(!fake::host_bond && fake::devices[1].host_bond);
+        // Pairing the first remote again puts it after the second.
+        assert(ble_remote_start_pairing(20) == ESP_OK);
+        fake::run_steps(1);
+        assert(!fake::scans && fake::cancellations == 2 && !fake::remote(0).waiting);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        assert(fake::scans == 1);
+        fake::immediate_connect = true;
+        fake::advertise(0);
+        fake::run_steps(1);
+        status = fake::status();
+        assert(status.count == 2 && fake::is(status.remotes[0], 1) && fake::is(status.remotes[1], 0));
+        assert(status.remotes[1].connected && status.remotes[0].waiting);
+        const auto list = fake::saved();
+        assert(list.size() == 2 && list[0].name == "Second remote" && list[1].address[0] == 1 && list[1].type == 0);
+    } else if (scenario == "pairing-full") {
+        static unsigned admitted, released;
+        ble_remote_set_radio_hooks([](uint32_t, void *) { ++admitted; return true; }, [](void *) { ++released; }, nullptr);
+        assert(ble_remote_start_pairing(20) == ESP_ERR_INVALID_STATE);
+        assert(admitted == 1 && released == 1); // The radio is released at once.
+        fake::run_steps(1);
+        assert(!fake::scans && !fake::status().pairing && fake::status().count == 2);
+        const uint8_t unknown[6] = {9, 9, 9, 9, 9, 9};
+        assert(ble_remote_unpair(unknown) == ESP_ERR_NOT_FOUND);
+    } else if (scenario == "pairing-while-connected") {
+        using E = std::tuple<uint8_t, uint16_t, bool>;
+        fake::record_keys();
+        fake::run_steps(1);
+        fake::complete_connect(0, 0);
+        fake::run_steps(1);
+        assert(fake::remote().connected);
+        fake::notify(5, {0x01}, 0); // Held during the search.
+        fake::immediate_connect = true;
+        fake::start_search();
+        // A paired remote is never a candidate, even as the identity the
+        // controller resolves its private address to.
+        fake::advertise(0, BLE_ADDR_PUBLIC + 2);
+        fake::run_steps(1);
+        assert(fake::connects.size() == 1 && fake::status().pairing && !fake::status().too_far);
+        fake::advertise(1);
+        fake::run_steps(1);
+        const auto status = fake::status();
+        assert(status.count == 2 && fake::is(status.remotes[0], 0) && fake::is(status.remotes[1], 1));
+        assert(status.remotes[0].connected && status.remotes[1].connected && !status.pairing && !status.last_error);
+        assert(fake::terminations.empty() && fake::saved().size() == 2 && fake::saved_device(1));
+        fake::notify(5, {0x00}, 0);
+        fake::notify(5, {0x01}, 1);
+        assert((fake::events == std::vector<E>{{0, 0, true}, {0, 0, false}, {1, 0, true}}));
+    } else if (scenario == "pairing-resumes-background") {
+        fake::run_steps(1);
+        assert(fake::remote().waiting && fake::connects.size() == 1);
+        // The host cannot scan while initiating: the search waits for the cancellation.
+        assert(ble_remote_start_pairing(20) == ESP_OK);
+        fake::run_steps(1);
+        assert(fake::cancellations == 1 && !fake::scans && !fake::remote().waiting && fake::status().scanning);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        assert(fake::scans == 1 && fake::scanning && !fake::remote().last_error);
+        // A search that finds nothing ends, and the paired remote is listened for again.
+        for (int i = 0; i < 45 && fake::status().pairing; ++i) fake::run_steps(1);
+        assert(!fake::status().pairing && fake::status().last_error == BLE_HS_ETIMEOUT);
+        assert(fake::connects.size() == 2 && fake::connects[1].accept_list && fake::remote().waiting);
+        // So does a search that pairs another remote.
+        assert(ble_remote_start_pairing(20) == ESP_OK);
+        fake::run_steps(1);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        fake::immediate_connect = true;
+        fake::advertise(1);
+        fake::run_steps(1);
+        const auto status = fake::status();
+        assert(status.count == 2 && status.remotes[1].connected && status.remotes[0].waiting);
+        assert(fake::connects.size() == 4 && fake::connects[3].accept_list && fake::connects[3].listed.size() == 1);
+        assert(fake::same(fake::connects[3].listed[0], fake::peer));
+    } else if (scenario == "restart-order") {
+        // Saved remotes return in pairing order, named while they sleep.
+        const auto status = fake::status();
+        assert(status.count == 2 && fake::is(status.remotes[0], 1) && fake::is(status.remotes[1], 0));
+        assert(!strcmp(status.remotes[0].peer.name, "Second remote") && !strcmp(status.remotes[1].peer.name, "First remote"));
+        assert(status.remotes[0].peer.address_type == 1 && status.remotes[1].peer.address_type == 0);
+        assert(status.remotes[0].battery_percent == -1 && status.remotes[0].charging == -1 && status.remotes[0].rssi == 127);
+        fake::run_steps(1);
+        assert(fake::connects.size() == 1 && fake::connects[0].listed.size() == 2);
+        assert(fake::remote(0).waiting && fake::remote(1).waiting);
+        // Events from several links share one queued wake, leaving room for a Pair.
+        fake::complete_connect(0, 0);
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_SPVN_TMO), 0);
+        assert(fake::queue->items.size() == 1);
+        fake::run_steps(1);
+        assert(fake::queue->items.empty() && fake::connects.size() == 2 && fake::connects[1].listed.size() == 2);
+    } else if (scenario == "earlier-firmware-bond") {
+        // Earlier firmware's saved peer is not a paired remote, and its bond
+        // does not stop that remote from pairing again.
+        assert(!fake::status().count);
+        fake::run_steps(1);
+        assert(fake::connects.empty());
+        fake::immediate_connect = true;
+        fake::start_search();
+        fake::advertise(0, BLE_ADDR_PUBLIC + 2); // The old bond's key still resolves its address.
+        fake::run_steps(1);
+        // The bond goes before security, so the remote pairs afresh.
+        assert(fake::privacy_removals.size() == 1 && fake::bond_removals.size() == 1 && fake::security_calls == 1);
+        assert(fake::remote().connected && fake::saved_device(0) && fake::host_bond && !fake::status().pairing);
+    } else if (scenario == "remote-backoff") {
+        // A remote whose setup fails waits out its backoff outside the accept list.
+        fake::run_steps(1);
+        fake::discovery_error = BLE_HS_ENOTSUP;
+        fake::complete_connect(0, 0);
+        fake::run_steps(1);
+        assert(fake::connects.size() == 2 && fake::connects[1].listed.size() == 1);
+        assert(fake::same(fake::connects[1].listed[0], fake::devices[1].address));
+        assert(fake::remote(0).last_error == BLE_HS_ENOTSUP && fake::remote(1).waiting);
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL), 0);
+        fake::run_steps(1);
+        // Its first failure is retried at once: the list changes, so the connection restarts.
+        assert(fake::cancellations == 1);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        assert(fake::connects.size() == 3 && fake::connects[2].listed.size() == 2 && fake::remote(0).waiting);
+        fake::complete_connect(0, 0);
+        fake::run_steps(1);
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL), 0);
+        const auto failed = fake::now;
+        fake::run_steps(1);
+        // The second failure leaves it out for a tenth of a second.
+        assert(fake::connects.size() == 4 && fake::connects[3].listed.size() == 1 && !fake::remote(0).waiting);
+        assert(fake::remote(1).waiting && fake::remote(0).last_error == BLE_HS_ENOTSUP);
+        fake::run_steps(1);
+        assert(fake::now == failed + 100000 && fake::cancellations == 2);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        assert(fake::connects.size() == 5 && fake::connects[4].listed.size() == 2 && fake::remote(0).waiting);
+    } else if (scenario == "unpair-while-searching") {
+        fake::record_keys();
+        fake::run_steps(1);
+        fake::complete_connect(0, 0);
+        fake::run_steps(1);
+        fake::start_search();
+        assert(fake::unpair(0) == ESP_OK);
+        fake::run_steps(1);
+        // The link closes at once; bond removal waits until nothing scans.
+        assert(fake::terminations == std::vector<uint16_t>{42} && fake::disconnects == 1);
+        assert(fake::privacy_removals.empty() && fake::remote().unpairing && fake::status().pairing);
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL), 0);
+        fake::run_steps(1);
+        assert(fake::status().count == 1 && fake::privacy_removals.empty() && fake::saved_device(0));
+        for (int i = 0; i < 45 && fake::status().pairing; ++i) fake::run_steps(1);
+        fake::run_steps(1);
+        const auto status = fake::status();
+        assert(!status.count && !fake::saved_device(0) && fake::privacy_removals.size() == 1 && !fake::host_bond);
+        assert(status.last_error == BLE_HS_ETIMEOUT && fake::disconnects == 1); // The search's result stands.
+        assert(fake::connects.size() == 1);
+    } else if (scenario == "reconnect-setup-loss") {
+        // A paired remote's link lost during setup counts as a failure, like
+        // a ready link lost with an error, and reports why it ended.
+        fake::run_steps(1);
+        fake::security_loss = BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM);
+        fake::complete_connect();
+        fake::run_steps(1);
+        auto remote = fake::remote();
+        assert(fake::security_calls == 1 && !remote.connected && remote.last_error == BLE_HS_ENOTCONN && remote.link_failed);
+        fake::run_steps(1); // The first failure is retried at once.
+        assert(fake::connects.size() == 2 && fake::remote().waiting);
+        fake::disconnect_during_discovery = true;
+        fake::complete_connect();
+        fake::run_steps(1);
+        remote = fake::remote();
+        assert(fake::discovery_calls == 1 && remote.last_error == BLE_HS_ENOTCONN && !remote.link_failed);
+        const auto lost = fake::now;
+        fake::run_steps(2); // The second waits a tenth of a second.
+        assert(fake::connects.size() == 3 && fake::connects[2].at == lost + 100000);
+        fake::disconnect_during_discovery = false;
+        // A remote that discarded its key closes the link offering it; its
+        // disconnect reason is the error.
+        fake::devices[0].forgot_bond = true;
+        fake::complete_connect();
+        fake::run_steps(1);
+        assert(fake::security_calls == 3 && fake::remote().last_error == BLE_HS_HCI_ERR(BLE_ERR_AUTH_FAIL));
+        const auto refused = fake::now;
+        fake::run_steps(2);
+        assert(fake::connects.size() == 4 && fake::connects[3].at == refused + 200000);
+    } else if (scenario == "late-due") {
+        // A due time that passes while the worker computes its wait costs one
+        // tick, never a wrapped wait of hours.
+        remotes[0].retry_at = fake::now + 1000;
+        fake::clock_jump = 10000000;
+        fake::run_steps(1);
+        assert(fake::connects.size() == 1 && fake::remote().waiting);
     } else assert(false);
 
-    delete keyboard;
-    keyboard = nullptr;
     std::cout << "BLE transport " << scenario << " passed\n";
 }

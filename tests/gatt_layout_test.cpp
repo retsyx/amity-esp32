@@ -15,7 +15,6 @@ ble::GattLayout keyboard() {
     ble::GattLayout layout;
     layout.peer_type = 1;
     layout.peer = {0xd4, 0x0f, 0xc8, 0x30, 0x42, 0xee};
-    layout.name = "Couch Clicker";
     layout.protocol_mode = 0x1d;
     layout.protocol_mode_without_response = true;
     layout.validators = {{0x0007, std::vector<uint8_t>(16, 0xa5)}};
@@ -28,7 +27,6 @@ ble::GattLayout keyboard() {
 ble::GattLayout siri() {
     ble::GattLayout layout;
     layout.peer = {1, 2, 3, 4, 5, 6};
-    layout.name = "Siri Remote, Gen 3";
     layout.siri = true;
     layout.siri_firmware = 0x83;
     layout.validators = {{0x0040, {'0', 'x', '8', '3'}}, {0x0007, std::vector<uint8_t>(16, 1)}};
@@ -37,7 +35,7 @@ ble::GattLayout siri() {
 }
 
 bool same(const ble::GattLayout &a, const ble::GattLayout &b) {
-    if (a.peer_type != b.peer_type || a.peer != b.peer || a.name != b.name || a.siri != b.siri ||
+    if (a.peer_type != b.peer_type || a.peer != b.peer || a.siri != b.siri ||
         a.siri_firmware != b.siri_firmware || a.protocol_mode != b.protocol_mode ||
         a.protocol_mode_without_response != b.protocol_mode_without_response || a.maps != b.maps ||
         a.validators.size() != b.validators.size() || a.reports.size() != b.reports.size() ||
@@ -76,6 +74,43 @@ void round_trip(const ble::GattLayout &layout) {
     assert(!ble::decode_gatt_layout(version.data(), version.size(), decoded));
 }
 
+// Paired remotes keep their pairing order and names.
+void saved_remotes() {
+    std::vector<ble::SavedRemote> remotes(2);
+    remotes[0].type = 1;
+    remotes[0].address = {0xd4, 0x0f, 0xc8, 0x30, 0x42, 0xee};
+    remotes[0].name = "Couch Clicker";
+    remotes[1].address = {1, 2, 3, 4, 5, 6};
+    remotes[1].name.assign(47, 'x');
+    const auto encoded = ble::encode_saved_remotes(remotes);
+    std::vector<ble::SavedRemote> decoded;
+    assert(ble::decode_saved_remotes(encoded.data(), encoded.size(), 2, decoded) && decoded.size() == 2);
+    for (size_t i = 0; i < 2; ++i)
+        assert(decoded[i].type == remotes[i].type && decoded[i].address == remotes[i].address &&
+               decoded[i].name == remotes[i].name);
+    // More remotes than may be paired, truncation and trailing bytes are rejected.
+    assert(!ble::decode_saved_remotes(encoded.data(), encoded.size(), 1, decoded) && decoded.size() == 2);
+    for (size_t size = 0; size < encoded.size(); ++size)
+        assert(!ble::decode_saved_remotes(encoded.data(), size, 2, decoded));
+    auto longer = encoded;
+    longer.push_back(0);
+    assert(!ble::decode_saved_remotes(longer.data(), longer.size(), 2, decoded));
+    // No remote may be listed twice, use an identity type other than public or
+    // random, or have a name the status cannot hold.
+    auto twice = remotes;
+    twice[1].type = 1;
+    twice[1].address = remotes[0].address;
+    assert(ble::encode_saved_remotes(twice).empty());
+    auto type = remotes;
+    type[1].type = 2;
+    assert(ble::encode_saved_remotes(type).empty());
+    auto name = remotes;
+    name[1].name.assign(48, 'x');
+    assert(ble::encode_saved_remotes(name).empty());
+    const auto none = ble::encode_saved_remotes({});
+    assert(ble::decode_saved_remotes(none.data(), none.size(), 2, decoded) && decoded.empty());
+}
+
 void rejected(void (*change)(ble::GattLayout &), bool from_siri = false) {
     auto layout = from_siri ? siri() : keyboard();
     change(layout);
@@ -99,16 +134,13 @@ int main() {
     rejected([](ble::GattLayout &l) { l.batteries[0].subscription = 0; });
     rejected([](ble::GattLayout &l) { l.maps[0].clear(); });
     rejected([](ble::GattLayout &l) { l.maps[0].resize(ble::max_gatt_layout_size); });
-    rejected([](ble::GattLayout &l) { l.name.assign(48, 'x'); });
     rejected([](ble::GattLayout &l) { l.peer_type = 4; });
     rejected([](ble::GattLayout &l) { l.reports = keyboard().reports; }, true);
     rejected([](ble::GattLayout &l) { l.protocol_mode = 1; }, true);
 
-    auto most = keyboard();
-    most.name.assign(47, 'x');
-    assert(!ble::encode_gatt_layout(most).empty());
-
     ble::GattLayout decoded;
     assert(!ble::decode_gatt_layout(nullptr, 1, decoded));
+
+    saved_remotes();
     std::cout << "gatt_layout_test passed\n";
 }
