@@ -55,10 +55,12 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         wifi-policy-unclaimed wifi-policy-member wifi-policy-already-off wifi-policy-max-modem wifi-policy-matter-fails
         wifi-policy-read-fails wifi-policy-set-fails wifi-policy-verify-fails wifi-policy-stays-on
         release-timing
+        remote-input-two-remotes remote-input-disconnect remote-input-swipe-other-lost remote-input-swipe-own-lost
+        remote-input-unknown-remote
         rename-published rename-back rename-alias-fails rename-address-fails rename-https-fails rename-homekit-fails
         rename-old-alias-fails rename-network-fails rename-without-station rename-https-busy rename-https-exhausted
         rename-after-failed-registration rename-member
-        battery-task battery-update-fails)
+        battery-task battery-earliest-remote battery-unpaired battery-update-fails)
     # app_main has two #if blocks. main_test builds with both settings off and
     # main_production_test with both on, so a step inside an #if block fails
     # one of them. Retirement races a publication on two threads, so the

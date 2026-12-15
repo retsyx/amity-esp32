@@ -85,6 +85,8 @@ struct ble_gatt_error { uint16_t status, att_handle; };
 struct os_mbuf { const uint8_t *data; uint16_t length; };
 struct ble_gatt_attr { uint16_t handle, offset; struct os_mbuf *om; };
 #define OS_MBUF_PKTLEN(om) ((om)->length)
+struct ble_store_key_sec { ble_addr_t peer_addr; uint8_t idx; };
+struct ble_store_value_sec { ble_addr_t peer_addr; uint8_t ltk_present; };
 struct ble_gap_conn_desc {
     uint16_t conn_handle;
     ble_addr_t peer_id_addr;
@@ -143,8 +145,11 @@ int ble_gap_conn_rssi(uint16_t, int8_t *);
 int ble_gap_terminate(uint16_t, uint8_t);
 int ble_gap_disc(uint8_t, int32_t, const struct ble_gap_disc_params *, ble_gap_event_fn *, void *);
 int ble_gap_disc_cancel(void);
+int ble_gap_disc_active(void);
+int ble_gap_wl_set(const ble_addr_t *, uint8_t);
 int ble_gap_security_initiate(uint16_t);
 int ble_store_util_delete_peer(const ble_addr_t *);
+int ble_store_read_peer_sec(const struct ble_store_key_sec *, struct ble_store_value_sec *);
 int ble_att_set_preferred_mtu(uint16_t);
 int ble_gattc_disc_all_svcs(uint16_t, ble_gatt_disc_svc_fn *, void *);
 int ble_gattc_disc_all_chrs(uint16_t, uint16_t, uint16_t, ble_gatt_chr_fn *, void *);

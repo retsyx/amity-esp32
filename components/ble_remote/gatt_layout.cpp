@@ -13,14 +13,14 @@
 
 namespace ble {
 namespace {
-constexpr uint8_t format_version = 1;
+constexpr uint8_t format_version = 2, remotes_version = 1;
 constexpr size_t max_name = 47, max_validators = 4, max_validator_value = 64;
 constexpr size_t max_maps = 8, max_reports = 16, max_batteries = 8;
 
 bool valid_subscription(uint8_t value) { return value == 1 || value == 2; }
 
 bool valid(const GattLayout &layout) {
-    if (layout.peer_type > 3 || layout.name.size() > max_name) return false;
+    if (layout.peer_type > 3) return false;
     if (layout.validators.empty() || layout.validators.size() > max_validators) return false;
     for (const auto &validator : layout.validators)
         if (!validator.handle || validator.value.empty() || validator.value.size() > max_validator_value) return false;
@@ -80,8 +80,6 @@ std::vector<uint8_t> encode_gatt_layout(const GattLayout &layout) {
     out.u8(format_version);
     out.u8(layout.peer_type);
     out.bytes(layout.peer.data(), layout.peer.size());
-    out.u8(static_cast<uint8_t>(layout.name.size()));
-    out.bytes(reinterpret_cast<const uint8_t *>(layout.name.data()), layout.name.size());
     out.u8(static_cast<uint8_t>((layout.siri ? 1 : 0) | (layout.protocol_mode_without_response ? 2 : 0)));
     out.u16(layout.siri_firmware);
     out.u16(layout.protocol_mode);
@@ -125,8 +123,6 @@ bool decode_gatt_layout(const uint8_t *data, size_t size, GattLayout &layout) {
     if (!in.u8(version) || version != format_version || !in.u8(result.peer_type)) return false;
     if (!in.bytes(bytes, result.peer.size())) return false;
     std::copy(bytes.begin(), bytes.end(), result.peer.begin());
-    if (!in.u8(length) || !in.bytes(bytes, length)) return false;
-    result.name.assign(bytes.begin(), bytes.end());
     if (!in.u8(flags) || flags > 3) return false;
     result.siri = flags & 1;
     result.protocol_mode_without_response = flags & 2;
@@ -156,6 +152,50 @@ bool decode_gatt_layout(const uint8_t *data, size_t size, GattLayout &layout) {
     }
     if (!in.done() || !valid(result)) return false;
     layout = std::move(result);
+    return true;
+}
+
+namespace {
+bool valid(const std::vector<SavedRemote> &remotes, size_t max_count) {
+    if (remotes.size() > max_count) return false;
+    for (size_t i = 0; i < remotes.size(); ++i) {
+        if (remotes[i].type > 1 || remotes[i].name.size() > max_name) return false;
+        for (size_t j = 0; j < i; ++j)
+            if (remotes[j].type == remotes[i].type && remotes[j].address == remotes[i].address) return false;
+    }
+    return true;
+}
+} // namespace
+
+std::vector<uint8_t> encode_saved_remotes(const std::vector<SavedRemote> &remotes) {
+    if (!valid(remotes, UINT8_MAX)) return {};
+    Writer out;
+    out.u8(remotes_version);
+    out.u8(static_cast<uint8_t>(remotes.size()));
+    for (const auto &remote : remotes) {
+        out.u8(remote.type);
+        out.bytes(remote.address.data(), remote.address.size());
+        out.u8(static_cast<uint8_t>(remote.name.size()));
+        out.bytes(reinterpret_cast<const uint8_t *>(remote.name.data()), remote.name.size());
+    }
+    return out.data;
+}
+
+bool decode_saved_remotes(const uint8_t *data, size_t size, size_t max_count, std::vector<SavedRemote> &remotes) {
+    if (!data || !size) return false;
+    Reader in(data, size);
+    uint8_t version, count, length;
+    if (!in.u8(version) || version != remotes_version || !in.u8(count) || count > max_count) return false;
+    std::vector<SavedRemote> result(count);
+    std::vector<uint8_t> bytes;
+    for (auto &remote : result) {
+        if (!in.u8(remote.type) || !in.bytes(bytes, remote.address.size())) return false;
+        std::copy(bytes.begin(), bytes.end(), remote.address.begin());
+        if (!in.u8(length) || !in.bytes(bytes, length)) return false;
+        remote.name.assign(bytes.begin(), bytes.end());
+    }
+    if (!in.done() || !valid(result, max_count)) return false;
+    remotes = std::move(result);
     return true;
 }
 } // namespace ble

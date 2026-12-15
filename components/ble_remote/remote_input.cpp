@@ -81,16 +81,22 @@ const char *remote_button_name(RemoteButton button) {
     }
 }
 
-bool RemoteInputController::emit(RemoteCommandType type, int value, uint8_t count) {
-    return callback_ && callback_(RemoteCommand{type, value, count, report_stamp_}, context_);
+bool RemoteInputController::emit(RemoteCommandType type, int value, uint8_t count, uint8_t remote) {
+    return callback_ && callback_(RemoteCommand{type, value, count, report_stamp_, remote}, context_);
+}
+
+bool RemoteInputController::pressed(uint8_t remote) const {
+    return std::any_of(held_.begin(), held_.end(), [remote](const Held &key) { return key.down && key.remote == remote; });
 }
 
 void RemoteInputController::suppress_held() {
     for (auto &key : held_) if (key.down) key.suppressed = true;
-    // A cancelled chord cannot turn into a second chord before all buttons
-    // release, even after wait_for_release's fallback has expired.
-    if (macro_selector_ >= 0) macro_executed_ = true;
-    macro_selector_ = macro_power_ = -1;
+    // A cancelled chord cannot turn into a second chord before all buttons of
+    // its remote release, even after wait_for_release's fallback has expired.
+    for (auto &macro : macros_) {
+        if (macro.selector >= 0) macro.executed = true;
+        macro.selector = macro.power = -1;
+    }
     reconcile();
 }
 
@@ -163,12 +169,13 @@ void RemoteInputController::reconcile() {
     if (active() && !transition_pending_) for (size_t i = 0; i < held_.size(); ++i) {
         const auto &key = held_[i];
         if (!key.down || key.suppressed || key.wait_blocked || key.button == RemoteButton::Power ||
-            shortcut(key.button) >= 0 || static_cast<int>(i) == macro_selector_) continue;
+            shortcut(key.button) >= 0 || static_cast<int>(i) == macros_[key.remote].selector) continue;
         const auto button = static_cast<size_t>(key.button);
         if (button < sources.size() && sources[button] < 0) sources[button] = static_cast<int8_t>(i);
     }
     // Each logical key owns its hold. Releasing one button cannot cancel or
     // restart another, including when the buttons route to different devices.
+    // A key held on several remotes stays pressed until its last holder releases.
     for (size_t button = 0; button < current_keys_.size(); ++button) {
         if (!current_keys_[button] || sources[button] >= 0) continue;
         emit(RemoteCommandType::Release, static_cast<int>(button));
@@ -204,29 +211,31 @@ void RemoteInputController::release(size_t index) {
     // Reports arrive in order, so a release belongs to the hold before it. A
     // hold from an earlier activity was suppressed when the change was seen.
     auto &key = held_[index];
+    auto &macro = macros_[key.remote];
     const auto started = key.stamp.timestamp;
     const auto button = key.button;
     const auto profile = bindings(key.profile, atomic_long_activity_offset_);
     const bool suppressed = key.suppressed || transition_pending_ || activity_setup_;
     key.down = false;
     if (suppressed) return;
-    if (macro_executed_) return;
+    if (macro.executed) return;
     // Waiting suppresses forwarded presses and macro recognition, but releases
     // still drive Power and standby activity selection, as in Python.
     if (key.wait_blocked && active() && button != RemoteButton::Power) return;
     const bool long_press = report_stamp_.timestamp >= started && report_stamp_.timestamp - started >= long_press_us;
-    if (macro_selector_ >= 0) {
-        if (static_cast<int>(index) != macro_selector_ && static_cast<int>(index) != macro_power_) return;
-        const auto &function = held_[static_cast<size_t>(macro_selector_)];
-        const auto macro_start = static_cast<int>(index) == macro_selector_ ? started : function.stamp.timestamp;
+    if (macro.selector >= 0) {
+        if (static_cast<int>(index) != macro.selector && static_cast<int>(index) != macro.power) return;
+        const auto &function = held_[static_cast<size_t>(macro.selector)];
+        const auto macro_start = static_cast<int>(index) == macro.selector ? started : function.stamp.timestamp;
         const bool long_macro = report_stamp_.timestamp >= macro_start && report_stamp_.timestamp - macro_start >= long_press_us;
         // The two macro buttons are consumed regardless of activity admission.
         // Other held keys survive a rejected selection. Keep the executed
-        // latch until every physical button is up, as in Python's in_macro.
-        held_[static_cast<size_t>(macro_selector_)].suppressed = true;
-        held_[static_cast<size_t>(macro_power_)].suppressed = true;
-        macro_selector_ = macro_power_ = -1;
-        macro_executed_ = true;
+        // latch until every physical button of the remote is up, as in
+        // Python's in_macro.
+        held_[static_cast<size_t>(macro.selector)].suppressed = true;
+        held_[static_cast<size_t>(macro.power)].suppressed = true;
+        macro.selector = macro.power = -1;
+        macro.executed = true;
         action(RemoteCommandType::Activity, selector(function.button) + (long_macro ? profile.long_activity_offset : 0));
     } else if (shortcut(button) >= 0) {
         action(RemoteCommandType::Activity, shortcut(button) + (long_press ? profile.long_activity_offset : 0));
@@ -238,8 +247,9 @@ void RemoteInputController::release(size_t index) {
     }
 }
 
-void RemoteInputController::buttons(RemoteProfile profile, const ButtonEvent *events, size_t count, InputStamp stamp) {
-    if (!events && count) return;
+void RemoteInputController::buttons(uint8_t remote, RemoteProfile profile, const ButtonEvent *events, size_t count,
+                                    InputStamp stamp) {
+    if ((!events && count) || remote >= max_remotes) return;
     if (!initialized_) synchronize(stamp.generation, stamp.target);
     tick(stamp.timestamp);
     report_stamp_ = stamp;
@@ -253,38 +263,41 @@ void RemoteInputController::buttons(RemoteProfile profile, const ButtonEvent *ev
         if(event.down&&setup_blocked)continue;
         Held *key = nullptr, *empty = nullptr;
         for (auto &entry : held_) {
-            if (entry.down && entry.profile == profile && entry.physical == event.physical) key = &entry;
+            if (entry.down && entry.remote == remote && entry.profile == profile && entry.physical == event.physical)
+                key = &entry;
             if (!entry.down && !empty) empty = &entry;
         }
         if (!event.down) {
             if (key) {
                 release(static_cast<size_t>(key - held_.data()));
                 if (!key->down) {
-                    bool down = false;
-                    for (const auto &held : held_) down = down || held.down;
-                    if (!down) {
-                        if(!activity_setup_)wait_for_release_ = false;
-                        macro_executed_ = false;
-                        macro_selector_ = macro_power_ = -1;
-                    }
+                    // A chord and its latch end with the last button of its
+                    // remote; the release gate ends with the last of any remote.
+                    if (!pressed(remote)) macros_[remote] = {};
+                    const bool down = std::any_of(held_.begin(), held_.end(), [](const Held &held) { return held.down; });
+                    if (!down && !activity_setup_) wait_for_release_ = false;
                 }
             }
         } else if (!key) {
             if (!empty) { cancel(); return; }
-            *empty = Held{true, stale || transition_pending_ || report_action_, wait_for_release_, profile,
+            *empty = Held{true, stale || transition_pending_ || report_action_, wait_for_release_, profile, remote,
                           event.physical, event.button, stamp};
         }
     }
-    if (macro_selector_ < 0 && !macro_executed_ && active() && bindings(profile).power_chords && !transition_pending_) {
+    // Power and its selector must both be held on the reporting remote.
+    auto &macro = macros_[remote];
+    if (macro.selector < 0 && !macro.executed && active() && bindings(profile).power_chords && !transition_pending_) {
         for (size_t i = 0; i < held_.size(); ++i) {
             const auto &power = held_[i];
-            if (!power.down || power.suppressed || power.wait_blocked || power.profile != profile || power.button != RemoteButton::Power) continue;
-            for (int choice = 0; choice < 5 && macro_selector_ < 0; ++choice)
+            if (!power.down || power.suppressed || power.wait_blocked || power.remote != remote || power.profile != profile ||
+                power.button != RemoteButton::Power) continue;
+            for (int choice = 0; choice < 5 && macro.selector < 0; ++choice)
                 for (size_t j = 0; j < held_.size(); ++j) {
                     const auto &key = held_[j];
-                    if (key.down && !key.suppressed && !key.wait_blocked && key.profile == profile && selector(key.button) == choice) {
-                        macro_selector_ = static_cast<int>(j);
-                        macro_power_ = static_cast<int>(i);
+                    if (key.down && !key.suppressed && !key.wait_blocked && key.remote == remote && key.profile == profile &&
+                        selector(key.button) == choice) {
+                        macro.selector = static_cast<int>(j);
+                        macro.power = static_cast<int>(i);
                         break;
                     }
                 }
@@ -294,20 +307,26 @@ void RemoteInputController::buttons(RemoteProfile profile, const ButtonEvent *ev
     reconcile();
 }
 
-void RemoteInputController::swipe(RemoteButton direction, uint8_t count, InputStamp stamp) {
+void RemoteInputController::swipe(uint8_t remote, RemoteButton direction, uint8_t count, InputStamp stamp) {
     tick(stamp.timestamp);
-    if (!count || direction < RemoteButton::Up || direction > RemoteButton::Right || !active() || !accepts(stamp)) return;
-    for (const auto &key : held_) if (key.down) return;
+    if (remote >= max_remotes || !count || direction < RemoteButton::Up || direction > RemoteButton::Right || !active() ||
+        !accepts(stamp) || pressed(remote)) return;
     report_stamp_ = stamp;
-    emit(RemoteCommandType::Swipe, static_cast<int>(direction), count);
+    emit(RemoteCommandType::Swipe, static_cast<int>(direction), count, remote);
 }
 
 void RemoteInputController::cancel() {
     // Adapters retain physical state (HID deltas / Siri full-state mask). A
     // missing queued release must not leave an owner-task hold stuck forever.
     for (auto &key : held_) key = {};
-    macro_selector_ = macro_power_ = -1;
-    macro_executed_ = false;
+    macros_.fill(Macro{});
+    reconcile();
+}
+
+void RemoteInputController::cancel(uint8_t remote) {
+    if (remote >= max_remotes) return;
+    for (auto &key : held_) if (key.remote == remote) key = {};
+    macros_[remote] = {};
     reconcile();
 }
 } // namespace ble

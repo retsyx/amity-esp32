@@ -15,12 +15,15 @@ namespace ble {
 // The logical button for an Atomic HID usage; nothing for unsupported usages.
 std::optional<RemoteButton> atomic_button(uint16_t page, uint16_t usage);
 
-// Physical HID translation only; the shared controller owns all button policy.
+// Physical HID translation for one remote; the shared controller owns all
+// button policy.
 class AtomicInputAdapter {
 public:
-    explicit AtomicInputAdapter(RemoteInputController &controller) : controller_(controller) {}
+    explicit AtomicInputAdapter(RemoteInputController &controller, uint8_t remote = 0)
+        : controller_(controller), remote_(remote) {}
     void input(uint16_t page, uint16_t usage, bool pressed, InputStamp stamp);
 private:
     RemoteInputController &controller_;
+    uint8_t remote_;
 };
 } // namespace ble

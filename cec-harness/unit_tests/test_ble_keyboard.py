@@ -24,6 +24,9 @@ from amity_harness.runner import main as run_main
 from unit_tests.virtual_time import use_virtual_time
 
 
+KEYBOARD_ADDRESS, OTHER_ADDRESS = "12:34:56:78:9A:BC", "F0:1D:BC:12:34:56"
+
+
 class Fixture:
     def __init__(self):
         self.main = DUT("amity-dut")
@@ -32,6 +35,8 @@ class Fixture:
         self.system = {"octopus_id": self.main.identity.device_id, "boot_id": self.boot,
                        "consortium_id": self.group, "mode": "coordinator",
                        "membership": {"coordinator": True, "member": False, "authority_ready": True}}
+        # The simulated main has at most one remote: the keyboard, or another
+        # nearby remote with other_remote. view() serves it as the UI's JSON.
         self.state = {"ready": True, "boot_id": self.boot, "remote_generation": "0",
                       "scanning": False, "bonded": False, "connected": False, "pairing": False,
                       "connecting": False, "unpairing": False, "too_far": False, "last_error": 0}
@@ -70,7 +75,7 @@ class Fixture:
                     self.state["too_far"] = self.too_far
                 else:
                     self.finish_search()
-            return deepcopy(self.state)
+            return self.view()
         if path not in ("/api/remotes/pair", "/api/remotes/unpair"):
             raise AssertionError("Unexpected DUT route: " + path)
         self.assert_payload(path, data)
@@ -109,12 +114,30 @@ class Fixture:
         if not self.other_remote:
             self.worker.connected = self.worker.ready = self.worker.bonded = True
 
+    def remote_address(self):
+        return OTHER_ADDRESS if self.other_remote else KEYBOARD_ADDRESS
+
+    def view(self):
+        state = self.state
+        remotes = [{"address": self.remote_address(), "name": "Amity Test Keyboard", "connected": state["connected"],
+                    "connecting": False, "waiting": not state["connected"], "unpairing": state["unpairing"],
+                    "battery": -1, "charging": None, "rssi": None, "last_error": 0, "link_failed": False}
+                   ] if state["bonded"] or state["connected"] or state["unpairing"] else []
+        return {"boot_id": state["boot_id"], "remote_generation": state["remote_generation"], "ready": state["ready"],
+                "max_remotes": 2, "scanning": state["scanning"], "pairing": state["pairing"],
+                "too_far": state["too_far"], "connecting": state["connecting"], "last_error": state["last_error"],
+                "link_failed": False, "remotes": remotes}
+
     def assert_payload(self, path, data):
-        # The UI's exact approval, identical for Pair and Unpair.
+        # The UI's exact approval; Unpair also names the paired remote.
         assert data["expected_boot_id"] == self.boot
         assert data["expected_remote_generation"] == self.state["remote_generation"]
         assert len(data["request_id"]) == 32
-        assert set(data) == {"request_id", "expected_boot_id", "expected_remote_generation"}
+        approval = {"request_id", "expected_boot_id", "expected_remote_generation"}
+        if path.endswith("/pair"):
+            assert set(data) == approval
+        else:
+            assert set(data) == approval | {"address"} and data["address"] == self.remote_address()
 
 
 def link_drop(number, **changes):
@@ -441,6 +464,37 @@ class PairedKeyboardTests(unittest.TestCase):
         self.assertNotIn("/api/remotes/unpair", [path for path, _ in fixture.calls])
         self.assertTrue(fixture.state["bonded"])
         self.assertEqual(fixture.worker_calls[-1], ("close",))
+
+    def test_only_the_keyboard_address_identifies_its_dut_remote(self):
+        # Another remote taken by the untargeted search is never mistaken for
+        # the keyboard, even while the Pi reports its own owned link.
+        fixture = Fixture()
+        fixture.other_remote = True
+        original = fixture.request
+
+        def request(path, data=None, **kwargs):
+            result = original(path, data, **kwargs)
+            if path == "/api/remotes/pair":
+                fixture.worker.connected = fixture.worker.ready = fixture.worker.bonded = True
+            return result
+
+        fixture.main.request = request
+        keyboard = PairedKeyboard(fixture.main)
+        with self.assertRaisesRegex(KeyboardConflict, "other than the test keyboard"):
+            keyboard.create()
+        self.assertNotIn("paired", [row["phase"] for row in keyboard._record["checks"]])
+        with self.assertRaises((KeyboardConflict, TimeoutError)):
+            keyboard.close()
+        self.assertNotIn("/api/remotes/unpair", [path for path, _ in fixture.calls])
+        self.assertEqual(fixture.view()["remotes"][0]["address"], OTHER_ADDRESS)
+
+    def test_unpair_names_the_keyboard_by_the_address_the_dut_lists(self):
+        fixture = Fixture()
+        with fixture.main.pair_ble_keyboard():
+            pass
+        unpairs = [data for path, data in fixture.calls if path == "/api/remotes/unpair"]
+        self.assertEqual([data["address"] for data in unpairs], [KEYBOARD_ADDRESS])
+        self.assertEqual(fixture.view()["remotes"], [])
 
     def test_original_main_authority_and_same_boot_are_required(self):
         for mutation in ("authority", "member", "identity", "boot"):

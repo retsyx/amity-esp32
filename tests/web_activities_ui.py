@@ -14,6 +14,19 @@ from threading import Event, Thread
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
+SIRI, ATOMIC = ('F0:1D:BC:12:34:56', 'Siri Remote, Gen 3'), ('D4:8A:FC:9E:21:07', 'Couch Clicker Atomic')
+
+
+def remote_state(*remotes, **setup):
+    """/api/remotes: the search for another remote, then the paired remotes, earliest first."""
+    return {'ready': True, 'max_remotes': 2, 'scanning': False, 'pairing': False, 'too_far': False,
+            'connecting': False, 'last_error': 0, 'link_failed': False, 'remotes': list(remotes), **setup}
+
+
+def paired_remote(address, name, **fields):
+    return {'address': address, 'name': name, 'connected': False, 'connecting': False, 'waiting': False,
+            'unpairing': False, 'battery': -1, 'charging': None, 'rssi': None, 'last_error': 0,
+            'link_failed': False, **fields}
 
 
 def main():
@@ -21,7 +34,7 @@ def main():
         'remote_unpair_gate': None, 'remote_unpair_async': False,
         'config': {'activities': [{'name': 'TV', 'display': 'TV', 'source': 'Player'},
                                                {'name': 'Music', 'display': '', 'source': 'Player', 'audio': 'Receiver'}]},
-        'config_calls': 0, 'remotes': {'bonded': False}, 'matter_remove_calls': [], 'fail_matter_remove': False, 'activity_calls': [], 'remote_calls': [], 'remote_pair_gate': None, 'fail_unpair': False, 'setup_error': False, 'matter': {'fabrics': [], 'commissioning': False}, 'discover_gate': None, 'fail_discover': False, 'fail_save': False, 'save_gate': None, 'defer_standby': False, 'fail_standby': False, 'expired': False, 'logins': 0,
+        'config_calls': 0, 'remotes': remote_state(), 'unpair_bodies': [], 'matter_remove_calls': [], 'fail_matter_remove': False, 'activity_calls': [], 'remote_calls': [], 'remote_pair_gate': None, 'fail_unpair': False, 'setup_error': False, 'matter': {'fabrics': [], 'commissioning': False}, 'discover_gate': None, 'fail_discover': False, 'fail_save': False, 'save_gate': None, 'defer_standby': False, 'fail_standby': False, 'expired': False, 'logins': 0,
         'status': {'version': 'test', 'hardware': 'Amity Board / Fin', 'free_heap': 200000,
                    'wifi_connected': True, 'wifi_ssid': 'Home', 'wifi_rssi': -45, 'wifi_channel': 6,
                    'ready': True, 'discovering': False, 'discovery_generation': 1,
@@ -212,19 +225,23 @@ def main():
                 assert body == {}, 'UI must request automatic pairing without selecting an address'
                 if fixture['remote_pair_gate']:
                     assert fixture['remote_pair_gate'].wait(20)
-                fixture['remotes'] = {'bonded': False, 'pairing': True, 'scanning': True}
+                fixture['remotes'].update(pairing=True, scanning=True, last_error=0, link_failed=False)
             if self.path == '/api/remotes/stop':
                 assert body == {}
-                fixture['remotes'] = {'bonded': False}
+                fixture['remotes'].update(pairing=False, scanning=False, connecting=False, too_far=False)
             if self.path == '/api/remotes/unpair':
+                fixture['unpair_bodies'].append(body)
+                assert set(body) == {'address'}, 'UI must name exactly the remote to unpair'
                 if fixture['remote_unpair_gate']:
                     assert fixture['remote_unpair_gate'].wait(20)
                 if fixture['fail_unpair']:
                     return self.reply({'error': 'Could not unpair'}, 500)
+                remotes = fixture['remotes']['remotes']
+                assert any(remote['address'] == body['address'] for remote in remotes)
                 if fixture['remote_unpair_async']:
-                    fixture['remotes']['unpairing'] = True
+                    next(remote for remote in remotes if remote['address'] == body['address'])['unpairing'] = True
                 else:
-                    fixture['remotes'] = {'bonded': False}
+                    remotes[:] = [remote for remote in remotes if remote['address'] != body['address']]
             if self.path == '/api/matter/remove':
                 if fixture['fail_matter_remove']:
                     return self.reply({'error': 'Could not remove connection'}, 500)
@@ -708,50 +725,85 @@ def main():
                 expect(page.locator('#backup')).to_have_text('Download')
                 expect(page.locator('#advanced')).to_contain_text('Upload, and restore a previous configuration.')
                 assert 'Upload an Amity firmware binary' not in page.locator('#advanced').text_content()
-                for bonded in (False, True):
-                    for extra, status in [({}, 'Disconnected'), ({'scanning': True}, 'Scanning'),
-                                          ({'connecting': True}, 'Connecting'), ({'last_error': 8}, 'Connection failed'),
-                                          ({'last_error': 574, 'link_failed': True}, 'Connection failed')]:
-                        fixture['remotes'] = {'bonded': bonded, **extra}
+                for paired, diagnostic in (((), 'Remote Not paired'),
+                                           ((paired_remote(*ATOMIC, waiting=True),), 'Remote Couch Clicker Atomic · Waiting for remote')):
+                    for extra, expected_remote_status in [
+                            ({}, '' if paired else 'Not paired'),
+                            ({'pairing': True, 'scanning': True}, 'Looking for a nearby remote… Bring it close and put it in pairing mode.'),
+                            ({'pairing': True, 'connecting': True}, 'Pairing with remote…'),
+                            ({'last_error': 8}, 'Pairing failed. Reset the remote’s pairing and try again.'),
+                            ({'last_error': 574, 'link_failed': True}, 'Couldn’t connect to the remote. Try again.')]:
+                        fixture['remotes'] = remote_state(*deepcopy(paired), **extra)
                         page.evaluate('() => refresh()')
-                        expected_remote_status = 'Paired' if bonded else 'Pairing with remote…' if extra.get('connecting') else 'Looking for a nearby remote… Bring it close and put it in pairing mode.' if extra.get('scanning') else 'Couldn’t connect to the remote. Try again.' if extra.get('link_failed') else 'Pairing failed. Reset the remote’s pairing and try again.' if extra.get('last_error') else 'Not paired'
                         expect(page.locator('#remoteStatus')).to_have_text(expected_remote_status)
                         expect(page.locator('#remotes progress, #remoteProgress')).to_have_count(0)
-                        if bonded:
-                            expect(page.locator('#toggleRemote')).to_have_text('Unpair remote')
-                            expect(page.locator('#toggleRemote')).to_be_enabled()
-                            expect(page.locator('#toggleRemote')).to_have_attribute('aria-busy', 'false')
-                        diagnostic_status = 'Waiting for remote' if bonded and not extra else status
-                        expect(page.locator('#diagnostics')).to_contain_text('Remote ' + diagnostic_status)
-                fixture['remotes'] = {'bonded': True, 'connected': True, 'name': 'Atomic', 'rssi': -58, 'battery': 85}
+                        expect(page.locator('#diagnostics')).to_contain_text(diagnostic)
+                        for setup in ('Scanning', 'Connecting', 'error 8', 'error 574'):
+                            expect(page.locator('#diagnostics')).not_to_contain_text(setup)
+                passed('the search for another remote shows its progress and failures with or without a paired remote, without progress')
+                passed('Diagnostics lists only paired remotes, not the search for another')
+                for fields, connection in [({}, 'Disconnected'), ({'waiting': True}, 'Waiting for remote'),
+                                           ({'connecting': True, 'waiting': True}, 'Connecting'),
+                                           ({'last_error': 8, 'waiting': True}, 'Connection failed (error 8)'),
+                                           ({'last_error': 574, 'link_failed': True}, 'Connection failed (error 574)'),
+                                           ({'unpairing': True, 'connected': True, 'rssi': -58, 'battery': 85}, 'Unpairing')]:
+                    fixture['remotes'] = remote_state(paired_remote(*ATOMIC, **fields))
+                    page.evaluate('() => refresh()')
+                    expect(page.locator('#diagnostics')).to_contain_text('Remote Couch Clicker Atomic · ' + connection)
+                    expect(page.locator('#diagnostics')).not_to_contain_text('RSSI -58')
+                passed("Diagnostics follows a remote that is not connected by its name and connection state")
+                fixture['remotes'] = remote_state(paired_remote(ATOMIC[0], 'Atomic', connected=True, rssi=-58, battery=85))
                 page.evaluate('() => refresh()')
-                expect(page.locator('#remoteStatus')).to_have_text('Paired')
+                expect(page.locator('#remoteStatus')).to_have_text('')
                 expect(page.locator('#diagnostics')).to_contain_text('Wi-Fi Home · RSSI -45 dBm · channel 6')
                 expect(page.locator('#diagnostics')).to_contain_text('Remote Atomic · RSSI -58 dBm · 85% battery')
-                passed('paired Remote status stays Paired during scanning, reconnecting and errors, without progress')
                 passed('Diagnostics shows live remote name, signal and battery')
-                edges = page.evaluate('''() => [...document.querySelectorAll('#diagnostics .diagnostic-fields')].map(row =>
-                    [...row.children].map(cell => cell.textContent.trim() ? cell.getBoundingClientRect().left : null))''')
+                column_edges = '''() => [...document.querySelectorAll('#diagnostics .diagnostic-fields')].map(row =>
+                    [...row.children].map(cell => cell.textContent.trim() ? cell.getBoundingClientRect().left : null))'''
+                edges = page.evaluate(column_edges)
                 assert len(edges) == 2 and all(len({round(edge, 1) for edge in column if edge is not None}) == 1 for column in zip(*edges)), edges
                 passed('Diagnostics aligns names, separators and RSSI in columns')
                 for charging in (True, False, None):
-                    fixture['remotes']['charging'] = charging
+                    fixture['remotes']['remotes'][0]['charging'] = charging
                     page.wait_for_function('() => !polling && !activityActionPending');page.evaluate('() => refresh()')
                     if charging is True:expect(page.locator('#diagnostics')).to_contain_text(' · Charging')
                     else:expect(page.locator('#diagnostics')).not_to_contain_text('Charging')
                     expect(page.locator('#diagnostics')).not_to_contain_text('Not charging')
-                    expect(page.locator('#remoteStatus')).to_have_text('Paired')
-                fixture['remotes'].update(connected=False,battery=-1,charging=None)
+                    expect(page.locator('#remoteStatus')).to_have_text('')
+                fixture['remotes']['remotes'][0].update(connected=False,battery=-1,charging=None)
                 page.wait_for_function('() => !polling && !activityActionPending');page.evaluate('() => refresh()')
                 expect(page.locator('#diagnostics')).not_to_contain_text('% battery')
                 expect(page.locator('#diagnostics')).not_to_contain_text('Charging')
                 passed('Diagnostics adds Charging only for an explicitly charging connected remote')
-                fixture['remotes'] = {'bonded': False}
+                fixture['remotes'] = remote_state(paired_remote(*SIRI, connected=True, rssi=-61, battery=80, charging=True),
+                                                  paired_remote(*ATOMIC, connected=True, rssi=-70, battery=5))
                 page.evaluate('() => refresh()')
+                expect(page.locator('#diagnostics dt')).to_have_text(['Firmware', 'Wi-Fi', 'Remote', 'Remote'])
+                expect(page.locator('#diagnostics dd').nth(2)).to_have_text('Siri Remote, Gen 3 · RSSI -61 dBm · 80% battery · Charging')
+                expect(page.locator('#diagnostics dd').nth(3)).to_have_text('Couch Clicker Atomic · RSSI -70 dBm · 5% battery')
+                edges = page.evaluate(column_edges)
+                assert len(edges) == 3 and all(len({round(edge, 1) for edge in column if edge is not None}) == 1 for column in zip(*edges)), edges
+                fixture['remotes']['remotes'][1].update(connected=False, waiting=True)
+                page.evaluate('() => refresh()')
+                expect(page.locator('#diagnostics dd').nth(3)).to_have_text('Couch Clicker Atomic · Waiting for remote')
+                expect(page.locator('#diagnostics dd').nth(2)).to_have_text('Siri Remote, Gen 3 · RSSI -61 dBm · 80% battery · Charging')
+                passed('Diagnostics lists each paired remote in pairing order with its own details')
+                fixture['remotes'] = remote_state(paired_remote(*SIRI), paired_remote('C8:69:CD:40:AB:12', ' Siri Remote, Gen 3 '))
+                page.evaluate('() => refresh()')
+                expect(page.locator('#diagnostics dd').nth(2)).to_have_text('Siri Remote, Gen 3 (1) · Disconnected')
+                expect(page.locator('#diagnostics dd').nth(3)).to_have_text('Siri Remote, Gen 3 (2) · Disconnected')
+                fixture['remotes'] = remote_state()
+                page.evaluate('() => refresh()')
+                expect(page.locator('#diagnostics dt')).to_have_text(['Firmware', 'Wi-Fi', 'Remote'])
+                expect(page.locator('#diagnostics dd').nth(2)).to_have_text('Not paired')
+                passed('Diagnostics numbers identical remote names and shows Not paired without remotes')
                 page.locator('[data-tab=remotes]').click()
                 expect(page.locator('#remoteStatus')).to_have_text('Not paired')
                 expect(page.locator('#toggleRemote')).to_have_text('Pair remote')
+                expect(page.locator('#remoteList li')).to_have_count(0)
+                expect(page.locator('#remoteList')).to_be_hidden()
                 expect(page.locator('#remotes .actions button')).to_have_count(1)
+                assert not page.locator('#toggleRemote').get_attribute('class')
                 pair_gate = Event()
                 fixture['remote_pair_gate'] = pair_gate
                 page.locator('#toggleRemote').click()
@@ -802,14 +854,14 @@ def main():
                 expect(page.locator('#remoteStatus')).to_have_text('Pairing failed. Reset the remote’s pairing and try again.')
                 expect(page.locator('#toggleRemote')).to_be_enabled()
                 passed('a search ended by a failed link asks to try again, and a refusal to reset the remote')
-                fixture['remotes'] = {'bonded': False, 'pairing': True, 'last_error': 574, 'link_failed': True}
+                fixture['remotes'] = remote_state(pairing=True, last_error=574, link_failed=True)
                 page.evaluate('() => refresh()')
                 expect(page.locator('#remoteStatus')).to_have_text('Looking for a nearby remote… Bring it close and put it in pairing mode.')
                 expect(page.locator('#toggleRemote')).to_have_text('Stop pairing')
                 expect(page.locator('#toggleRemote')).to_be_enabled()
                 passed('a search still retrying a failed link keeps looking and offers Stop pairing')
                 for searching in ({'scanning': True}, {'connecting': True}):
-                    fixture['remotes'] = {'bonded': False, 'pairing': True, **searching}
+                    fixture['remotes'] = remote_state(pairing=True, **searching)
                     page.evaluate('() => refresh()')
                     expect(page.locator('#toggleRemote')).to_have_text('Stop pairing')
                     expect(page.locator('#toggleRemote')).to_be_enabled()
@@ -820,76 +872,141 @@ def main():
                     expect(page.locator('#toggleRemote')).to_be_enabled()
                     assert fixture['remote_calls'].count('/api/remotes/stop') == stops + 1 and fixture['remote_calls'][-1] == '/api/remotes/stop'
                 passed('Stop pairing ends a search or a pending connection and returns to Pair remote')
-                fixture['remotes'].update(bonded=True, connected=True, last_error=0)
+                fixture['remotes'] = remote_state(paired_remote(*SIRI, connected=True))
                 page.evaluate('() => refresh()')
-                expect(page.locator('#remoteStatus')).to_have_text('Paired')
-                expect(page.locator('#toggleRemote')).to_have_text('Unpair remote')
+                siri = page.get_by_role('button', name='Unpair Siri Remote, Gen 3', exact=True)
+                expect(page.locator('#remoteList .remote-name')).to_have_text(['Siri Remote, Gen 3'])
+                expect(siri).to_have_text('Unpair')
+                expect(siri).to_be_enabled()
+                expect(siri).to_have_class('danger')
+                expect(page.locator('#remoteStatus')).to_have_text('')
+                expect(page.locator('#toggleRemote')).to_have_text('Pair another remote')
+                expect(page.locator('#toggleRemote')).to_be_enabled()
+                expect(page.locator('#toggleRemote')).to_have_attribute('aria-busy', 'false')
                 expect(page.locator('#remotes progress, #remoteProgress')).to_have_count(0)
-                passed('successful automatic pairing shows Paired and restores the Unpair button without progress')
-                fixture['remotes']['connected'] = False
+                passed('a paired remote is listed by name with its own Unpair, and Pair offers another remote, without progress')
+                fixture['remotes']['remotes'][0]['connected'] = False
                 page.wait_for_function('() => !polling && !activityActionPending')
                 page.evaluate('() => refresh()')
-                expect(page.locator('#toggleRemote')).to_have_text('Unpair remote')
-                expect(page.locator('#toggleRemote')).to_be_enabled()
-                expect(page.locator('#remoteStatus')).to_have_text('Paired')
-                expect(page.locator('#diagnostics')).to_contain_text('Remote Waiting for remote')
-                passed('paired but disconnected remote still offers Unpair remote')
-                before = len(fixture['remote_calls'])
-                page.once('dialog', lambda dialog: dialog.dismiss())
+                expect(page.locator('#diagnostics')).to_contain_text('Remote Siri Remote, Gen 3 · Disconnected')
+                expect(siri).to_be_enabled()
+                expect(page.locator('#remoteStatus')).to_have_text('')
+                expect(page.locator('#toggleRemote')).to_have_text('Pair another remote')
+                passed('a paired but disconnected remote is still listed with Unpair')
+                pair_gate = Event()
+                fixture['remote_pair_gate'] = pair_gate
+                calls = len(fixture['remote_calls'])
                 page.locator('#toggleRemote').click()
+                expect(page.locator('#remoteStatus')).to_contain_text('Looking for a nearby remote')
+                expect(page.locator('#toggleRemote')).to_have_text('Pair another remote')
+                expect(page.locator('#toggleRemote')).to_be_disabled()
+                expect(siri).to_be_disabled()
+                pair_gate.set()
+                page.wait_for_function('() => !remotePending')
+                assert fixture['remote_calls'][calls:] == ['/api/remotes/pair']
+                expect(page.locator('#toggleRemote')).to_have_text('Stop pairing')
                 expect(page.locator('#toggleRemote')).to_be_enabled()
-                expect(page.locator('#remoteStatus')).to_have_text('Paired')
-                assert len(fixture['remote_calls']) == before
-                passed('cancelled unpair preserves pairing')
+                expect(page.locator('#toggleRemote')).to_have_attribute('aria-busy', 'true')
+                expect(page.locator('#remoteList .remote-name')).to_have_text(['Siri Remote, Gen 3'])
+                expect(siri).to_have_text('Unpair')
+                expect(siri).to_be_disabled()
+                fixture['remotes']['too_far'] = True
+                page.evaluate('() => refresh()')
+                expect(page.locator('#remoteStatus')).to_have_text('Remote detected. Bring it closer to Amity.')
+                expect(siri).to_be_disabled()
+                passed('pairing another remote keeps the paired one listed, disables its Unpair and shows the search')
+                page.locator('#toggleRemote').click()
+                expect(page.locator('#toggleRemote')).to_have_text('Pair another remote')
+                expect(page.locator('#toggleRemote')).to_be_enabled()
+                expect(siri).to_be_enabled()
+                expect(page.locator('#remoteStatus')).to_have_text('')
+                assert fixture['remote_calls'][-1] == '/api/remotes/stop'
+                passed('Stop pairing returns to Pair another remote and re-enables Unpair')
+                fixture['remotes'].update(last_error=13)
+                page.evaluate('() => refresh()')
+                expect(page.locator('#remoteStatus')).to_have_text('No nearby remote found. Bring it closer and try again.')
+                fixture['remotes'].update(last_error=1285)
+                page.evaluate('() => refresh()')
+                expect(page.locator('#remoteStatus')).to_have_text('Pairing failed. Reset the remote’s pairing and try again.')
+                expect(page.locator('#toggleRemote')).to_have_text('Pair another remote')
+                expect(page.locator('#toggleRemote')).to_be_enabled()
+                expect(siri).to_be_enabled()
+                passed('a failed search for another remote is reported below the paired remote, which stays usable')
+                fixture['remotes'] = remote_state(paired_remote(*SIRI, connected=True), paired_remote(*ATOMIC, connected=True))
+                page.evaluate('() => refresh()')
+                atomic = page.get_by_role('button', name='Unpair Couch Clicker Atomic', exact=True)
+                expect(page.locator('#remoteList .remote-name')).to_have_text(['Siri Remote, Gen 3', 'Couch Clicker Atomic'])
+                expect(page.locator('#remoteList button')).to_have_text(['Unpair', 'Unpair'])
+                expect(page.locator('#remoteList button')).to_have_class(['danger', 'danger'])
+                expect(page.locator('#remotes .actions')).to_be_hidden()
+                expect(page.locator('#remoteStatus')).to_have_text('Amity can pair up to two remotes. Unpair one to pair another.')
+                passed('two paired remotes are listed by name in pairing order and Pair is hidden at the maximum')
+                before = len(fixture['remote_calls'])
+                dialogs = []
+                page.once('dialog', lambda dialog: (dialogs.append(dialog.message), dialog.dismiss()))
+                atomic.click()
+                page.wait_for_function('() => !remotePending')
+                expect(atomic).to_be_enabled()
+                expect(page.locator('#remoteList li')).to_have_count(2)
+                assert len(fixture['remote_calls']) == before and dialogs == ['Unpair Couch Clicker Atomic?'], dialogs
+                passed('cancelled unpair names the remote and preserves pairing')
                 fixture['fail_unpair'] = True
                 page.once('dialog', lambda dialog: dialog.accept())
-                page.locator('#toggleRemote').click()
+                atomic.click()
                 expect(page.locator('#message')).to_have_text('Could not unpair')
-                expect(page.locator('#toggleRemote')).to_have_text('Unpair remote')
-                expect(page.locator('#toggleRemote')).to_be_enabled()
-                passed('failed unpair preserves paired button state and allows retry')
+                page.wait_for_function('() => !remotePending')
+                expect(atomic).to_have_text('Unpair')
+                expect(atomic).to_be_enabled()
+                expect(siri).to_be_enabled()
+                assert fixture['unpair_bodies'][-1] == {'address': ATOMIC[0]}
+                page.locator('#dismissMessage').click()
+                passed('failed unpair restores the row and allows retry')
                 fixture['fail_unpair'] = False
-                fixture['remotes']['connected'] = True
                 fixture['remote_unpair_async'] = True
                 unpair_gate = Event()
                 fixture['remote_unpair_gate'] = unpair_gate
                 page.once('dialog', lambda dialog: dialog.accept())
-                page.locator('#toggleRemote').click()
+                atomic.click()
 
                 def expect_unpairing():
-                    expect(page.locator('#toggleRemote')).to_have_text('Unpairing...')
-                    expect(page.locator('#toggleRemote')).to_be_disabled()
-                    expect(page.locator('#toggleRemote')).to_have_attribute('aria-busy', 'true')
-                    expect(page.locator('#remoteStatus')).to_have_text('Unpairing...')
+                    expect(atomic).to_have_text('Unpairing...')
+                    expect(atomic).to_be_disabled()
+                    expect(atomic).to_have_attribute('aria-busy', 'true')
+                    expect(siri).to_have_text('Unpair')
+                    expect(siri).to_be_disabled()
+                    assert siri.get_attribute('aria-busy') is None
+                    expect(page.locator('#remoteStatus')).to_have_text('')
+                    expect(page.locator('#remotes .actions')).to_be_hidden()
 
                 expect_unpairing()
                 page.evaluate('''() => {
                     window.unpairSnapshots = [];
                     window.unpairObserver = new MutationObserver(() => {
-                        const button = document.querySelector('#toggleRemote');
-                        unpairSnapshots.push({button: button.textContent, disabled: button.disabled,
-                            status: document.querySelector('#remoteStatus').textContent});
+                        unpairSnapshots.push({buttons: [...document.querySelectorAll('#remoteList button')].map(button => [button.textContent, button.disabled]),
+                            status: document.querySelector('#remoteStatus').textContent,
+                            pair: document.querySelector('#remotes .actions').hidden});
                     });
                     unpairObserver.observe(document.querySelector('#remotes'), {
-                        subtree: true, childList: true, attributes: true,
-                        attributeFilter: ['disabled', 'aria-busy']
+                        subtree: true, childList: true, characterData: true, attributes: true,
+                        attributeFilter: ['disabled', 'aria-busy', 'hidden']
                     });
                 }''')
                 page.wait_for_function('() => !polling')
                 page.evaluate('() => refresh()')
                 expect_unpairing()
-                passed('pending unpair request keeps status and disabled button at Unpairing through polling')
+                passed('pending unpair request keeps its row at Unpairing and every button disabled through polling')
                 unpair_gate.set()
                 page.wait_for_function('() => !remotePending')
+                assert fixture['unpair_bodies'][-1] == {'address': ATOMIC[0]}
                 expect_unpairing()
-                passed('accepted asynchronous unpair stays busy while the old bond and link remain')
+                passed('per-remote Unpair names its remote, and an accepted asynchronous unpair stays busy while its bond remains')
                 before = len(fixture['remote_calls'])
-                page.evaluate('() => document.querySelector("#toggleRemote").click()')
+                page.evaluate('() => document.querySelectorAll("#remoteList button").forEach(button => button.click())')
                 assert len(fixture['remote_calls']) == before
                 passed('unpairing blocks duplicate remote operations')
                 for connected in (True, False):
-                    fixture['remotes'] = {'bonded': False, 'connected': connected,
-                                          'unpairing': True, 'last_error': 13}
+                    fixture['remotes'] = remote_state(paired_remote(*SIRI, connected=True),
+                                                      paired_remote(*ATOMIC, connected=connected, unpairing=True), last_error=13)
                     page.wait_for_function('() => !polling')
                     page.evaluate('() => refresh()')
                     expect_unpairing()
@@ -898,23 +1015,53 @@ def main():
                     unpairObserver.disconnect();
                     return unpairSnapshots;
                 }''')
-                assert snapshots and all(snapshot == {'button': 'Unpairing...', 'disabled': True,
-                                                      'status': 'Unpairing...'} for snapshot in snapshots), snapshots
+                assert snapshots and all(snapshot == {'buttons': [['Unpair', True], ['Unpairing...', True]], 'status': '', 'pair': True}
+                                         for snapshot in snapshots), snapshots
                 passed('DOM changes never flash an enabled button or incorrect label/status during unpairing')
                 page.reload()
                 expect(page.locator('#admin')).to_be_visible()
                 page.locator('[data-tab=remotes]').click()
                 expect_unpairing()
                 passed('reloading during unpair restores its busy state from the device')
-                fixture['remotes'] = {'bonded': False, 'unpairing': False}
+                fixture['remotes'] = remote_state(paired_remote(*SIRI, connected=True))
                 page.wait_for_function('() => !polling')
                 page.evaluate('() => refresh()')
+                expect(page.locator('#remoteList .remote-name')).to_have_text(['Siri Remote, Gen 3'])
+                expect(siri).to_be_enabled()
+                expect(page.locator('#toggleRemote')).to_have_text('Pair another remote')
+                expect(page.locator('#toggleRemote')).to_be_enabled()
+                expect(page.locator('#toggleRemote')).to_have_attribute('aria-busy', 'false')
+                expect(page.locator('#remoteStatus')).to_have_text('')
+                passed('a finished unpair removes only its remote and offers Pair another remote again')
+                fixture['remote_unpair_async'] = False
+                fixture['remote_unpair_gate'] = None
+                page.once('dialog', lambda dialog: dialog.accept())
+                siri.click()
+                page.wait_for_function('() => !remotePending')
+                assert fixture['unpair_bodies'][-1] == {'address': SIRI[0]}
+                expect(page.locator('#remoteList li')).to_have_count(0)
                 expect(page.locator('#toggleRemote')).to_have_text('Pair remote')
                 expect(page.locator('#toggleRemote')).to_be_enabled()
                 expect(page.locator('#toggleRemote')).to_have_attribute('aria-busy', 'false')
                 expect(page.locator('#remoteStatus')).to_have_text('Not paired')
-                assert not fixture['remotes']['bonded']
-                passed('successful unpair returns the same button to Pair remote')
+                assert fixture['remotes']['remotes'] == []
+                passed('successful unpair of the last remote returns to Not paired and Pair remote')
+                fixture['remotes'] = remote_state(paired_remote(*SIRI), paired_remote('C8:69:CD:40:AB:12', 'Siri Remote, Gen 3'))
+                page.evaluate('() => refresh()')
+                expect(page.locator('#remoteList .remote-name')).to_have_text(['Siri Remote, Gen 3 (1)', 'Siri Remote, Gen 3 (2)'])
+                dialogs = []
+                page.once('dialog', lambda dialog: (dialogs.append(dialog.message), dialog.dismiss()))
+                page.get_by_role('button', name='Unpair Siri Remote, Gen 3 (2)', exact=True).click()
+                page.wait_for_function('() => !remotePending')
+                assert dialogs == ['Unpair Siri Remote, Gen 3 (2)?'], dialogs
+                fixture['remotes'] = remote_state(paired_remote(SIRI[0], '  '))
+                page.evaluate('() => refresh()')
+                expect(page.locator('#remoteList .remote-name')).to_have_text(['Unnamed remote'])
+                expect(page.get_by_role('button', name='Unpair Unnamed remote', exact=True)).to_be_enabled()
+                passed('identical remote names are numbered in pairing order, and a nameless remote is Unnamed remote')
+                fixture['remotes'] = remote_state()
+                page.evaluate('() => refresh()')
+                expect(page.locator('#remoteStatus')).to_have_text('Not paired')
                 assert 'Hold Power and Volume Up' not in page.locator('#remotes').text_content()
                 passed('Settings and Remote copy matches the requested wording')
                 page.locator('[data-tab=matter]').click()

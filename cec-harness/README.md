@@ -16,7 +16,7 @@ the existing membership scan/add/remove controls, and operation-status routes.
 Additional configuration and observation helpers must wrap existing UI operations
 as well. Accessory scenarios send real commands through the shipping Matter or HomeKit
 interface and verify their physical CEC effects. The web UI has no key control:
-remote keys come from a Pi-emulated BLE remote paired through the Remote UI. The runner
+remote keys come from a Pi-emulated BLE remote paired through the Remotes UI. The runner
 first provisions the factory-reset main through its shipping Matter BLE setup.
 Firmware CEC, activity, input, commissioning and membership behavior is unchanged.
 
@@ -1309,7 +1309,7 @@ commands at all three selected devices. These key cases close their fixture
 activities and equipment before member removal/reset.
 
 The web UI has no key control, so key cases press the Pi-emulated BLE remote:
-`keyboard = main.pair_ble_keyboard()` pairs it through the Remote UI, and
+`keyboard = main.pair_ble_keyboard()` pairs it through the Remotes UI, and
 `keyboard.press(Key.SELECT)` sends the button's HID down and then its up,
 without waiting for a CEC frame. `duration_ms`, at most 5000, holds it between
 them. Scenarios that reboot the main pair the remote again for each pass. The
@@ -1428,7 +1428,7 @@ activity. Both accessories' published inputs are checked against saved slots;
 HomeKit identifiers use slot plus one. The run keeps one HomeKit controller
 paired until cleanup, which removes only that controller.
 The main pairs the Pi-emulated BLE remote
-through the normal Remote UI operations before the workload timer starts.
+through the normal Remotes UI operations before the workload timer starts.
 Navigation and volume rotate among BLE reports, Matter and HomeKit across
 every owner and source; BLE also exercises holds.
 Every activity repeats rotating Matter and HomeKit playback/mute commands,

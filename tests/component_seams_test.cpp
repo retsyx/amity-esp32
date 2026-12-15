@@ -345,10 +345,13 @@ void radios() {
         return status;
     });
     CHECK(amity_homekit::status().paired);
-    amity_seam::install<&ble_remote_get_status>([](ble_remote_status_t *status) { status->battery_percent = 80; });
+    amity_seam::install<&ble_remote_get_status>([](ble_remote_status_t *status) {
+        status->count = 1;
+        status->remotes[0].battery_percent = 80;
+    });
     ble_remote_status_t status{};
     ble_remote_get_status(&status);
-    CHECK(status.battery_percent == 80);
+    CHECK(status.count == 1 && status.remotes[0].battery_percent == 80);
     amity_seam::install<&amity::radio::reserve_consortium>([](bool inviter, uint64_t &generation) {
         generation = inviter ? 11 : 12;
         return ESP_OK;

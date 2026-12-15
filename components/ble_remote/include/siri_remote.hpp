@@ -35,11 +35,12 @@ SiriProfile siri_profile(uint16_t firmware);
 // Returns -1 for an unknown status so malformed reports cannot overwrite state.
 int siri_charging_state(const SiriProfile &profile, const uint8_t *data, size_t size);
 
-// Physical Apple reports and touch recognition only. Buttons become a batch
-// for the same RemoteInputController used by HID remotes.
+// Physical Apple reports and touch recognition of one remote only. Buttons
+// become a batch for the same RemoteInputController used by HID remotes.
 class SiriInputAdapter {
 public:
-    explicit SiriInputAdapter(RemoteInputController &controller) : controller_(controller) {}
+    explicit SiriInputAdapter(RemoteInputController &controller, uint8_t remote = 0)
+        : controller_(controller), remote_(remote) {}
     void buttons(const uint8_t *data, size_t size, InputStamp stamp);
     void touches(const uint8_t *data, size_t size, InputStamp stamp);
     void activity_changed();
@@ -51,6 +52,7 @@ private:
         uint8_t pressure = 0, id = 0;
     };
     RemoteInputController &controller_;
+    uint8_t remote_;
     uint16_t buttons_ = 0;
     bool touch_active_ = false, touch_blocked_ = false;
     uint8_t physical_touches_ = 0;

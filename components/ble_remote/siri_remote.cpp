@@ -116,7 +116,7 @@ void SiriInputAdapter::buttons(const uint8_t *data, size_t size, InputStamp stam
         events[count++] = ButtonEvent{static_cast<uint32_t>(i), logical_buttons[i], false};
     for (size_t i : order) if ((next & (1u << i)) && !(previous & (1u << i)))
         events[count++] = ButtonEvent{static_cast<uint32_t>(i), logical_buttons[i], true};
-    controller_.buttons(RemoteProfile::Siri, events, count, stamp);
+    controller_.buttons(remote_, RemoteProfile::Siri, events, count, stamp);
 }
 
 SiriInputAdapter::Touch SiriInputAdapter::decode_touch(const uint8_t *data, uint16_t timestamp) {
@@ -188,7 +188,7 @@ void SiriInputAdapter::touches(const uint8_t *data, size_t size, InputStamp stam
         }
         if (!repeats) continue;
         const uint8_t key = axis == 0 ? (repeats < 0 ? 0x03 : 0x04) : (repeats < 0 ? 0x02 : 0x01);
-        controller_.swipe(static_cast<RemoteButton>(key), static_cast<uint8_t>(repeats < 0 ? -repeats : repeats), stamp);
+        controller_.swipe(remote_, static_cast<RemoteButton>(key), static_cast<uint8_t>(repeats < 0 ? -repeats : repeats), stamp);
     }
 }
 

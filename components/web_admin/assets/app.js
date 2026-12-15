@@ -397,13 +397,14 @@ function renderHostname(name){
  if(!name)return;setText($('deviceName'),name);document.title=name;
 }
 function renderDiagnostics(){
- const r=remoteState,connection=r.scanning?'Scanning':r.connecting?'Connecting':r.connected?'':r.last_error?'Connection failed':r.waiting||r.bonded&&!r.unpairing?'Waiting for remote':'Disconnected';
+ const remotes=remoteState.remotes||[],labels=remoteLabels(remotes);
  // Name, RSSI and detail cells, with a separator cell after each of the first two, share columns so fields and separators line up across rows.
  const fields=(name,rssi,...details)=>{const cells=[name||'',rssi==null?'':'RSSI '+rssi+' dBm',details.filter(Boolean).join(' · ')];return cells.flatMap((cell,index)=>index<cells.length-1?[cell,cell&&cells.slice(index+1).some(Boolean)?' · ':'']:[cell]);};
- const remote=r.connected?fields(r.name,r.rssi,r.battery>=0&&r.battery+'% battery',r.charging===true&&'Charging',connection):connection+(r.last_error&&!r.scanning&&!r.connecting?` (error ${r.last_error})`:'');
+ // A connected remote shows its signal and battery; any other follows its name with its connection state.
+ const remote=(r,label)=>r.connected&&!r.unpairing?fields(label,r.rssi,r.battery>=0&&r.battery+'% battery',r.charging===true&&'Charging'):label+' · '+(r.unpairing?'Unpairing':r.connecting?'Connecting':r.last_error?`Connection failed (error ${r.last_error})`:r.waiting?'Waiting for remote':'Disconnected');
  const signal=(rssi,channel,network)=>fields(network,rssi,'channel '+channel);
  const peers=peerSignals.map(peer=>[peer.name+' Wi-Fi ',peer.rssi===undefined?'unavailable':signal(peer.rssi,peer.channel)]);
- const rows=[['Firmware ',String(state.version)],['Wi-Fi ',state.wifi_connected?signal(state.wifi_rssi,state.wifi_channel,state.wifi_ssid):'disconnected'],...peers,['Remote ',remote]],diagnostics=$('diagnostics');
+ const rows=[['Firmware ',String(state.version)],['Wi-Fi ',state.wifi_connected?signal(state.wifi_rssi,state.wifi_channel,state.wifi_ssid):'disconnected'],...peers,...(remotes.length?remotes.map((r,index)=>['Remote ',remote(r,labels[index])]):[['Remote ','Not paired']])],diagnostics=$('diagnostics');
  const layout=rows.map(([label,value])=>label+(Array.isArray(value)?'\t':'')).join('\n');
  if(diagnostics.dataset.layout!==layout){diagnostics.replaceChildren();for(const [label,value] of rows){const term=document.createElement('dt'),entry=document.createElement('dd');term.textContent=label;if(Array.isArray(value)){entry.className='diagnostic-fields';entry.append(...value.map(()=>document.createElement('span')));}diagnostics.append(term,entry);}diagnostics.dataset.layout=layout;}
  rows.forEach(([,value],index)=>{const entry=diagnostics.children[index*2+1];for(const [target,text] of Array.isArray(value)?value.map((text,cell)=>[entry.children[cell],text]):[[entry,value]])if(target.textContent!==text)target.textContent=text;});
@@ -416,15 +417,29 @@ async function refreshPeerSignals(){
   peerSignals=(system.membership?.peers||[]).filter(peer=>peer.enrolled).map(peer=>({name:peer.hostname||'Amity device',rssi:peer.wifi_rssi,channel:peer.wifi_channel}));
  }catch{peerSignals=[];}
 }
+// A remote's name, or Unnamed remote. Equal names are numbered in list order.
+function remoteLabels(remotes){
+ const names=remotes.map(r=>String(r.name??'').trim()||'Unnamed remote'),seen=new Map();
+ return names.map(name=>{if(names.filter(other=>other===name).length<2)return name;seen.set(name,(seen.get(name)||0)+1);return `${name} (${seen.get(name)})`;});
+}
+// remotePending: true while Pair is requested, 'stop' for Stop pairing,
+// 'unpair' while an Unpair is reviewed and {address} while it is requested.
 function renderRemotes(r){
- remoteState=r;const paired=!!r.bonded,unpairing=remotePending==='unpair'||!!r.unpairing,searching=!paired&&(!!r.pairing||!!r.connecting||!!r.scanning),busy=!!remotePending||unpairing||searching;
- // A saved bond displays Paired outside unpairing; live connection state belongs in Diagnostics.
+ remoteState=r;const remotes=r.remotes||[],labels=remoteLabels(remotes),full=remotes.length>=r.max_remotes;
+ const unpairing=!!remotePending?.address||remotes.some(remote=>remote.unpairing),searching=!!r.pairing||!!r.connecting||!!r.scanning,busy=!!remotePending||unpairing||searching;
+ // The list shows what is paired; live connection state belongs in Diagnostics.
  // Keep this tab text-only: do not add a connection or pairing progress indicator.
- setText($('remoteStatus'),unpairing?'Unpairing...':paired?'Paired':r.connecting?'Pairing with remote…':r.pairing&&r.too_far?'Remote detected. Bring it closer to Amity.':r.pairing||r.scanning||remotePending===true?'Looking for a nearby remote… Bring it close and put it in pairing mode.':r.last_error===13?'No nearby remote found. Bring it closer and try again.':r.link_failed?'Couldn’t connect to the remote. Try again.':r.last_error?'Pairing failed. Reset the remote’s pairing and try again.':'Not paired');renderDiagnostics();
- $('toggleRemote').setAttribute('aria-busy',String(busy));
- // Like Matter and HomeKit: the label follows the remote's state, and a pending request only disables it.
- setText($('toggleRemote'),unpairing?'Unpairing...':paired?'Unpair remote':searching?'Stop pairing':'Pair remote');$('toggleRemote').disabled=!!remotePending||unpairing;
- $('toggleRemote').className=paired||unpairing?'primary danger':'';
+ setText($('remoteStatus'),unpairing?'':r.connecting?'Pairing with remote…':r.pairing&&r.too_far?'Remote detected. Bring it closer to Amity.':r.pairing||r.scanning||remotePending===true?'Looking for a nearby remote… Bring it close and put it in pairing mode.':r.last_error===13?'No nearby remote found. Bring it closer and try again.':r.link_failed?'Couldn’t connect to the remote. Try again.':r.last_error?'Pairing failed. Reset the remote’s pairing and try again.':!remotes.length?'Not paired':full?`Amity can pair up to ${['one','two','three','four'][r.max_remotes-1]||r.max_remotes} remotes. Unpair one to pair another.`:'');renderDiagnostics();
+ replaceChanged($('remoteList'),...remotes.map((remote,index)=>{
+  const row=document.createElement('li'),name=document.createElement('span'),unpair=button('Unpair',()=>unpairRemote(remote.address)),removing=remotePending?.address===remote.address||!!remote.unpairing;
+  row.className='remote';row.dataset.address=remote.address;name.className='remote-name';name.textContent=labels[index];
+  unpair.type='button';unpair.className='danger';unpair.setAttribute('aria-label',`Unpair ${labels[index]}`);unpair.disabled=busy;
+  if(removing){unpair.textContent='Unpairing...';unpair.setAttribute('aria-busy','true');}
+  row.append(name,unpair);return row;
+ }));
+ // Like Matter and HomeKit: the label follows the search, and a pending request only disables it.
+ const pair=$('toggleRemote');pair.parentElement.hidden=full;pair.setAttribute('aria-busy',String(busy));
+ setText(pair,searching?'Stop pairing':remotes.length?'Pair another remote':'Pair remote');pair.disabled=!!remotePending||unpairing;
 }
 // Apple Keychain is hidden; firmware handles cleanup after the last Home is removed.
 function matterConnections(fabrics){
@@ -587,18 +602,29 @@ $('removeHomekit').addEventListener('click',run(async()=>{
  try{await request('homekit/remove',{confirm:true});renderHomekit(await request('homekit'));}
  finally{homekitPending=false;renderHomekit(homekitState);}
 }));
+function remoteApproval(current){return current.remote_generation===undefined?{}:{request_id:requestId(),expected_boot_id:current.boot_id,expected_remote_generation:current.remote_generation};}
 $('toggleRemote').addEventListener('click',run(async()=>{
  if(remotePending)return;remotePending=true;renderRemotes(remoteState);
  try{
   const current=await request('remotes');renderRemotes(current);
-  if(current.unpairing)return;
-  const approval=current.remote_generation===undefined?{}:{request_id:crypto.randomUUID().replaceAll('-',''),expected_boot_id:current.boot_id,expected_remote_generation:current.remote_generation};
-  if(current.bonded||current.connected){if(!confirm('Unpair the remote?'))return;remotePending='unpair';renderRemotes(current);await request('remotes/unpair',approval);}
-  else if(current.scanning||current.connecting||current.pairing){remotePending='stop';renderRemotes(current);await request('remotes/stop',{});}
-  else await request('remotes/pair',approval);
+  if(current.remotes.some(remote=>remote.unpairing))return;
+  if(current.scanning||current.connecting||current.pairing){remotePending='stop';renderRemotes(current);await request('remotes/stop',{});}
+  else if(current.remotes.length<current.max_remotes)await request('remotes/pair',remoteApproval(current));
   renderRemotes(await request('remotes'));
  }finally{remotePending=false;renderRemotes(remoteState);}
 }));
+// Unpair confirms against fresh state and names the remote by its address.
+async function unpairRemote(address){
+ if(remotePending)return;remotePending='unpair';renderRemotes(remoteState);
+ try{
+  const current=await request('remotes');renderRemotes(current);
+  const index=current.remotes.findIndex(remote=>remote.address===address);
+  if(index<0||current.remotes.some(remote=>remote.unpairing)||current.scanning||current.connecting||current.pairing)return;
+  if(!confirm(`Unpair ${remoteLabels(current.remotes)[index]}?`))return;
+  remotePending={address};renderRemotes(current);await request('remotes/unpair',{...remoteApproval(current),address});
+  renderRemotes(await request('remotes'));
+ }finally{remotePending=false;renderRemotes(remoteState);}
+}
 async function download(path,name){const r=await request(path,undefined,true),url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=/filename=([^;]+)/.exec(r.headers.get('Content-Disposition')||'')?.[1]||name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 $('backup').addEventListener('click',run(()=>download('config','amity-config.json')));$('logs').addEventListener('click',run(()=>download('logs','amity.log')));
 $('restore').addEventListener('change',run(async e=>{

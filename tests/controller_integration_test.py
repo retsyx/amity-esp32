@@ -178,7 +178,8 @@ void*status_lock=nullptr,*commands=nullptr,*startup_ready=nullptr;bool initializ
 int64_t deadline=100,published_deadline=100;int startup_result=0,depth=0,listener=0,paired=2,http_failure=0,server_stops=0,starts=0;
 struct{void*server=nullptr;}hap_priv;void*lock=reinterpret_cast<void*>(1);
 struct Status {bool started=true,available=true,pairing=true,busy=true,paired=true;int error=0;char manual_code[11]{},qr_payload[32]{};}current_status;
-struct ble_remote_status_t{bool bonded=false,connected=false;int battery_percent=-1,charging=-1;}local_remote;
+struct ble_remote_paired_t{bool connected=false;int battery_percent=-1,charging=-1;};
+struct ble_remote_status_t{size_t count=0;ble_remote_paired_t remotes[2];}local_remote;
 void ble_remote_get_status(ble_remote_status_t*s){*s=local_remote;}
 bool battery_known=false,charging_known=false;int battery_level=1,battery_low=2,battery_charging=3;
 std::map<int,int>characteristics;void update(int characteristic,int value){characteristics[characteristic]=value;}
@@ -206,10 +207,13 @@ enum class Command{Open,Close,Remove};int xQueueSend(void*,const void*,int){retu
 ''' + home_functions + r'''
 void tests(){
  refresh_remote_battery();assert(battery_known&&charging_known&&characteristics[battery_level]==100&&characteristics[battery_charging]==0);
- local_remote={true,false,75,1};refresh_remote_battery();assert(!battery_known&&!charging_known);
- local_remote.connected=true;refresh_remote_battery();assert(battery_known&&charging_known&&characteristics[battery_level]==75&&characteristics[battery_charging]==1);
- local_remote.battery_percent=10;local_remote.charging=-1;refresh_remote_battery();assert(battery_known&&!charging_known&&characteristics[battery_low]==1);
- local_remote.battery_percent=-1;local_remote.charging=0;refresh_remote_battery();assert(!battery_known&&charging_known&&characteristics[battery_charging]==0);
+ local_remote.count=1;local_remote.remotes[0]={false,75,1};refresh_remote_battery();assert(!battery_known&&!charging_known);
+ auto&earliest=local_remote.remotes[0];
+ earliest.connected=true;refresh_remote_battery();assert(battery_known&&charging_known&&characteristics[battery_level]==75&&characteristics[battery_charging]==1);
+ earliest.battery_percent=10;earliest.charging=-1;refresh_remote_battery();assert(battery_known&&!charging_known&&characteristics[battery_low]==1);
+ earliest.battery_percent=-1;earliest.charging=0;refresh_remote_battery();assert(!battery_known&&charging_known&&characteristics[battery_charging]==0);
+ // A later paired remote's readings never stand in for the earliest remote's.
+ local_remote.count=2;local_remote.remotes[1]={true,55,1};earliest={false,30,0};refresh_remote_battery();assert(!battery_known&&!charging_known);
  assert(stop()==0);amity::SystemControl h;assert(start(h,{})==ESP_ERR_INVALID_STATE&&starts==0);assert(submit(Command::Open)==ESP_ERR_INVALID_STATE);
  // An allocation failure can leave the outer status mutex without the HAP mutex.
  status_lock=reinterpret_cast<void*>(1);lock=nullptr;assert(stop()==0&&depth==0);

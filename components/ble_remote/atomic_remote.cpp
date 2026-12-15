@@ -109,6 +109,6 @@ void AtomicInputAdapter::input(uint16_t page, uint16_t usage, bool pressed, Inpu
     const auto button = atomic_button(page, usage);
     if (!button) return;
     const ButtonEvent event{(static_cast<uint32_t>(page) << 16) | usage, *button, pressed};
-    controller_.buttons(RemoteProfile::Atomic, &event, 1, stamp);
+    controller_.buttons(remote_, RemoteProfile::Atomic, &event, 1, stamp);
 }
 } // namespace ble

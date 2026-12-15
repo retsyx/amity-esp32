@@ -95,11 +95,13 @@ esp_err_t save_input(unsigned slot,const char *name,int hidden){
     return amity::activate_distributed_configuration(std::move(candidate),configuration->revisions(),*request);
 }
 void refresh_remote_battery(){
-    ble_remote_status_t remote{};ble_remote_get_status(&remote);
-    battery_known=!remote.bonded||(remote.connected&&remote.battery_percent>=0);
-    charging_known=!remote.bonded||(remote.connected&&remote.charging>=0);
-    if(battery_known){const int percent=remote.bonded?std::clamp(remote.battery_percent,0,100):100;update(battery_level,percent);update(battery_low,percent<=20);}
-    if(charging_known)update(battery_charging,remote.bonded?remote.charging:0);
+    ble_remote_status_t status{};ble_remote_get_status(&status);
+    // The one battery service is the earliest paired remote's, never another's.
+    const bool paired=status.count>0;const auto &remote=status.remotes[0];
+    battery_known=!paired||(remote.connected&&remote.battery_percent>=0);
+    charging_known=!paired||(remote.connected&&remote.charging>=0);
+    if(battery_known){const int percent=paired?std::clamp(remote.battery_percent,0,100):100;update(battery_level,percent);update(battery_low,percent<=20);}
+    if(charging_known)update(battery_charging,paired?remote.charging:0);
 }
 void refresh_display_order(const std::array<size_t,inputs.size()> &rank){
     std::array<unsigned,inputs.size()> slots;

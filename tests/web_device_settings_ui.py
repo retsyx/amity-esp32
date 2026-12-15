@@ -54,7 +54,7 @@ class Handler(SimpleHTTPRequestHandler):
         if fixture['named']:system['named_devices'].append(dict(octopus_id=MEMBER,hostname=settings[MEMBER]['hostname']))
         values={'/api/setup':dict(required=False,hostname=fixture['hostname']),'/api/activity-editor':editor,
                 '/api/activity-editor/status':status,'/api/config':configuration,'/api/system':system,
-                '/api/remotes':dict(bonded=False,ready=True),'/api/matter':dict(fabrics=[]),'/api/homekit':dict(available=False)}
+                '/api/remotes':dict(ready=True,max_remotes=2,remotes=[]),'/api/matter':dict(fabrics=[]),'/api/homekit':dict(available=False)}
         if self.path in values:return self.reply(deepcopy(values[self.path]))
         if self.path.startswith('/api/devices/') and self.path.endswith('/settings'):
             owner=self.path.removeprefix('/api/devices/').split('/',1)[0];state='ready' if owner==MAIN else fixture['remote_status']
@@ -159,7 +159,7 @@ def main():
             assert not any(path=='/api/hostname' for path,_ in fixture['calls'])
             passed('main rename uses device settings without restart, waits for unchanged-boot identity/readiness and opens the new origin without sending old credentials')
             enter();expect(page.locator('#frontPhysicalAddress')).to_have_count(0);expect(page.locator('#changeFrontPhysicalAddress')).to_have_count(0)
-            expect(page.locator('#diagnostics')).to_contain_text('Firmware 0.1.73');expect(page.locator('#diagnostics')).to_contain_text('Remote Disconnected')
+            expect(page.locator('#diagnostics')).to_contain_text('Firmware 0.1.73');expect(page.locator('#diagnostics')).to_contain_text('Remote Not paired')
             expect(page.locator('#advanced')).not_to_contain_text('Front physical address');passed('global address control moved out of Advanced; firmware and remote diagnostics retained')
             before=deepcopy(fixture['calls']);d=open_settings(0);expect(d.locator('h3')).to_have_text('living-room settings');expect(input_for(d,0)).to_be_enabled()
             expect(d.get_by_role('columnheader')).to_have_text(['Adapter','Default','Detected Address','Selected Address'])

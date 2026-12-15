@@ -13,9 +13,11 @@
 #include "atomic_remote.hpp"
 #include "siri_remote.hpp"
 #include "key_sequence.hpp"
+#include <array>
 #include <atomic>
 #include <algorithm>
 #include <mutex>
+#include <utility>
 #include "ble_remote.h"
 #include "config_store.hpp"
 #include "system_identity.hpp"
@@ -48,8 +50,11 @@
 namespace {
 amity::SystemControl hub;
 enum class InputType { Atomic, SiriButtons, SiriTouch, Reset };
+static_assert(BLE_REMOTE_MAX_REMOTES<=ble::RemoteInputController::max_remotes);
 struct Input {
     InputType type=InputType::Atomic;
+    // The link index of the remote that produced the input.
+    uint8_t remote=0;
     uint16_t page=0,usage=0;
     bool down=false;
     uint8_t size=0,data[18]{};
@@ -145,29 +150,34 @@ esp_err_t rename_hostname(const std::string& previous,const std::string& hostnam
         ESP_LOGE("amity","Could not restore network hostname after rename failure");
     return err;
 }
-void remote_key(uint16_t page,uint16_t usage,bool down,void *) {
+void enqueue_input(const Input &input) {
+    // Input from an unknown link cannot be attributed to a remote's state.
+    if(input.remote>=BLE_REMOTE_MAX_REMOTES||xQueueSend(input_queue,&input,0)!=pdTRUE)input_lost.store(true);
+}
+void remote_key(uint8_t remote,uint16_t page,uint16_t usage,bool down,void *) {
     if(!original_interfaces_enabled.load())return;
-    Input input{InputType::Atomic,page,usage,down};
+    Input input{InputType::Atomic,remote,page,usage,down};
     input.timestamp=esp_timer_get_time();
     stamp_activity(input);
-    if(xQueueSend(input_queue,&input,0)!=pdTRUE) input_lost.store(true);
+    enqueue_input(input);
 }
-void remote_siri(ble_remote_siri_event_t event,const uint8_t *data,size_t size,void *) {
+void remote_siri(uint8_t remote,ble_remote_siri_event_t event,const uint8_t *data,size_t size,void *) {
     if(!original_interfaces_enabled.load())return;
     Input input{};
     if(!data||size>sizeof(input.data)) {input_lost.store(true);return;}
     if(event==BLE_REMOTE_SIRI_BUTTONS)input.type=InputType::SiriButtons;
     else if(event==BLE_REMOTE_SIRI_TOUCH)input.type=InputType::SiriTouch;
     else return;
+    input.remote=remote;
     input.timestamp=esp_timer_get_time();
     stamp_activity(input);
     input.size=static_cast<uint8_t>(size);
     std::memcpy(input.data,data,size);
-    if(xQueueSend(input_queue,&input,0)!=pdTRUE)input_lost.store(true);
+    enqueue_input(input);
 }
-void remote_disconnect(void *) {
-    Input reset{};reset.type=InputType::Reset;
-    if(xQueueSend(input_queue,&reset,0)!=pdTRUE)input_lost.store(true);
+void remote_disconnect(uint8_t remote,void *) {
+    Input reset{};reset.type=InputType::Reset;reset.remote=remote;
+    enqueue_input(reset);
 }
 esp_err_t open_boot_matter_setup() {
     if(!system_services::firmware_ready())return ESP_ERR_INVALID_STATE;
@@ -283,14 +293,18 @@ void remote_battery_task(void *) {
         system_services::updates::poll_peer_timeout();
         ble_remote_status_t remote{};
         ble_remote_get_status(&remote);
-        const auto err = amity_matter_update_remote(remote.bonded,remote.connected,remote.battery_percent,remote.charging);
+        // Matter has one remote battery: the earliest paired remote's, never another's.
+        const bool paired=remote.count>0;
+        const auto &first=remote.remotes[0];
+        const auto err = amity_matter_update_remote(paired,paired&&first.connected,paired?first.battery_percent:-1,paired?first.charging:-1);
         if (err != ESP_OK) ESP_LOGW("amity", "Remote battery Matter update failed: %s", esp_err_to_name(err));
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
 void log_siri_buttons(const Input &input,uint16_t &previous) {
     if(!input.size||input.size>4) {
-        ESP_LOGW("remote_input","Siri button report ignored: %u bytes",static_cast<unsigned>(input.size));
+        ESP_LOGW("remote_input","Siri button report ignored: %u bytes (remote=%u)",static_cast<unsigned>(input.size),
+                 static_cast<unsigned>(input.remote));
         return;
     }
     const uint16_t buttons=input.data[0]|(input.size>1?static_cast<uint16_t>(input.data[1])<<8:0);
@@ -299,22 +313,24 @@ void log_siri_buttons(const Input &input,uint16_t &previous) {
                                   "Back","Mute","Play/Pause","Up","Right","Down","Left"};
     for(size_t i=0;i<sizeof(names)/sizeof(names[0]);++i) {
         if(changed&(1u<<i))
-            ESP_LOGI("remote_input","Siri: %s %s (buttons=0x%04x)",names[i],
-                     buttons&(1u<<i)?"pressed":"released",static_cast<unsigned>(buttons));
+            ESP_LOGI("remote_input","Siri: %s %s (buttons=0x%04x remote=%u)",names[i],
+                     buttons&(1u<<i)?"pressed":"released",static_cast<unsigned>(buttons),static_cast<unsigned>(input.remote));
     }
     if(changed&0xe000)
-        ESP_LOGI("remote_input","Siri: unknown button bits changed (buttons=0x%04x)",static_cast<unsigned>(buttons));
+        ESP_LOGI("remote_input","Siri: unknown button bits changed (buttons=0x%04x remote=%u)",static_cast<unsigned>(buttons),
+                 static_cast<unsigned>(input.remote));
     previous=buttons;
 }
 void log_atomic_key(const Input &input) {
     const auto button=ble::atomic_button(input.page,input.usage);
     if(button&&*button>=ble::RemoteButton::Activity0) {
         const auto number=static_cast<unsigned>(*button)-static_cast<unsigned>(ble::RemoteButton::Activity0)+1;
-        ESP_LOGI("remote_input","Atomic: F%u %s",number,input.down?"pressed":"released");
+        ESP_LOGI("remote_input","Atomic: F%u %s (remote=%u)",number,input.down?"pressed":"released",static_cast<unsigned>(input.remote));
         return;
     }
-    ESP_LOGI("remote_input","Atomic: %s %s (page=0x%04x usage=0x%04x)",button?ble::remote_button_name(*button):"Unknown",
-             input.down?"pressed":"released",static_cast<unsigned>(input.page),static_cast<unsigned>(input.usage));
+    ESP_LOGI("remote_input","Atomic: %s %s (page=0x%04x usage=0x%04x remote=%u)",button?ble::remote_button_name(*button):"Unknown",
+             input.down?"pressed":"released",static_cast<unsigned>(input.page),static_cast<unsigned>(input.usage),
+             static_cast<unsigned>(input.remote));
 }
 bool submit_remote_release(uint8_t key,uint32_t generation) {
     const auto started=esp_timer_get_time();
@@ -326,11 +342,35 @@ bool submit_remote_release(uint8_t key,uint32_t generation) {
         ESP_LOGI("remote_input","Key release stage=submit key=%u generation=%u elapsed_us=%lld accepted=%d",static_cast<unsigned>(key),static_cast<unsigned>(generation),elapsed,accepted);
     return accepted;
 }
-void input_task(void *) {
+// One remote's physical decoders; every remote feeds the one controller.
+struct RemoteInput {
+    RemoteInput(ble::RemoteInputController &controller,uint8_t remote):atomic(controller,remote),siri(controller,remote){}
+    ble::AtomicInputAdapter atomic;
+    ble::SiriInputAdapter siri;
+    uint16_t logged_siri_buttons=0;
+};
+template<size_t... remote>
+std::array<RemoteInput,sizeof...(remote)> remote_inputs(ble::RemoteInputController &controller,std::index_sequence<remote...>) {
+    return {RemoteInput(controller,static_cast<uint8_t>(remote))...};
+}
+// Pending swipe steps and the remotes whose touches added them.
+struct Swipes {
     // Python merges repeat-counted swipes of the same direction, capped at ten.
-    amity::KeySequence swipes(10);
+    amity::KeySequence steps{10};
+    uint8_t remotes=0;
+    void add(uint8_t remote,uint8_t key,uint8_t count,uint32_t generation){
+        if(steps.idle())remotes=0;
+        remotes|=static_cast<uint8_t>(1u<<remote);
+        steps.add(key,count,generation);
+    }
+    void cancel(){steps.cancel();remotes=0;}
+    // A remote's link loss ends the steps its touches added, merged steps included.
+    void cancel(uint8_t remote){if(remotes&(1u<<remote))cancel();}
+};
+void input_task(void *) {
+    Swipes swipes;
     ble::RemoteInputController controller([](ble::RemoteCommand command,void *context) {
-        auto &pending_swipes=*static_cast<amity::KeySequence *>(context);
+        auto &pending_swipes=*static_cast<Swipes *>(context);
         if(command.type==ble::RemoteCommandType::Release) {
             pending_swipes.cancel();
             return submit_remote_release(static_cast<uint8_t>(command.value),command.stamp.generation);
@@ -350,17 +390,15 @@ void input_task(void *) {
         case ble::RemoteCommandType::PowerLong:
             pending_swipes.cancel();return hub.repair_remote_activity(command.stamp.generation)==ESP_OK;
         case ble::RemoteCommandType::Swipe:
-            pending_swipes.add(static_cast<uint8_t>(command.value),command.count,command.stamp.generation);return true;
+            pending_swipes.add(command.remote,static_cast<uint8_t>(command.value),command.count,command.stamp.generation);return true;
         case ble::RemoteCommandType::Release:break;
         }
         return false;
     },&swipes);
     controller.set_wait_for_release(esp_timer_get_time());
     controller.activity_selected(hub.activity_selection(),esp_timer_get_time());
-    ble::AtomicInputAdapter atomic(controller);
-    ble::SiriInputAdapter siri(controller);
+    auto remotes=remote_inputs(controller,std::make_index_sequence<BLE_REMOTE_MAX_REMOTES>{});
     amity::KeySequence volume_steps(100);
-    uint16_t siri_logged_buttons=0;
     ESP_LOGI("remote_input","Key press/release logging enabled");
     auto sync_activity=[&] {
         const bool setup=controller.activity_setup(hub.activity_setup_in_progress(),esp_timer_get_time());
@@ -370,43 +408,47 @@ void input_task(void *) {
         // Reports stamped with this activity from now on are current.
         input_activity.store(pack_activity(current.generation,current.target));
         if(changed||selected||setup) {
-            swipes.cancel();siri.activity_changed();
+            swipes.cancel();
+            for(auto &remote:remotes)remote.siri.activity_changed();
         }
     };
     for(;;) {
         if(input_lost.exchange(false)) {
             ESP_LOGW("remote_input","Input lost; pending input cancelled");
-            siri_logged_buttons=0;
-            xQueueReset(input_queue);controller.cancel();siri.cancel();swipes.cancel();
+            xQueueReset(input_queue);controller.cancel();swipes.cancel();
+            for(auto &remote:remotes){remote.logged_siri_buttons=0;remote.siri.cancel();}
         }
         sync_activity();
         Input event{};
         if(xQueueReceive(input_queue,&event,pdMS_TO_TICKS(20))==pdTRUE) {
             sync_activity();
             const ble::InputStamp stamp{event.timestamp,event.activity_generation,event.activity_target};
+            // The callbacks admit only valid link indexes.
+            auto &remote=remotes[event.remote];
             switch(event.type) {
             case InputType::Atomic:
-                log_atomic_key(event);atomic.input(event.page,event.usage,event.down,stamp);break;
+                log_atomic_key(event);remote.atomic.input(event.page,event.usage,event.down,stamp);break;
             case InputType::SiriButtons:
                 // Log received physical transitions before activity/gesture suppression.
                 // Repeated full-state reports produce no duplicate entries.
-                log_siri_buttons(event,siri_logged_buttons);
-                siri.buttons(event.data,event.size,stamp);
+                log_siri_buttons(event,remote.logged_siri_buttons);
+                remote.siri.buttons(event.data,event.size,stamp);
                 break;
             case InputType::SiriTouch:
-                siri.touches(event.data,event.size,stamp);
+                remote.siri.touches(event.data,event.size,stamp);
                 break;
             case InputType::Reset:
-                ESP_LOGI("remote_input","Remote input reset");
-                siri_logged_buttons=0;
-                controller.cancel();siri.cancel();swipes.cancel();break;
+                // One remote's link ended; other remotes' holds and swipes continue.
+                ESP_LOGI("remote_input","Remote input reset (remote=%u)",static_cast<unsigned>(event.remote));
+                remote.logged_siri_buttons=0;
+                controller.cancel(event.remote);remote.siri.cancel();swipes.cancel(event.remote);break;
             }
         }
         // A reserved target changes before the hub publishes its snapshot.
         // Suppress held keys and touches as soon as a remote transition is admitted.
         sync_activity();
         auto now=esp_timer_get_time();
-        swipes.tick(now,hub.remote_activity_generation(),[](uint8_t key,uint32_t generation) {
+        swipes.steps.tick(now,hub.remote_activity_generation(),[](uint8_t key,uint32_t generation) {
             return hub.press_remote_key_for_activity(key,generation);
         });
         VolumeAdjustment v;

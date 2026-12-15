@@ -15,18 +15,26 @@
 using T = ble::RemoteCommandType;
 using Pair = std::pair<T, int>;
 enum class Key { Up, Down, Volume, Power, Shortcut, Right, Digit5 };
+// One controller fed by two remotes' adapters, as on the owner task. Scenarios
+// about a single remote use remote 0.
 struct Fixture {
-    ble::RemoteProfile profile;
+    std::array<ble::RemoteProfile, 2> profiles;
     std::vector<ble::RemoteCommand> events;
     bool admit_actions = false;
     uint32_t generation = 1;
     int target = 0;
-    uint16_t mask = 0;
+    std::array<uint16_t, 2> masks{};
     ble::RemoteInputController policy;
-    ble::AtomicInputAdapter atomic;
-    ble::SiriInputAdapter siri;
+    std::array<ble::AtomicInputAdapter, 2> atomics;
+    std::array<ble::SiriInputAdapter, 2> siris;
+    ble::AtomicInputAdapter &atomic = atomics[0];
+    ble::SiriInputAdapter &siri = siris[0];
     explicit Fixture(ble::RemoteProfile p, uint8_t offset = 4, bool startup_complete = true)
-        : profile(p), policy(output, this, offset), atomic(policy), siri(policy) {
+        : Fixture({p, p}, offset, startup_complete) {}
+    Fixture(std::array<ble::RemoteProfile, 2> p, uint8_t offset = 4, bool startup_complete = true)
+        : profiles(p), policy(output, this, offset),
+          atomics{{ble::AtomicInputAdapter(policy, 0), ble::AtomicInputAdapter(policy, 1)}},
+          siris{{ble::SiriInputAdapter(policy, 0), ble::SiriInputAdapter(policy, 1)}} {
         policy.synchronize(generation, target);
         if (startup_complete) policy.tick(ble::RemoteInputController::wait_for_release_us);
     }
@@ -38,26 +46,36 @@ struct Fixture {
     ble::InputStamp stamp(uint64_t now) const { return {now, generation, target}; }
     void sync(uint32_t next_generation, int next_target) {
         generation = next_generation; target = next_target;
-        if (policy.synchronize(generation, target)) siri.activity_changed();
+        if (policy.synchronize(generation, target)) for (auto &adapter : siris) adapter.activity_changed();
     }
-    void raw_siri(uint16_t next, ble::InputStamp at) {
-        mask = next;
+    void raw_siri(uint16_t next, ble::InputStamp at, uint8_t remote = 0) {
+        masks[remote] = next;
         const uint8_t data[] = {static_cast<uint8_t>(next), static_cast<uint8_t>(next >> 8)};
-        siri.buttons(data, sizeof(data), at);
+        siris[remote].buttons(data, sizeof(data), at);
     }
-    void key_at(Key key, bool down, ble::InputStamp at) {
+    void key_at(Key key, bool down, ble::InputStamp at, uint8_t remote = 0) {
         constexpr uint16_t usages[] = {0x52, 0x51, 0x80, 0x66, 0x3a, 0x4f, 0x22};
         constexpr uint16_t bits[] = {0x200, 0x800, 2, 0x10, 8, 0x400, 0};
         const auto i = static_cast<size_t>(key);
-        assert(profile == ble::RemoteProfile::Atomic || bits[i]); // Siri has no such button.
-        if (profile == ble::RemoteProfile::Atomic) atomic.input(7, usages[i], down, at);
-        else raw_siri(down ? mask | bits[i] : mask & ~bits[i], at);
+        assert(profiles[remote] == ble::RemoteProfile::Atomic || bits[i]); // Siri has no such button.
+        if (profiles[remote] == ble::RemoteProfile::Atomic) atomics[remote].input(7, usages[i], down, at);
+        else raw_siri(down ? masks[remote] | bits[i] : masks[remote] & ~bits[i], at, remote);
     }
-    void key(Key key, bool down, uint64_t now) { key_at(key, down, stamp(now)); }
-    void cancel() { policy.cancel(); siri.cancel(); }
+    void key(Key key, bool down, uint64_t now, uint8_t remote = 0) { key_at(key, down, stamp(now), remote); }
+    // Queue loss cancels every remote.
+    void cancel() {
+        policy.cancel();
+        for (auto &adapter : siris) adapter.cancel();
+    }
+    // One remote's link loss, as the owner task handles it.
+    void disconnect(uint8_t remote) {
+        policy.cancel(remote);
+        siris[remote].cancel();
+    }
     void expect(std::initializer_list<Pair> expected) const {
         if (events.size() != expected.size()) {
-            std::fprintf(stderr,"profile=%d expected=%zu actual=%zu\n",static_cast<int>(profile),expected.size(),events.size());
+            std::fprintf(stderr,"profiles=%d,%d expected=%zu actual=%zu\n",static_cast<int>(profiles[0]),
+                         static_cast<int>(profiles[1]),expected.size(),events.size());
             for (const auto &event : events) std::fprintf(stderr,"  type=%d value=%d\n",static_cast<int>(event.type),event.value);
         }
         assert(events.size() == expected.size());
@@ -148,7 +166,7 @@ static void release_after_two_transitions(ble::RemoteProfile profile) {
     f.key_at(Key::Up, false, release);
     f.expect({});
     // The old hold ended: it neither blocks touch navigation nor the next press.
-    f.policy.swipe(ble::RemoteButton::Right, 1, f.stamp(300));
+    f.policy.swipe(0, ble::RemoteButton::Right, 1, f.stamp(300));
     f.key(Key::Up, true, 400);
     f.expect({{T::Swipe, 4}, {T::Press, 1}});
 }
@@ -162,7 +180,7 @@ static void cancellation(ble::RemoteProfile profile) {
     // Offline / dropped release: HID emits no further edge for the old hold;
     // Siri's next full empty mask must release its retained physical mask.
     if (profile == ble::RemoteProfile::Siri) f.raw_siri(0, f.stamp(300));
-    f.policy.swipe(ble::RemoteButton::Up, 1, f.stamp(400));
+    f.policy.swipe(0, ble::RemoteButton::Up, 1, f.stamp(400));
     f.expect({{T::Swipe, 1}}); // No ghost key may block future touch input.
     f.events.clear();
     f.key(Key::Up, true, 500); // First genuine new press recovers after a dropped up.
@@ -282,11 +300,11 @@ static void profiles_and_batches() {
 
     Fixture mixed(ble::RemoteProfile::Atomic);
     ble::ButtonEvent event{9, ble::RemoteButton::Up, true};
-    mixed.policy.buttons(ble::RemoteProfile::Atomic, &event, 1, mixed.stamp(1));
+    mixed.policy.buttons(0, ble::RemoteProfile::Atomic, &event, 1, mixed.stamp(1));
     event.button = ble::RemoteButton::VolumeUp;
-    mixed.policy.buttons(ble::RemoteProfile::Siri, &event, 1, mixed.stamp(2));
+    mixed.policy.buttons(0, ble::RemoteProfile::Siri, &event, 1, mixed.stamp(2));
     event.down = false;
-    mixed.policy.buttons(ble::RemoteProfile::Siri, &event, 1, mixed.stamp(3));
+    mixed.policy.buttons(0, ble::RemoteProfile::Siri, &event, 1, mixed.stamp(3));
     mixed.expect({{T::Press, 1}, {T::Press, 0x41}, {T::Release, 0x41}});
 }
 
@@ -323,15 +341,15 @@ static void independent_holds(ble::RemoteProfile profile) {
         {21, ble::RemoteButton::VolumeUp, true},
         {22, ble::RemoteButton::Right, true},
     };
-    aliases.policy.buttons(profile, simultaneous, 3, aliases.stamp(100));
+    aliases.policy.buttons(0, profile, simultaneous, 3, aliases.stamp(100));
     ble::ButtonEvent release{20, ble::RemoteButton::VolumeUp, false};
-    aliases.policy.buttons(profile, &release, 1, aliases.stamp(200));
+    aliases.policy.buttons(0, profile, &release, 1, aliases.stamp(200));
     aliases.expect({{T::Press, 0x41}, {T::Press, 4}}); // One alias still holds volume.
     release = {22, ble::RemoteButton::Right, false};
-    aliases.policy.buttons(profile, &release, 1, aliases.stamp(300));
+    aliases.policy.buttons(0, profile, &release, 1, aliases.stamp(300));
     aliases.expect({{T::Press, 0x41}, {T::Press, 4}, {T::Release, 4}});
     release = {21, ble::RemoteButton::VolumeUp, false};
-    aliases.policy.buttons(profile, &release, 1, aliases.stamp(400));
+    aliases.policy.buttons(0, profile, &release, 1, aliases.stamp(400));
     aliases.expect({{T::Press, 0x41}, {T::Press, 4}, {T::Release, 4}, {T::Release, 0x41}});
 }
 
@@ -388,12 +406,12 @@ static void wait_for_release(ble::RemoteProfile profile) {
     // A same-target activity selection is a new selection even though its
     // activity generation and target stay unchanged.
     assert(external.policy.activity_selected(2, second + 10));
-    external.policy.swipe(ble::RemoteButton::Right, 3, external.stamp(second + 11));
+    external.policy.swipe(0, ble::RemoteButton::Right, 3, external.stamp(second + 11));
     external.key(Key::Right, true, second + 12);
     external.key(Key::Right, false, second + 13);
     assert(!external.policy.waiting_for_release());
     external.expect({{T::Press, 0x41}, {T::Release, 0x41}, {T::Press, 4}, {T::Release, 4}});
-    external.policy.swipe(ble::RemoteButton::Right, 1, external.stamp(second + 14));
+    external.policy.swipe(0, ble::RemoteButton::Right, 1, external.stamp(second + 14));
     assert(external.events.back().type == T::Swipe && external.events.back().count == 1);
 
     // Releases still choose activities from standby during the startup guard.
@@ -408,12 +426,12 @@ static void wait_for_release(ble::RemoteProfile profile) {
     // release can clear the gate before a genuinely fresh button goes down.
     Fixture batch(profile, 4, false);
     ble::ButtonEvent old_down{40, ble::RemoteButton::VolumeUp, true};
-    batch.policy.buttons(profile, &old_down, 1, batch.stamp(100));
+    batch.policy.buttons(0, profile, &old_down, 1, batch.stamp(100));
     const ble::ButtonEvent changed[] = {
         {40, ble::RemoteButton::VolumeUp, false},
         {41, ble::RemoteButton::Right, true},
     };
-    batch.policy.buttons(profile, changed, 2, batch.stamp(200));
+    batch.policy.buttons(0, profile, changed, 2, batch.stamp(200));
     batch.expect({{T::Press, 4}});
     assert(!batch.policy.waiting_for_release());
 
@@ -422,12 +440,12 @@ static void wait_for_release(ble::RemoteProfile profile) {
         {50, ble::RemoteButton::VolumeUp, true},
         {51, ble::RemoteButton::VolumeUp, true},
     };
-    aliases.policy.buttons(profile, alias_down, 2, aliases.stamp(100));
+    aliases.policy.buttons(0, profile, alias_down, 2, aliases.stamp(100));
     ble::ButtonEvent alias_up{50, ble::RemoteButton::VolumeUp, false};
-    aliases.policy.buttons(profile, &alias_up, 1, aliases.stamp(200));
+    aliases.policy.buttons(0, profile, &alias_up, 1, aliases.stamp(200));
     assert(aliases.policy.waiting_for_release());
     alias_up.physical = 51;
-    aliases.policy.buttons(profile, &alias_up, 1, aliases.stamp(300));
+    aliases.policy.buttons(0, profile, &alias_up, 1, aliases.stamp(300));
     assert(!aliases.policy.waiting_for_release());
     aliases.expect({});
 
@@ -618,6 +636,232 @@ static void keyboard_enter_keys_share_select() {
     f.expect({{T::Press, 0x00}, {T::Release, 0x00}});
 }
 
+// Each remote keeps its own physical state: a report from one remote neither
+// releases nor restarts another remote's buttons.
+static void two_remotes_interleaved(ble::RemoteProfile a, ble::RemoteProfile b) {
+    Fixture f({a, b});
+    f.key(Key::Up, true, 100, 0);
+    f.key(Key::Right, true, 200, 1);
+    f.key(Key::Volume, true, 300, 0);
+    f.expect({{T::Press, 1}, {T::Press, 4}, {T::Press, 0x41}});
+    f.key(Key::Right, false, 400, 1);
+    f.key(Key::Up, false, 500, 0);
+    f.key(Key::Volume, false, 600, 0);
+    f.expect({{T::Press, 1}, {T::Press, 4}, {T::Press, 0x41}, {T::Release, 4}, {T::Release, 1}, {T::Release, 0x41}});
+}
+
+// The same button on two remotes is two holds of one key: one press, released
+// after the last remote releases it, in either order.
+static void same_button_on_two_remotes(ble::RemoteProfile a, ble::RemoteProfile b) {
+    Fixture f({a, b});
+    f.key(Key::Volume, true, 100, 0);
+    f.key(Key::Volume, true, 200, 1);
+    f.key(Key::Volume, false, 300, 0);
+    f.expect({{T::Press, 0x41}});
+    f.key(Key::Volume, false, 400, 1);
+    f.expect({{T::Press, 0x41}, {T::Release, 0x41}});
+    f.events.clear();
+    f.key(Key::Right, true, 500, 1);
+    f.key(Key::Right, true, 600, 0);
+    f.key(Key::Right, false, 700, 1);
+    f.expect({{T::Press, 4}});
+    f.key(Key::Right, false, 800, 0);
+    f.expect({{T::Press, 4}, {T::Release, 4}});
+}
+
+// A hold on one remote continues while the other remote presses and releases
+// other keys, and the same key.
+static void hold_beside_other_remote(ble::RemoteProfile a, ble::RemoteProfile b) {
+    Fixture f({a, b});
+    f.key(Key::Right, true, 100, 0);
+    uint64_t now = 200;
+    for (Key key : {Key::Up, Key::Volume, Key::Down, Key::Right}) {
+        f.key(key, true, now++, 1);
+        f.key(key, false, now++, 1);
+    }
+    f.expect({{T::Press, 4}, {T::Press, 1}, {T::Release, 1}, {T::Press, 0x41}, {T::Release, 0x41},
+              {T::Press, 2}, {T::Release, 2}});
+    f.key(Key::Right, false, now, 0);
+    f.expect({{T::Press, 4}, {T::Press, 1}, {T::Release, 1}, {T::Press, 0x41}, {T::Release, 0x41},
+              {T::Press, 2}, {T::Release, 2}, {T::Release, 4}});
+}
+
+// A remote's link loss ends only its own holds. A key the other remote also
+// holds stays pressed. The lost remote's unchanged state cannot replay.
+static void disconnect_keeps_other_remote(ble::RemoteProfile a, ble::RemoteProfile b) {
+    Fixture f({a, b});
+    f.key(Key::Right, true, 100, 0);
+    f.key(Key::Volume, true, 200, 1);
+    f.key(Key::Right, true, 300, 1);
+    f.disconnect(1);
+    f.expect({{T::Press, 4}, {T::Press, 0x41}, {T::Release, 0x41}});
+    f.events.clear();
+    if (b == ble::RemoteProfile::Siri) {
+        f.raw_siri(f.masks[1], f.stamp(400), 1); // Reconnect report with the retained state.
+        f.raw_siri(0, f.stamp(500), 1);
+    }
+    f.key(Key::Up, true, 600, 0);
+    f.expect({{T::Press, 1}});
+    f.key(Key::Right, false, 700, 0);
+    f.key(Key::Up, false, 800, 0);
+    f.expect({{T::Press, 1}, {T::Release, 4}, {T::Release, 1}});
+    f.events.clear();
+    f.key(Key::Volume, true, 900, 1); // The reconnected remote's fresh press.
+    f.key(Key::Volume, false, 1000, 1);
+    f.expect({{T::Press, 0x41}, {T::Release, 0x41}});
+
+    // The other remote's pending chord survives; the lost remote's chord ends.
+    Fixture chords({ble::RemoteProfile::Siri, ble::RemoteProfile::Siri});
+    chords.key(Key::Power, true, 100, 0);
+    chords.key(Key::Up, true, 200, 0);
+    chords.key(Key::Power, true, 300, 1);
+    chords.key(Key::Right, true, 400, 1);
+    chords.disconnect(1);
+    chords.raw_siri(0, chords.stamp(500), 1);
+    chords.key(Key::Up, false, 600, 0);
+    chords.key(Key::Power, false, 700, 0);
+    chords.expect({{T::Activity, 1}});
+    chords.key(Key::Power, true, 800, 1);
+    chords.key(Key::Down, true, 900, 1);
+    chords.key(Key::Down, false, 1000, 1);
+    chords.key(Key::Power, false, 1100, 1);
+    chords.expect({{T::Activity, 1}, {T::Activity, 3}});
+}
+
+// Power+selector is a chord of one remote. Power on one remote and a selector
+// on the other are ordinary input. Each remote has its own chord and its own
+// executed latch.
+static void macros_on_one_remote() {
+    Fixture split({ble::RemoteProfile::Siri, ble::RemoteProfile::Siri});
+    split.key(Key::Power, true, 100, 0);
+    split.key(Key::Up, true, 200, 1);
+    split.key(Key::Up, false, 300, 1);
+    split.key(Key::Power, false, 400, 0);
+    split.expect({{T::Press, 1}, {T::Release, 1}, {T::PowerShort, 0}});
+    split.events.clear();
+    split.key(Key::Up, true, 1000, 0);
+    split.key(Key::Power, true, 1100, 1);
+    split.key(Key::Up, false, 1200, 0);
+    split.key(Key::Power, false, 1300, 1);
+    split.expect({{T::Press, 1}, {T::Release, 1}, {T::PowerShort, 0}});
+
+    Fixture both({ble::RemoteProfile::Siri, ble::RemoteProfile::Siri});
+    both.key(Key::Power, true, 100, 0);
+    both.key(Key::Up, true, 200, 0);
+    both.key(Key::Power, true, 300, 1);
+    both.key(Key::Right, true, 400, 1);
+    both.expect({});
+    both.key(Key::Up, false, 500, 0);
+    both.key(Key::Right, false, 600, 1);
+    both.key(Key::Power, false, 700, 0);
+    both.key(Key::Power, false, 800, 1);
+    both.expect({{T::Activity, 1}, {T::Activity, 2}});
+
+    // A rejected chord keeps its own remote's latch while that remote still
+    // holds a button; the other remote can still select an activity.
+    Fixture latched({ble::RemoteProfile::Siri, ble::RemoteProfile::Siri});
+    latched.key(Key::Volume, true, 100, 0);
+    latched.key(Key::Power, true, 200, 0);
+    latched.key(Key::Up, true, 300, 0);
+    latched.key(Key::Up, false, 400, 0);
+    latched.key(Key::Power, false, 500, 0);
+    latched.expect({{T::Press, 0x41}, {T::Activity, 1}});
+    latched.key(Key::Power, true, 600, 0);
+    latched.key(Key::Right, true, 700, 0);
+    latched.key(Key::Right, false, 800, 0);
+    latched.key(Key::Power, false, 900, 0);
+    latched.expect({{T::Press, 0x41}, {T::Activity, 1}, {T::Press, 4}, {T::Release, 4}});
+    latched.key(Key::Power, true, 1000, 1);
+    latched.key(Key::Down, true, 1100, 1);
+    latched.key(Key::Down, false, 1200, 1);
+    latched.key(Key::Power, false, 1300, 1);
+    latched.expect({{T::Press, 0x41}, {T::Activity, 1}, {T::Press, 4}, {T::Release, 4}, {T::Activity, 3}});
+
+    // The latch ends with its remote's last button, while the other remote
+    // still holds one.
+    Fixture released({ble::RemoteProfile::Siri, ble::RemoteProfile::Siri});
+    released.key(Key::Volume, true, 100, 1);
+    released.key(Key::Power, true, 200, 0);
+    released.key(Key::Up, true, 300, 0);
+    released.key(Key::Up, false, 400, 0);
+    released.key(Key::Power, false, 500, 0);
+    released.key(Key::Power, true, 600, 0);
+    released.key(Key::Right, true, 700, 0);
+    released.key(Key::Right, false, 800, 0);
+    released.key(Key::Power, false, 900, 0);
+    released.expect({{T::Press, 0x41}, {T::Activity, 1}, {T::Activity, 2}});
+}
+
+// The release gate waits for every button of every remote, including after an
+// accepted selection that stopped the other remote's hold.
+static void gate_waits_for_every_remote(ble::RemoteProfile a, ble::RemoteProfile b) {
+    Fixture startup({a, b}, 4, false);
+    startup.key(Key::Volume, true, 100, 0);
+    startup.key(Key::Right, true, 200, 1);
+    startup.key(Key::Volume, false, 300, 0);
+    assert(startup.policy.waiting_for_release());
+    startup.key(Key::Up, true, 400, 0);
+    startup.key(Key::Up, false, 500, 0);
+    assert(startup.policy.waiting_for_release());
+    startup.key(Key::Right, false, 600, 1);
+    assert(!startup.policy.waiting_for_release());
+    startup.expect({});
+    startup.key(Key::Up, true, 700, 1);
+    startup.key(Key::Up, false, 800, 1);
+    startup.expect({{T::Press, 1}, {T::Release, 1}});
+
+    // A lost remote's buttons no longer hold the gate; the other remote's do.
+    Fixture lost({a, b}, 4, false);
+    lost.key(Key::Volume, true, 100, 0);
+    lost.key(Key::Right, true, 200, 1);
+    lost.disconnect(1);
+    assert(lost.policy.waiting_for_release());
+    lost.key(Key::Volume, false, 300, 0);
+    assert(!lost.policy.waiting_for_release());
+    lost.expect({});
+
+    Fixture selected({ble::RemoteProfile::Siri, b});
+    selected.admit_actions = true;
+    selected.key(Key::Volume, true, 100, 1);
+    selected.key(Key::Power, true, 200, 0);
+    selected.key(Key::Up, true, 300, 0);
+    selected.key(Key::Up, false, 400, 0);
+    selected.expect({{T::Press, 0x41}, {T::Activity, 1}, {T::Release, 0x41}});
+    assert(selected.policy.waiting_for_release());
+    selected.key(Key::Power, false, 500, 0);
+    selected.sync(2, 1);
+    assert(selected.policy.waiting_for_release()); // The other remote still holds Volume.
+    selected.key(Key::Volume, false, 600, 1);
+    assert(!selected.policy.waiting_for_release());
+    selected.key(Key::Volume, true, 700, 1);
+    selected.expect({{T::Press, 0x41}, {T::Activity, 1}, {T::Release, 0x41}, {T::Press, 0x41}});
+}
+
+// Touch navigation waits only for buttons of the swiping remote, and names it.
+static void swipes_per_remote() {
+    Fixture f({ble::RemoteProfile::Atomic, ble::RemoteProfile::Atomic});
+    f.key(Key::Volume, true, 100, 1);
+    f.policy.swipe(0, ble::RemoteButton::Right, 1, f.stamp(200));
+    f.policy.swipe(1, ble::RemoteButton::Right, 1, f.stamp(300));
+    f.expect({{T::Press, 0x41}, {T::Swipe, 4}});
+    assert(f.events.back().remote == 0);
+    f.key(Key::Volume, false, 400, 1);
+    f.policy.swipe(1, ble::RemoteButton::Up, 2, f.stamp(500));
+    f.expect({{T::Press, 0x41}, {T::Swipe, 4}, {T::Release, 0x41}, {T::Swipe, 1}});
+    assert(f.events.back().remote == 1 && f.events.back().count == 2);
+}
+
+// Input naming a remote the controller does not have is ignored.
+static void unknown_remote() {
+    Fixture f(ble::RemoteProfile::Atomic);
+    f.key(Key::Volume, true, 100, 0);
+    const ble::ButtonEvent event{0x70052, ble::RemoteButton::Up, true};
+    f.policy.buttons(ble::RemoteInputController::max_remotes, ble::RemoteProfile::Atomic, &event, 1, f.stamp(200));
+    f.policy.swipe(ble::RemoteInputController::max_remotes, ble::RemoteButton::Right, 1, f.stamp(300));
+    f.policy.cancel(ble::RemoteInputController::max_remotes);
+    f.expect({{T::Press, 0x41}});
+}
+
 int main() {
     keyboard_digit_presses_and_releases();
     keyboard_enter_keys_share_select();
@@ -636,5 +880,17 @@ int main() {
     touch_generations();
     siri_macro_defaults();
     siri_macro_lifecycle();
-    puts("Shared remote policy: activity/stale-report quarantine, cancellation, admission, repairs and profiles passed");
+    for (auto a : {ble::RemoteProfile::Atomic, ble::RemoteProfile::Siri})
+        for (auto b : {ble::RemoteProfile::Atomic, ble::RemoteProfile::Siri}) {
+            two_remotes_interleaved(a, b);
+            same_button_on_two_remotes(a, b);
+            hold_beside_other_remote(a, b);
+            disconnect_keeps_other_remote(a, b);
+            gate_waits_for_every_remote(a, b);
+        }
+    macros_on_one_remote();
+    swipes_per_remote();
+    unknown_remote();
+    puts("Shared remote policy: activity/stale-report quarantine, cancellation, admission, repairs, profiles and "
+         "multiple remotes passed");
 }

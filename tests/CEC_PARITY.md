@@ -148,6 +148,14 @@ only the macro's buttons and preserves unrelated holds; successful selection
 applies activity quarantine and the release gate. Atomic's dedicated activity
 buttons retain their separate policy and Power+direction never forms a macro.
 
+Every paired remote feeds the same policy with its own physical keys. A key
+held on two remotes stays pressed until the last remote releases it. A macro's
+Power and selector must be on one remote, and its consumption lasts until that
+remote's keys are up. The release gate waits for every key of every remote;
+touch navigation waits only for the swiping remote's keys. A remote's lost link
+cancels only its own holds, macro, touches and swipe steps; input-queue loss
+cancels every remote.
+
 Validation:
 
 - The remote input tests (`ble_controller_test.cpp`, `siri_remote_test.cpp`,
@@ -182,7 +190,10 @@ Validation:
   volume remains held, all-buttons-up consumption after rejection and timeout,
   and exclusion of Atomic Power+direction/Select combinations. Rejected actions
   preserve ordinary input; admitted actions quarantine new presses in the same
-  release-first report batch.
+  release-first report batch. Two-remote cases cover every profile pair, shared
+  keys, macros split across remotes, per-remote macro consumption, the gate,
+  touches and one remote's link loss; `main_test.cpp` covers the owner task's
+  per-remote decoders, link loss, swipe steps and unknown link indexes.
 - The [Python functional harness](../cec-harness/README.md) runs one HDMI scan
   against `amity-dut` with a dynamically created TV, AVR and playback device.
   It verifies fresh physical discovery exchanges and the resulting equipment

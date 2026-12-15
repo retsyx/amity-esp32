@@ -15,7 +15,7 @@
 #include <vector>
 
 namespace ble {
-// The GATT layout of the bonded remote, saved after a full discovery so a
+// The GATT layout of a paired remote, saved after a full discovery so a
 // reconnect can accept input without discovering again. Validators are values
 // that identify the remote's database (Database Hash, Siri firmware revision);
 // each must read back unchanged before the layout is reused.
@@ -35,7 +35,6 @@ struct GattLayout {
     };
     uint8_t peer_type = 0;
     std::array<uint8_t, 6> peer{};
-    std::string name;
     bool siri = false;
     uint16_t siri_firmware = 0;
     uint16_t protocol_mode = 0; // 0 when absent.
@@ -50,4 +49,15 @@ constexpr size_t max_gatt_layout_size = 4096;
 // Returns an empty buffer for a layout that cannot be stored.
 std::vector<uint8_t> encode_gatt_layout(const GattLayout &layout);
 bool decode_gatt_layout(const uint8_t *data, size_t size, GattLayout &layout);
+
+// A paired remote's identity and name. Saved in pairing order, earliest first,
+// so a sleeping remote is still shown by name after a restart.
+struct SavedRemote {
+    uint8_t type = 0; // Identity address type: public or random.
+    std::array<uint8_t, 6> address{};
+    std::string name;
+};
+// Returns an empty buffer for a list that cannot be stored.
+std::vector<uint8_t> encode_saved_remotes(const std::vector<SavedRemote> &remotes);
+bool decode_saved_remotes(const uint8_t *data, size_t size, size_t max_count, std::vector<SavedRemote> &remotes);
 } // namespace ble
