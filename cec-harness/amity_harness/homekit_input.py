@@ -133,13 +133,11 @@ def _rejected(homekit, main, scan, activity, player):
     for code in UNSUPPORTED_KEYS:
         status = homekit.send_key(code)
         checks.append({"key": code, "status": status})
-        # The SDK can acknowledge a dropped, validly typed write with no
-        # status payload. Wire effects and recovery establish that it was inert.
-        if type(status) is not int or status not in (0, INVALID_VALUE):
-            raise AssertionError("HomeKit returned an unexpected status for an unsupported remote key")
+        if type(status) is not int or status != INVALID_VALUE:
+            raise AssertionError("HomeKit did not reject an unsupported remote key as an invalid value")
     input_status = homekit.select_input(INVALID_INPUT)
-    if type(input_status) is not int or input_status not in (0, INVALID_VALUE):
-        raise AssertionError("HomeKit returned an unexpected status for an unpublished input")
+    if type(input_status) is not int or input_status != INVALID_VALUE:
+        raise AssertionError("HomeKit did not reject an unpublished input as an invalid value")
     _settled(action, activity)
     recovered = _key(homekit, main, player, Key.SELECT, lambda: homekit.send_key(SELECT_REMOTE_KEY))
     through = time.monotonic_ns()

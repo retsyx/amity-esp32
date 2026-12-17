@@ -163,8 +163,10 @@ hap_status_t write(const Characteristic &characteristic, hap_val_t value) {
     data.hc = handle(characteristic);
     data.val = value;
     data.status = &status;
-    if (characteristic.service->write(&data, 1, nullptr, nullptr) != HAP_SUCCESS)
-        fail_scenario("the write callback failed instead of reporting a status");
+    // The SDK reports a characteristic's error status only when the write fails.
+    const bool succeeded = characteristic.service->write(&data, 1, nullptr, nullptr) == HAP_SUCCESS;
+    if (succeeded != (status == HAP_STATUS_SUCCESS))
+        fail_scenario("the write callback result disagrees with its status");
     return status;
 }
 
