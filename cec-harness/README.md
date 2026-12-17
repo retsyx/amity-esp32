@@ -134,7 +134,8 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   Each successful case restores the canonical bench names; failures retain DUT state.
 - `functional_tests/ble_keyboard.py`: pairs a Pi BLE HID keyboard and verifies
   taps, overlapping buttons and disconnect cleanup with local/member equipment,
-  and reconnection after links dropped before the main reports them.
+  and reconnection after links dropped before the main reports them. A second
+  keyboard on the Pi's second Bluetooth adapter checks two remotes at once.
 - `functional_tests/matter.py` (`--test matter`): selects published activity
   inputs, checks keypad, playback, volume, mute and standby commands on local
   and member CEC wires, and verifies unsupported keys and an invalid input
@@ -295,8 +296,8 @@ its pinned files later, run on the Pi from the repository root:
 python3 cec-harness/setup_matter.py --verify-installed
 ```
 
-The Matter controller uses Linux aarch64, Python 3.13, a powered `hci0` Bluetooth
-adapter, and GLib, libnl and libatomic runtime libraries supplied by setup.
+The Matter controller uses Linux aarch64, Python 3.13, the Pi's first powered
+Bluetooth adapter (see [BLE keyboard input](#ble-keyboard-input)), and GLib, libnl and libatomic runtime libraries supplied by setup.
 Supply credentials for a 2.4 GHz Wi-Fi network reachable from the Pi. The worker
 uses a private mount namespace and drops root privileges before loading Matter
 to isolate SDK platform storage from other controllers. Enrollment finishes
@@ -1161,12 +1162,38 @@ unpaired. The group then tests input on the main and `amity-dut-2`. The Pi
 advertises a BLE HID keyboard; pairing and unpairing use the shipping remote
 settings operations. Like the UI's Pair remote, pairing names no remote: the
 main bonds the first nearby supported remote it finds, so the Pi keyboard must
-be the only connectable BLE HID device advertising near the main. A bond with
-another remote fails the run and is left in place. The main must have no saved
-remote. The fixture refuses to replace an existing bond and removes only its own
+be the only unpaired connectable BLE HID device advertising near the main. A bond with
+another remote fails the run and is left in place. Every remote the main lists
+must be one of the test's own keyboards. The fixture refuses to replace an existing bond and removes only its own
 new bond during cleanup. A Pair that the main ends without a bond raises
 `PairingFailed` with the main's `last_error`; `KeyboardConflict` means the
 pairing changed or a remote would have to be replaced.
+
+Each keyboard needs its own Pi Bluetooth adapter, whose public address
+identifies it to the main. Kernel hci numbers follow probe order, so a USB
+adapter can take `hci0`. The harness therefore orders adapters by hardware: the
+built-in controller first, then USB adapters by port. A keyboard takes the first
+adapter no other keyboard holds, and Matter enrollment uses the first. The
+second keyboard needs a USB adapter. Setup readiness requires every adapter to
+be powered and to support BLE GATT and advertising.
+
+The two-remote case pairs a keyboard on each adapter, the second while the
+first stays paired. With both slots taken, the main must refuse another Pair
+and keep both remotes connected. On a TV, AVR and source activity, taps from
+each remote must reach the source. Volume Up held on one remote must keep
+repeating while the other presses and releases Right, in both directions. Right
+held on both remotes is one key: the first remote's release must not end it,
+and the second's must produce the single final release. Unpairing one remote
+must leave the other working, and the unpaired one must then pair again while
+the other stays connected. The second remote's activity shortcut then switches to a
+source-only activity through the existing fallback transition check. Its
+reselection from the first remote, while the second holds Down, must end Down
+before setup. After setup, with the first remote all up, its Left tap must be
+discarded because Down is still held. Down is never released, so fresh input
+waits for the one-second fallback, and Down must not replay. After the original
+activity restarts, one remote holds Volume Up and the other holds Right.
+Disconnecting the first must end only Volume Up; Right must keep repeating
+until the second remote releases it.
 
 The two input cases scan a TV, AVR and two sources, then save both activities before
 sending input. The local case first sends one ten-key HID report: seven
@@ -1391,7 +1418,7 @@ saved identities, then adding a different board and proving both owners' physica
 configuration and physical control through the replacement adapter,
 `--test default_physical_address` for four local/member scanned/fallback cases,
 `--test hostname` for local and two-board hostname changes across reboots,
-`--test ble_keyboard` for four real BLE keyboard cases (requires an unpaired main),
+`--test ble_keyboard` for five real BLE keyboard cases (requires an unpaired main),
 `--test matter` for Matter accessory controls with local and member equipment,
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,
 or `--test all` for all ordinary scenarios. The same credentials, TLS and output
@@ -1427,10 +1454,11 @@ authenticated API selections, Matter and HomeKit input selections across every
 activity. Both accessories' published inputs are checked against saved slots;
 HomeKit identifiers use slot plus one. The run keeps one HomeKit controller
 paired until cleanup, which removes only that controller.
-The main pairs the Pi-emulated BLE remote
+The main pairs two Pi-emulated BLE remotes, one per Pi Bluetooth adapter,
 through the normal Remotes UI operations before the workload timer starts.
 Navigation and volume rotate among BLE reports, Matter and HomeKit across
-every owner and source; BLE also exercises holds.
+every owner and source; BLE presses alternate between the two remotes and also
+exercise holds.
 Every activity repeats rotating Matter and HomeKit playback/mute commands,
 including HomeKit Play/Pause against the source's observed playback state.
 Once per sweep for each accessory, unsupported keys and an invalid input must

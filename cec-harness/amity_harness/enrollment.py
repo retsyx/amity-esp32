@@ -33,6 +33,7 @@ from urllib.error import URLError
 from urllib.request import Request
 from uuid import uuid4
 
+from .bluetooth import bluetooth_adapters
 from .dut import DUT, _positive_seconds
 from .trace import event
 
@@ -101,9 +102,9 @@ class MatterEnrollment:
 
     def __init__(self, *, credentials=None,
                  sdk_path=None, paa_path=None, storage=DEFAULT_STORAGE,
-                 timeout=180, python=sys.executable, ble_controller=0, runner=None):
+                 timeout=180, python=sys.executable, ble_controller=None, runner=None):
         _positive_seconds(timeout, "Matter enrollment timeout")
-        if type(ble_controller) is not int or not 0 <= ble_controller <= 255:
+        if ble_controller is not None and (type(ble_controller) is not int or not 0 <= ble_controller <= 255):
             raise ValueError("Invalid enrollment Bluetooth adapter")
         self.credentials = None if credentials is None else Path(credentials)
         self.sdk_path = None if sdk_path is None else _text(str(sdk_path), "Matter SDK path")
@@ -116,8 +117,9 @@ class MatterEnrollment:
     def _command(self, timeout=None):
         timeout = self.timeout if timeout is None else timeout
         arguments = [self.python, "-u", "-m", "amity_harness.enrollment", "--worker",
-                     "--timeout", str(timeout), "--storage", self.storage,
-                     "--ble-controller", str(self.ble_controller)]
+                     "--timeout", str(timeout), "--storage", self.storage]
+        if self.ble_controller is not None:
+            arguments += ["--ble-controller", str(self.ble_controller)]
         if self.sdk_path is not None:
             arguments += ["--sdk-path", self.sdk_path]
         if self.paa_path is not None:
@@ -523,11 +525,17 @@ def main(argv=None):
     parser.add_argument("--sdk-path")
     parser.add_argument("--paa-path")
     parser.add_argument("--timeout", type=float, default=180)
-    parser.add_argument("--ble-controller", type=int, default=0)
+    parser.add_argument("--ble-controller", type=int,
+                        help="hci adapter number; by default the first in bluetooth_adapters() order")
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
         _positive_seconds(args.timeout, "Matter enrollment timeout")
+        if args.ble_controller is None:
+            adapters = bluetooth_adapters()
+            if not adapters:
+                raise ValueError("The Pi has no Bluetooth adapter")
+            args.ble_controller = int(adapters[0].removeprefix("hci"))
         if not 0 <= args.ble_controller <= 255:
             raise ValueError("Invalid Matter Bluetooth adapter")
         request = _request(sys.stdin)

@@ -369,9 +369,11 @@ class DUT:
         return FrontPhysicalAddress.local(self, tentacle, address, timeout=timeout).apply()
 
     def pair_ble_keyboard(self, *, timeout=None, keyboard_slots=6):
-        """Pair a test-owned BLE keyboard only when no remote is already bonded.
+        """Pair a test-owned BLE keyboard only when no other remote is bonded.
 
-        Its ``press()`` is the bench remote: the web UI has no key control.
+        Remotes this test already paired are allowed: each keyboard uses its
+        own Pi Bluetooth adapter. Its ``press()`` is the bench remote: the web
+        UI has no key control.
         """
         from .ble_keyboard import PairedKeyboard
         return PairedKeyboard(self, timeout=timeout, keyboard_slots=keyboard_slots).create()

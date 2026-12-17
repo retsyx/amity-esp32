@@ -396,8 +396,13 @@ def bluetooth_experimental():
 
 
 async def check_bluetooth():
+    """Every adapter serves test keyboards, one each; the first also enrolls the main."""
+    from amity_harness.bluetooth import bluetooth_adapters
     from dbus_next import BusType, Message, MessageType
     from dbus_next.aio import MessageBus
+    names = bluetooth_adapters()
+    if not names:
+        raise ValueError("The Pi has no Bluetooth adapter")
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
     try:
         reply = await bus.call(Message(destination="org.bluez", path="/",
@@ -405,12 +410,13 @@ async def check_bluetooth():
                                        member="GetManagedObjects"))
         if reply.message_type == MessageType.ERROR:
             raise ValueError("Cannot inspect BlueZ: " + str(reply.error_name))
-        adapter = reply.body[0].get("/org/bluez/hci0", {})
-        if (not adapter.get("org.bluez.Adapter1", {}).get("Powered")
-                or not adapter["org.bluez.Adapter1"]["Powered"].value
-                or "org.bluez.GattManager1" not in adapter
-                or "org.bluez.LEAdvertisingManager1" not in adapter):
-            raise ValueError("hci0 must be powered and support BLE GATT and advertising")
+        for name in names:
+            adapter = reply.body[0].get("/org/bluez/" + name, {})
+            if (not adapter.get("org.bluez.Adapter1", {}).get("Powered")
+                    or not adapter["org.bluez.Adapter1"]["Powered"].value
+                    or "org.bluez.GattManager1" not in adapter
+                    or "org.bluez.LEAdvertisingManager1" not in adapter):
+                raise ValueError(name + " must be powered and support BLE GATT and advertising")
     finally:
         bus.disconnect()
 

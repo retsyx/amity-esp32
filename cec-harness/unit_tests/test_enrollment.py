@@ -1,6 +1,7 @@
 """Bootstrap behavior without Bluetooth, DUT networking or native SDK."""
 
 import asyncio
+import contextlib
 import io
 import json
 from pathlib import Path
@@ -11,9 +12,10 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import ANY, AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 from amity_harness.dut import AmityHTTPError
+from amity_harness.enrollment import main as enrollment_main
 from amity_harness.enrollment import (EnrollmentError, MatterEnrollment, _credentials,
                                       _commission_factory, _read_credentials, _request, _verify_factory,
                                       _verify_factory_and_release,
@@ -71,6 +73,27 @@ class EnrollmentTests(unittest.TestCase):
 
     def dut(self, *responses):
         return DUT(self.credentials, *responses)
+
+    def test_default_adapter_is_the_first_in_hardware_order(self):
+        self.assertNotIn("--ble-controller", MatterEnrollment(timeout=30)._command())
+        command = MatterEnrollment(timeout=30, ble_controller=1)._command()
+        self.assertEqual(command[command.index("--ble-controller") + 1], "1")
+        with self.assertRaises(ValueError):
+            MatterEnrollment(timeout=30, ble_controller=256)
+        seen = []
+        with patch("amity_harness.enrollment.bluetooth_adapters", return_value=["hci1", "hci0"]), \
+                patch("amity_harness.enrollment.os.umask"), \
+                patch("amity_harness.enrollment._request", return_value={}), \
+                patch("amity_harness.enrollment._worker", side_effect=lambda request, args: seen.append(args) or {}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(enrollment_main(["--worker"]), 0)
+            self.assertEqual(enrollment_main(["--worker", "--ble-controller", "0"]), 0)
+        self.assertEqual([args.ble_controller for args in seen], [1, 0])
+        with patch("amity_harness.enrollment.bluetooth_adapters", return_value=[]), \
+                patch("amity_harness.enrollment.os.umask"), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(enrollment_main(["--worker"]), 1)
+        self.assertEqual(json.loads(output.getvalue())["error_type"], "ValueError")
 
     def test_reachable_main_fails_before_login_bluetooth_or_button(self):
         dut = self.dut({"token": "session"}, self.system)

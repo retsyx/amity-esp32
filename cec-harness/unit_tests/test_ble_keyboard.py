@@ -193,6 +193,214 @@ class Worker:
         self.connected = self.ready = self.bonded = False
 
 
+class SlotWorker(Worker):
+    """One Pi adapter's keyboard beside the other on a main with two remote slots."""
+
+    def __init__(self, fixture, address, adapter):
+        super().__init__(fixture)
+        self.address, self.adapter = address, adapter
+
+    def open(self):
+        self.fixture.worker_calls.append(("open", self.adapter))
+        return {"address": self.address.lower(), "type": 0, "name": "Amity Test Keyboard",
+                "protocol_version": 1, "adapter": self.adapter}
+
+    def disconnect(self):
+        self.fixture.worker_calls.append(("disconnect", self.adapter))
+        self.connected = self.ready = False
+        return {"connected": False, "disconnected_monotonic_ns": time.monotonic_ns()}
+
+    def close(self):
+        self.fixture.worker_calls.append(("close", self.adapter))
+        self.connected = self.ready = self.bonded = False
+
+
+class SlotFixture(Fixture):
+    """A main listing up to two remotes. Pair bonds the one unpaired advertising keyboard."""
+
+    ADDRESSES = ("12:34:56:78:9A:BC", "AC:A7:F1:5B:A1:F2")
+    FOREIGN = "F0:1D:BC:12:34:56"
+
+    def __init__(self, *, foreign=False):
+        super().__init__()
+        self.generation, self.remotes, self.workers = 0, [], []
+        self.admit_when_full = False
+        if foreign:
+            self.remotes.append({"address": self.FOREIGN, "worker": None})
+        self.main._runtime = RunConfig(timeout=30, keyboard_factory=self.factory)
+
+    def factory(self):
+        worker = SlotWorker(self, self.ADDRESSES[len(self.workers)], "hci" + str(len(self.workers)))
+        self.workers.append(worker)
+        return worker
+
+    def view(self):
+        remotes = [{"address": remote["address"], "name": "Amity Test Keyboard",
+                    "connected": remote["worker"] is None or remote["worker"].connected,
+                    "connecting": False, "waiting": False, "unpairing": False, "battery": -1, "charging": None,
+                    "rssi": None, "last_error": 0, "link_failed": False} for remote in self.remotes]
+        return {"boot_id": self.boot, "remote_generation": str(self.generation), "ready": True,
+                "max_remotes": 2, "scanning": False, "pairing": False, "too_far": False, "connecting": False,
+                "last_error": 0, "link_failed": False, "remotes": remotes}
+
+    def request(self, path, data=None, **kwargs):
+        self.calls.append((path, deepcopy(data)))
+        if path == "/api/remotes" and data is None:
+            return self.view()
+        if path not in ("/api/remotes/pair", "/api/remotes/unpair"):
+            raise AssertionError("Unexpected DUT route: " + path)
+        if data["expected_boot_id"] != self.boot or data["expected_remote_generation"] != str(self.generation):
+            raise AmityHTTPError(409, "The remote's pairing state changed. Review it before continuing.")
+        self.generation += 1
+        if path.endswith("/pair"):
+            if len(self.remotes) >= 2 and not self.admit_when_full:
+                raise AmityHTTPError(409, "Amity can pair up to two remotes. Unpair one to pair another.")
+            advertising = [worker for worker in self.workers
+                           if worker.advertisement_registered and not worker.bonded]
+            if len(self.remotes) < 2 and len(advertising) == 1:
+                worker = advertising[0]
+                worker.connected = worker.bonded = worker.ready = True
+                self.remotes.append({"address": worker.address, "worker": worker})
+        else:
+            remote = next(remote for remote in self.remotes if remote["address"] == data["address"])
+            self.remotes.remove(remote)
+            remote["worker"].connected = remote["worker"].ready = False
+        return {"saved": True, "admitted": True, "duplicate": False, "remote_generation": str(self.generation)}
+
+
+class TwoKeyboardTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = use_virtual_time(self)
+
+    def test_second_keyboard_pairs_beside_the_first_and_cleanup_removes_both(self):
+        fixture = SlotFixture()
+        with fixture.main.pair_ble_keyboard() as first, fixture.main.pair_ble_keyboard() as second:
+            self.assertEqual([remote["address"] for remote in fixture.remotes], list(SlotFixture.ADDRESSES))
+            first.assert_paired()
+            second.assert_paired()
+            with first.reports() as reports:
+                reports.report(keyboard=(0x4f,))
+            second.report(consumer=0xe9)
+        unpairs = [data["address"] for path, data in fixture.calls if path == "/api/remotes/unpair"]
+        self.assertEqual(unpairs, list(reversed(SlotFixture.ADDRESSES)))
+        self.assertEqual(fixture.remotes, [])
+        self.assertEqual(fixture.generation, 4)
+        paired = [row for record in fixture.bed.control_observations for row in record["checks"]
+                  if row["phase"] == "paired"]
+        self.assertEqual([row["adapter"] for row in paired], ["hci0", "hci1"])
+        self.assertEqual([call for call in fixture.worker_calls if call[0] == "close"],
+                         [("close", "hci1"), ("close", "hci0")])
+
+    def test_a_remote_this_test_did_not_pair_still_blocks_every_keyboard(self):
+        fixture = SlotFixture(foreign=True)
+        with self.assertRaisesRegex(KeyboardConflict, "existing remote"):
+            fixture.main.pair_ble_keyboard()
+        self.assertNotIn("/api/remotes/pair", [path for path, _ in fixture.calls])
+        self.assertEqual(fixture.remotes[0]["address"], SlotFixture.FOREIGN)
+
+    def test_administration_outside_the_test_between_keyboards_is_a_conflict(self):
+        fixture = SlotFixture()
+        with fixture.main.pair_ble_keyboard() as first:
+            fixture.generation += 1
+            with self.assertRaisesRegex(KeyboardConflict, "outside this test"):
+                fixture.main.pair_ble_keyboard()
+            with self.assertRaisesRegex(KeyboardConflict, "no longer"):
+                first.assert_paired()
+            fixture.generation -= 1
+        self.assertEqual(fixture.remotes, [])
+
+    def test_full_slots_refuse_another_pair_and_keep_both_keyboards(self):
+        fixture = SlotFixture()
+        with fixture.main.pair_ble_keyboard() as first, fixture.main.pair_ble_keyboard() as second:
+            with self.assertRaisesRegex(KeyboardConflict, "Every remote slot"):
+                fixture.workers[0].ready = False
+                second.assert_remotes_full()
+            fixture.workers[0].ready = True
+            self.assertIs(second.assert_remotes_full(), second)
+            self.assertEqual(fixture.generation, 3)
+            first.assert_paired()
+            second.assert_paired()
+        self.assertEqual(fixture.remotes, [])
+        self.assertEqual(fixture.generation, 5)
+        refused = [row for record in fixture.bed.control_observations for row in record["checks"]
+                   if row["phase"] == "pair_refused"]
+        self.assertEqual(refused[0]["remote_generation"], "3")
+
+    def test_admitted_or_stale_pair_with_full_slots_fails_and_cleanup_still_reconciles(self):
+        for fault, error, message in (("admitted", AssertionError, "started pairing another remote"),
+                                      ("stale", KeyboardConflict, "rejected the reviewed Pair")):
+            with self.subTest(fault=fault):
+                fixture = SlotFixture()
+                with fixture.main.pair_ble_keyboard() as first, fixture.main.pair_ble_keyboard() as second:
+                    if fault == "admitted":
+                        fixture.admit_when_full = True
+                    else:
+                        original = fixture.request
+
+                        def request(path, data=None, **kwargs):
+                            if path == "/api/remotes/pair":
+                                fixture.calls.append((path, deepcopy(data)))
+                                raise AmityHTTPError(409, "The remote's pairing state changed.")
+                            return original(path, data, **kwargs)
+
+                        fixture.main.request = request
+                    with self.assertRaisesRegex(error, message):
+                        second.assert_remotes_full()
+                    first.assert_paired()
+                self.assertEqual(fixture.remotes, [])
+
+    def test_one_keyboard_unpairs_and_pairs_again_while_the_other_stays(self):
+        fixture = SlotFixture()
+        with fixture.main.pair_ble_keyboard() as first, fixture.main.pair_ble_keyboard() as second:
+            first.unpair()
+            self.assertEqual([remote["address"] for remote in fixture.remotes], [SlotFixture.ADDRESSES[1]])
+            second.assert_paired()
+            first.pair()
+            self.assertEqual([remote["address"] for remote in fixture.remotes], list(reversed(SlotFixture.ADDRESSES)))
+            first.assert_paired()
+            second.assert_paired()
+        self.assertEqual(fixture.remotes, [])
+        self.assertEqual(fixture.generation, 6)
+
+    def test_stalled_unpair_retries_after_the_other_keyboard_unpairs(self):
+        fixture = SlotFixture()
+        first, second = fixture.main.pair_ble_keyboard(), fixture.main.pair_ble_keyboard()
+        original = fixture.request
+        stalled = {"address": None}
+
+        def request(path, data=None, **kwargs):
+            if path == "/api/remotes/unpair" and data["address"] == SlotFixture.ADDRESSES[1]:
+                # The main admits Unpair but keeps listing the remote.
+                fixture.calls.append((path, deepcopy(data)))
+                fixture.generation += 1
+                stalled["address"] = data["address"]
+                return {"saved": True, "admitted": True, "duplicate": False,
+                        "remote_generation": str(fixture.generation)}
+            return original(path, data, **kwargs)
+
+        fixture.main.request = request
+        second.timeout = 2
+        with self.assertRaises(TimeoutError):
+            second.close()
+        first.close()
+        self.assertEqual([remote["address"] for remote in fixture.remotes], [SlotFixture.ADDRESSES[1]])
+        # The main finishes the stalled Unpair; the retry waits for it without resending.
+        fixture.remotes.clear()
+        second.close()
+        unpairs = [data["address"] for path, data in fixture.calls if path == "/api/remotes/unpair"]
+        self.assertEqual(unpairs, [SlotFixture.ADDRESSES[1], SlotFixture.ADDRESSES[0]])
+        self.assertEqual(fixture.generation, 4)
+
+    def test_disconnected_keyboard_stays_listed_until_cleanup_removes_it(self):
+        fixture = SlotFixture()
+        with fixture.main.pair_ble_keyboard() as first, fixture.main.pair_ble_keyboard() as second:
+            first.checkpoint = lambda **kwargs: SimpleNamespace(started_ns=time.monotonic_ns())
+            first.disconnect()
+            first.assert_disconnected()
+            second.assert_paired()
+        self.assertEqual(fixture.remotes, [])
+
+
 class PairedKeyboardTests(unittest.TestCase):
     def setUp(self):
         self.clock = use_virtual_time(self)
