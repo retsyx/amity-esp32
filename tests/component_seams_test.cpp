@@ -335,10 +335,10 @@ void system_control() {
 }
 
 void radios() {
-    amity_seam::install<&amity_matter_update_remote>([](bool paired, bool connected, int battery, int charging) {
-        return paired && !connected && battery == -1 && charging == -1 ? ESP_OK : ESP_FAIL;
+    amity_seam::install<&amity_matter_update_remote>([](bool paired, int battery, int charging) {
+        return paired && battery == -1 && charging == -1 ? ESP_OK : ESP_FAIL;
     });
-    CHECK(amity_matter_update_remote(true, false, -1, -1) == ESP_OK);
+    CHECK(amity_matter_update_remote(true, -1, -1) == ESP_OK);
     amity_seam::install<&amity_homekit::status>([] {
         amity_homekit::Status status;
         status.paired = true;

@@ -296,7 +296,7 @@ void remote_battery_task(void *) {
         // Matter has one remote battery: the earliest paired remote's, never another's.
         const bool paired=remote.count>0;
         const auto &first=remote.remotes[0];
-        const auto err = amity_matter_update_remote(paired,paired&&first.connected,paired?first.battery_percent:-1,paired?first.charging:-1);
+        const auto err = amity_matter_update_remote(paired,paired?first.battery_percent:-1,paired?first.charging:-1);
         if (err != ESP_OK) ESP_LOGW("amity", "Remote battery Matter update failed: %s", esp_err_to_name(err));
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

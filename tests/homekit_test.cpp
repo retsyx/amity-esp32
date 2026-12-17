@@ -638,8 +638,9 @@ void failed_stop() {
 }
 
 // The remote's battery: without a paired remote it reads full and not
-// charging; a paired remote's level and charging are absent until it reports
-// them, and 20 percent or less is low.
+// charging. A paired remote's level is the last it reported, whether or not it
+// is connected, and full until it reports one; 20 percent or less is low. Its
+// charging state is absent unless it is connected and reports one.
 void remote_battery() {
     install_defaults();
     amity::SystemControl hub;
@@ -651,14 +652,20 @@ void remote_battery() {
     const auto read_all = [&] {
         return std::vector<hap_status_t>{hap::read(level), hap::read(low), hap::read(charging)};
     };
-    const std::vector<hap_status_t> known(3, HAP_STATUS_SUCCESS), absent(3, HAP_STATUS_RES_ABSENT);
+    const std::vector<hap_status_t> known(3, HAP_STATUS_SUCCESS);
+    const std::vector<hap_status_t> no_charging{HAP_STATUS_SUCCESS, HAP_STATUS_SUCCESS, HAP_STATUS_RES_ABSENT};
     CHECK(read_all() == known && level.number() == 100 && low.number() == 0 && charging.number() == 0);
     state().remote = {};
     state().remote.count = 1;
     auto &paired = state().remote.remotes[0];
+    paired.battery_percent = -1;
+    paired.charging = -1;
+    // Paired and asleep since boot: full, charging unknown.
+    CHECK(read_all() == no_charging && level.number() == 100 && low.number() == 0 && charging.number() == 0);
+    // Asleep with a kept level: that level, and still no charging state.
     paired.battery_percent = 75;
     paired.charging = 1;
-    CHECK(read_all() == absent && level.number() == 100 && charging.number() == 0);
+    CHECK(read_all() == no_charging && level.number() == 75 && low.number() == 0 && charging.number() == 0);
     paired.connected = true;
     CHECK(read_all() == known && level.number() == 75 && low.number() == 0 && charging.number() == 1);
     paired.battery_percent = 21;
@@ -667,12 +674,14 @@ void remote_battery() {
     CHECK(read_all() == known && level.number() == 20 && low.number() == 1);
     paired.battery_percent = 10;
     paired.charging = -1;
-    CHECK((read_all() == std::vector<hap_status_t>{HAP_STATUS_SUCCESS, HAP_STATUS_SUCCESS, HAP_STATUS_RES_ABSENT}));
-    CHECK(level.number() == 10 && low.number() == 1 && charging.number() == 1);
+    CHECK(read_all() == no_charging && level.number() == 10 && low.number() == 1 && charging.number() == 1);
+    // Asleep again: its last level stays, low included.
+    paired.connected = false;
+    CHECK(read_all() == no_charging && level.number() == 10 && low.number() == 1);
+    paired.connected = true;
     paired.battery_percent = -1;
     paired.charging = 0;
-    CHECK((read_all() == std::vector<hap_status_t>{HAP_STATUS_RES_ABSENT, HAP_STATUS_RES_ABSENT, HAP_STATUS_SUCCESS}));
-    CHECK(level.number() == 10 && charging.number() == 0);
+    CHECK(read_all() == known && level.number() == 100 && low.number() == 0 && charging.number() == 0);
     paired.battery_percent = 150;
     CHECK(read_all() == known && level.number() == 100 && low.number() == 0);
     // An empty battery is a level, and low.
@@ -684,9 +693,8 @@ void remote_battery() {
     CHECK(read_all() == known && level.number() == 100 && low.number() == 0 && charging.number() == 0);
 }
 
-// With two paired remotes the battery is the earliest paired remote's. While
-// that remote is disconnected its readings are absent, even when the other
-// remote is connected and reports its own.
+// With two paired remotes the battery is the earliest paired remote's, asleep
+// or not, even when the other remote is connected and reports its own.
 void remote_battery_earliest() {
     install_defaults();
     amity::SystemControl hub;
@@ -698,17 +706,21 @@ void remote_battery_earliest() {
     const auto read_all = [&] {
         return std::vector<hap_status_t>{hap::read(level), hap::read(low), hap::read(charging)};
     };
-    const std::vector<hap_status_t> known(3, HAP_STATUS_SUCCESS), absent(3, HAP_STATUS_RES_ABSENT);
+    const std::vector<hap_status_t> known(3, HAP_STATUS_SUCCESS);
+    const std::vector<hap_status_t> no_charging{HAP_STATUS_SUCCESS, HAP_STATUS_SUCCESS, HAP_STATUS_RES_ABSENT};
     state().remote = {};
     state().remote.count = 2;
     auto &earliest = state().remote.remotes[0], &later = state().remote.remotes[1];
-    earliest.battery_percent = 60;
-    earliest.charging = 0;
+    earliest.battery_percent = -1;
+    earliest.charging = -1;
     later.connected = true;
     later.battery_percent = 15;
     later.charging = 1;
-    CHECK(read_all() == absent && level.number() == 100 && charging.number() == 0);
+    CHECK(read_all() == no_charging && level.number() == 100 && low.number() == 0 && charging.number() == 0);
+    earliest.battery_percent = 60;
+    CHECK(read_all() == no_charging && level.number() == 60 && low.number() == 0 && charging.number() == 0);
     earliest.connected = true;
+    earliest.charging = 0;
     CHECK(read_all() == known && level.number() == 60 && low.number() == 0 && charging.number() == 0);
     later.connected = false;
     CHECK(read_all() == known && level.number() == 60 && charging.number() == 0);

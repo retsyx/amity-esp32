@@ -1,9 +1,9 @@
 """The remote battery the main publishes through HomeKit and Matter.
 
 Both accessories publish one battery: the earliest paired remote's, never
-another's. Without a paired remote they publish a full battery that is not
-charging. While the earliest remote's level is unknown, HomeKit reports its
-level as absent and Matter reports a null percentage.
+another's. Its level is the last one that remote reported, also while it sleeps
+disconnected, and full until it reports one. Without a paired remote they
+publish a full battery that is not charging.
 """
 
 import time
@@ -30,10 +30,8 @@ def published(level, *, paired=True):
                 "matter": {"status": STATUS_UNSPECIFIED, "percent_remaining": 200,
                            "charge_level": LEVEL_OK, "charge_state": CHARGE_NOT_CHARGING}}
     if level is None:
-        return {"homekit": {"level": None, "low": None, "charging": None},
-                "matter": {"status": STATUS_ACTIVE, "percent_remaining": None,
-                           "charge_level": LEVEL_OK, "charge_state": CHARGE_UNKNOWN}}
-    # A test keyboard reports no charging state.
+        level = 100
+    # A test keyboard reports no charging state, and a sleeping remote has none.
     return {"homekit": {"level": level, "low": int(level <= 20), "charging": None},
             "matter": {"status": STATUS_ACTIVE, "percent_remaining": 2 * level,
                        "charge_level": LEVEL_CRITICAL if level <= 10 else LEVEL_WARNING if level <= 20 else LEVEL_OK,
@@ -65,12 +63,14 @@ class RemoteBattery:
     def _address(keyboard):
         return keyboard.identity["address"].upper()
 
-    def _listed(self, keyboard, level, *, earliest):
+    def _listed(self, keyboard, level, *, earliest, connected=True):
         remotes = self._remotes()
         if keyboard is None:
             return not remotes
         matches = remotes[:1] if earliest else remotes
-        return any(remote.get("address", "").upper() == self._address(keyboard) and remote.get("connected") is True
+        # The UI lists a level only once the remote has reported one.
+        return any(remote.get("address", "").upper() == self._address(keyboard)
+                   and remote.get("connected") is connected
                    and remote.get("battery") == (-1 if level is None else level) for remote in matches)
 
     def _wait(self, condition, message):
@@ -90,14 +90,17 @@ class RemoteBattery:
                    "The main did not receive the remote's battery level")
         self._record["checks"].append({"phase": "received", "address": self._address(keyboard), "percent": level})
 
-    def expect(self, keyboard):
-        """Wait until ``keyboard`` (None: no remote) is earliest and both accessories publish its battery."""
+    def expect(self, keyboard, *, connected=True):
+        """Wait until ``keyboard`` (None: no remote) is earliest and both accessories publish its battery.
+
+        connected=False expects the main to list it as disconnected, asleep.
+        """
         level = None if keyboard is None else keyboard.battery_level
         expected = published(level, paired=keyboard is not None)
         last = {}
 
         def matched():
-            if not self._listed(keyboard, level, earliest=True):
+            if not self._listed(keyboard, level, earliest=True, connected=connected):
                 return None
             last["observed"] = observed = self.read()
             return observed if observed == expected else None
@@ -108,7 +111,7 @@ class RemoteBattery:
             error.add_note("Expected " + repr(expected) + ", last observed " + repr(last.get("observed")))
             raise
         check = {"phase": "published", "address": None if keyboard is None else self._address(keyboard),
-                 "percent": level, "observed": observed}
+                 "percent": level, "connected": connected and keyboard is not None, "observed": observed}
         self._record["checks"].append(check)
         event("remote_battery.published", dut=self.dut.name, **check)
         return observed

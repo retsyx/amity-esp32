@@ -16,8 +16,8 @@ esp_err_t amity_matter_start(const amity_matter_callbacks_t *callbacks) { return
 bool amity_matter_controller_enrollment_complete(void) { return AMITY_SEAM(amity_matter_controller_enrollment_complete); }
 esp_err_t amity_matter_update_state(const amity_matter_state_t *state) { return AMITY_SEAM(amity_matter_update_state, state); }
 esp_err_t amity_matter_flush_state(void) { return AMITY_SEAM(amity_matter_flush_state); }
-esp_err_t amity_matter_update_remote(bool paired, bool connected, int battery_percent, int charging) {
-    return AMITY_SEAM(amity_matter_update_remote, paired, connected, battery_percent, charging);
+esp_err_t amity_matter_update_remote(bool paired, int battery_percent, int charging) {
+    return AMITY_SEAM(amity_matter_update_remote, paired, battery_percent, charging);
 }
 esp_err_t amity_matter_get_status(amity_matter_status_t *status) { return AMITY_SEAM(amity_matter_get_status, status); }
 esp_err_t amity_matter_open_commissioning(uint16_t seconds) { return AMITY_SEAM(amity_matter_open_commissioning, seconds); }

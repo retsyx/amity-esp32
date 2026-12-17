@@ -82,10 +82,10 @@ esp_err_t amity_matter_update_state(const amity_matter_state_t *state);
 // Retry retained state after temporary CHIP queue saturation. Called by the
 // existing background poll, independently of new activity/input observations.
 esp_err_t amity_matter_flush_state(void);
-// Unknown readings use -1. Unpaired defaults to 100%/not charging;
-// paired but disconnected is unknown, regardless of supplied readings.
+// The earliest paired remote's last reported level and charging state; -1
+// when unknown. An unknown level is 100%. Unpaired is 100%, not charging.
 // Updates succeed as no-ops while the controller is disabled.
-esp_err_t amity_matter_update_remote(bool paired, bool connected, int battery_percent, int charging);
+esp_err_t amity_matter_update_remote(bool paired, int battery_percent, int charging);
 esp_err_t amity_matter_get_status(amity_matter_status_t *status);
 esp_err_t amity_matter_open_commissioning(uint16_t seconds);
 esp_err_t amity_matter_close_commissioning(void);

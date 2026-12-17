@@ -1201,15 +1201,18 @@ percent; `keyboard.set_battery(N)` changes it and notifies the main. Without a
 level the keyboard has no Battery Service. The battery case pairs HomeKit and
 Matter controllers, then runs three rounds of adding and removing two remotes,
 with a tap from each remote after every pairing. HomeKit and Matter must publish
-only the earliest paired remote's battery: level, low or charge-level warning,
-and an unknown charging state, or an unknown level while the earliest remote
-serves none. Adding the second remote, and changing its level once the main
-lists it, must leave the first remote's battery published for three seconds.
-Unpairing the earliest remote must publish the other's, which stays published
-when the first pairs again after it. With no remote paired, both publish a full
-battery that is not charging. Each wait first requires the main's remote list to
-show the expected earliest remote and level, and allows the main's 30-second
-battery poll.
+only the earliest paired remote's last reported battery: level, low or
+charge-level warning, and an unknown charging state, or a full battery while the
+earliest remote has reported no level. Adding the second remote, and changing
+its level once the main lists it, must leave the first remote's battery
+published for three seconds. Unpairing the earliest remote must publish the
+other's, which stays published when the first pairs again after it. Each round
+ends with the first remote disconnecting while still paired, as a sleeping
+remote does: the main must list it as disconnected and both must keep its last
+level for three seconds. With no remote paired, both publish a full battery
+that is not charging. Each wait first requires the main's remote list to show
+the expected earliest remote, connection and level, and allows the main's
+30-second battery poll.
 
 The two input cases scan a TV, AVR and two sources, then save both activities before
 sending input. The local case first sends one ten-key HID report: seven

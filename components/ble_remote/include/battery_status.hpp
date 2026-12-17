@@ -18,10 +18,11 @@ struct BatteryStatus {
     int percent = -1;
     int charging = -1; // -1 unknown, 0 not charging, 1 charging.
 };
-inline BatteryStatus reported_battery(bool paired, bool connected, BatteryStatus observed) {
-    if (!paired) return {100, 0};
-    if (!connected) return {};
-    return observed;
+// A paired remote's level is the last one it reported since boot, kept while
+// it sleeps; -1 until it reports one. Its charging state is known only while
+// it is connected. `observed` holds its current link's readings, if any.
+inline BatteryStatus reported_battery(bool connected, int last_percent, BatteryStatus observed) {
+    return {observed.percent >= 0 ? observed.percent : last_percent, connected ? observed.charging : -1};
 }
 inline bool battery_characteristic(uint16_t uuid) {
     return uuid == battery_level_uuid || uuid == battery_power_state_uuid || uuid == battery_level_status_uuid;

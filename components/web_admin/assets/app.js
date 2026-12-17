@@ -400,8 +400,9 @@ function renderDiagnostics(){
  const remotes=remoteState.remotes||[],labels=remoteLabels(remotes);
  // Name, RSSI and detail cells, with a separator cell after each of the first two, share columns so fields and separators line up across rows.
  const fields=(name,rssi,...details)=>{const cells=[name||'',rssi==null?'':'RSSI '+rssi+' dBm',details.filter(Boolean).join(' · ')];return cells.flatMap((cell,index)=>index<cells.length-1?[cell,cell&&cells.slice(index+1).some(Boolean)?' · ':'']:[cell]);};
- // A connected remote shows its signal and battery; any other follows its name with its connection state.
- const remote=(r,label)=>r.connected&&!r.unpairing?fields(label,r.rssi,r.battery>=0&&r.battery+'% battery',r.charging===true&&'Charging'):label+' · '+(r.unpairing?'Unpairing':r.connecting?'Connecting':r.last_error?`Connection failed (error ${r.last_error})`:r.waiting?'Waiting for remote':'Disconnected');
+ // A connected remote shows its signal and battery; any other follows its name with its connection state
+ // and, unless it is being unpaired, its last reported battery.
+ const remote=(r,label)=>r.connected&&!r.unpairing?fields(label,r.rssi,r.battery>=0&&r.battery+'% battery',r.charging===true&&'Charging'):label+' · '+(r.unpairing?'Unpairing':(r.connecting?'Connecting':r.last_error?`Connection failed (error ${r.last_error})`:r.waiting?'Waiting for remote':'Disconnected')+(r.battery>=0?' · '+r.battery+'% battery':''));
  const signal=(rssi,channel,network)=>fields(network,rssi,'channel '+channel);
  const peers=peerSignals.map(peer=>[peer.name+' Wi-Fi ',peer.rssi===undefined?'unavailable':signal(peer.rssi,peer.channel)]);
  const rows=[['Firmware ',String(state.version)],['Wi-Fi ',state.wifi_connected?signal(state.wifi_rssi,state.wifi_channel,state.wifi_ssid):'disconnected'],...peers,...(remotes.length?remotes.map((r,index)=>['Remote ',remote(r,labels[index])]):[['Remote ','Not paired']])],diagnostics=$('diagnostics');

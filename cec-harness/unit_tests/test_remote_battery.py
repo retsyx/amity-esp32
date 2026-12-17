@@ -287,9 +287,8 @@ class PublishedBatteryTests(unittest.TestCase):
         self.assertEqual(published(None, paired=False),
                          {"homekit": {"level": 100, "low": 0, "charging": 0},
                           "matter": {"status": 0, "percent_remaining": 200, "charge_level": 0, "charge_state": 3}})
-        self.assertEqual(published(None)["matter"], {"status": 1, "percent_remaining": None,
-                                                    "charge_level": 0, "charge_state": 0})
-        self.assertEqual(published(None)["homekit"], {"level": None, "low": None, "charging": None})
+        # A paired remote that never reported a level is full.
+        self.assertEqual(published(None), published(100))
         for level, low, charge in ((100, 0, 0), (21, 0, 0), (20, 1, 1), (11, 1, 1), (10, 1, 2), (0, 1, 2)):
             with self.subTest(level=level):
                 self.assertEqual(published(level)["homekit"], {"level": level, "low": low, "charging": None})
@@ -334,6 +333,22 @@ class PublishedBatteryTests(unittest.TestCase):
         battery.homekit.values, battery.matter.values = [published(None)["homekit"]], [published(None)["matter"]]
         battery.expect(keyboard)
         self.assertEqual(battery._record["checks"][-1]["percent"], None)
+
+    def test_an_asleep_remote_must_be_listed_disconnected_with_its_last_level(self):
+        keyboard = SimpleNamespace(identity={"address": "aa:bb:cc:dd:ee:ff"}, battery_level=40)
+        listed = {"address": "AA:BB:CC:DD:EE:FF", "connected": True, "battery": 40}
+        battery, state = self.observer([listed], [published(40)["homekit"]], [published(40)["matter"]])
+        with self.assertRaisesRegex(AssertionError, "earliest remote"):
+            battery.expect(keyboard, connected=False)
+        state["remotes"] = [dict(listed, connected=False)]
+        self.assertEqual(battery.expect(keyboard, connected=False), published(40))
+        self.assertEqual(battery._record["checks"][-1]["connected"], False)
+        with self.assertRaisesRegex(AssertionError, "earliest remote"):
+            battery.expect(keyboard)
+        # Asleep, the UI still lists the level it last reported.
+        state["remotes"] = [dict(listed, connected=False, battery=-1)]
+        with self.assertRaisesRegex(AssertionError, "earliest remote"):
+            battery.expect(keyboard, connected=False)
 
     def test_another_remotes_battery_or_a_late_earliest_remote_fails(self):
         first = SimpleNamespace(identity={"address": "aa:bb:cc:dd:ee:ff"}, battery_level=80)

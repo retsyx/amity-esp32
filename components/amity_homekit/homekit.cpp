@@ -66,7 +66,7 @@ std::array<Input,16> inputs;
 std::array<uint8_t,inputs.size()*5-2> display_order_value{};
 uint64_t input_config_revision=0,input_presentation_revision=0;
 bool inputs_dirty=true;
-bool battery_known=false, charging_known=false, audio_known=false;
+bool charging_known=false, audio_known=false;
 struct HapLock { HapLock(){hap_amity_lock();} ~HapLock(){hap_amity_unlock();} };
 struct StatusLock { StatusLock(){xSemaphoreTake(status_lock,portMAX_DELAY);} ~StatusLock(){xSemaphoreGive(status_lock);} };
 char *text(const char *value){return const_cast<char *>(value);}
@@ -97,10 +97,11 @@ esp_err_t save_input(unsigned slot,const char *name,int hidden){
 void refresh_remote_battery(){
     ble_remote_status_t status{};ble_remote_get_status(&status);
     // The one battery service is the earliest paired remote's, never another's.
+    // Its level is the last that remote reported, full until it reports one.
     const bool paired=status.count>0;const auto &remote=status.remotes[0];
-    battery_known=!paired||(remote.connected&&remote.battery_percent>=0);
     charging_known=!paired||(remote.connected&&remote.charging>=0);
-    if(battery_known){const int percent=paired?std::clamp(remote.battery_percent,0,100):100;update(battery_level,percent);update(battery_low,percent<=20);}
+    const int percent=paired&&remote.battery_percent>=0?std::min(remote.battery_percent,100):100;
+    update(battery_level,percent);update(battery_low,percent<=20);
     if(charging_known)update(battery_charging,paired?remote.charging:0);
 }
 void refresh_display_order(const std::array<size_t,inputs.size()> &rank){
@@ -156,7 +157,6 @@ int read(hap_read_data_t data[],int count,void *,void *){
     for(int i=0;i<count;++i){
         const auto hc=data[i].hc;
         *data[i].status=((hc==mute_char&&!audio_known)||
-            ((hc==battery_level||hc==battery_low)&&!battery_known)||
             (hc==battery_charging&&!charging_known))?HAP_STATUS_RES_ABSENT:HAP_STATUS_SUCCESS;
         failed|=*data[i].status!=HAP_STATUS_SUCCESS;
     }
