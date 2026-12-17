@@ -145,8 +145,10 @@ hap_status_t read(const Characteristic &characteristic) {
         fail_scenario("characteristic " + characteristic.uuid + " has no service read callback");
     hap_status_t status = HAP_STATUS_SUCCESS;
     hap_read_data_t data{handle(characteristic), &status};
-    if (characteristic.service->read(&data, 1, nullptr, nullptr) != HAP_SUCCESS)
-        fail_scenario("the read callback failed instead of reporting a status");
+    // The SDK reports a characteristic's error status only when the read fails.
+    const bool succeeded = characteristic.service->read(&data, 1, nullptr, nullptr) == HAP_SUCCESS;
+    if (succeeded != (status == HAP_STATUS_SUCCESS))
+        fail_scenario("the read callback result disagrees with its status");
     return status;
 }
 

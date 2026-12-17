@@ -148,16 +148,19 @@ void refresh_values(){
     refresh_inputs();
     refresh_remote_battery();
 }
+// The SDK sends each characteristic's status only when the read fails.
 int read(hap_read_data_t data[],int count,void *,void *){
-    if(disabled.load()){for(int i=0;i<count;++i)*data[i].status=HAP_STATUS_COMM_ERR;return HAP_SUCCESS;}
+    if(disabled.load()){for(int i=0;i<count;++i)*data[i].status=HAP_STATUS_COMM_ERR;return HAP_FAIL;}
     refresh_values();
+    bool failed=false;
     for(int i=0;i<count;++i){
         const auto hc=data[i].hc;
         *data[i].status=((hc==mute_char&&!audio_known)||
             ((hc==battery_level||hc==battery_low)&&!battery_known)||
             (hc==battery_charging&&!charging_known))?HAP_STATUS_RES_ABSENT:HAP_STATUS_SUCCESS;
+        failed|=*data[i].status!=HAP_STATUS_SUCCESS;
     }
-    return HAP_SUCCESS;
+    return failed?HAP_FAIL:HAP_SUCCESS;
 }
 int write(hap_write_data_t data[],int count,void *,void *){
     if(disabled.load()){for(int i=0;i<count;++i)*data[i].status=HAP_STATUS_COMM_ERR;return HAP_SUCCESS;}
