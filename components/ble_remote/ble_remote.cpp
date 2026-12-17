@@ -1513,12 +1513,14 @@ void forget_remotes() {
 
 // Removes unpaired remotes' bonds once no GAP procedure is running: resolver
 // changes are illegal while initiating or scanning, even though the UI has
-// already accepted Unpair.
+// already accepted Unpair. Forgetting a cleaned remote whose link is down needs
+// no controller procedure. It must not wait for one: a sleeping remote's
+// background connection restarts once the bond is gone and can run indefinitely.
 void clean_up_remotes() {
     Guard lock;
-    if (ble_gap_conn_active() || ble_gap_disc_active()) return;
+    const bool gap_idle = !ble_gap_conn_active() && !ble_gap_disc_active();
     for (auto &remote : remotes) {
-        if (remote.unpair != Unpair::Started) continue;
+        if (!gap_idle || remote.unpair != Unpair::Started) continue;
         const int bond = remove_peer(remote.address);
         if (bond) {
             ESP_LOGW(kTag, "Removing remote bond: %d", bond);

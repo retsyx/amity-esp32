@@ -144,8 +144,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             discovery-error disconnect-before-setup unreported-link-lost reconnect-backoff host-reset pairing
             stop-pairing-search stop-pairing-connect stop-pairing-security saved-layout disconnect-held-key
             changed-layout lost-layout-validation layout-without-hash two-remotes unpair-one-keeps-other
-            unpair-first-order pairing-full pairing-while-connected pairing-resumes-background restart-order
-            earlier-firmware-bond remote-backoff unpair-while-searching reconnect-setup-loss late-due)
+            unpair-beside-sleeping unpair-first-order pairing-full pairing-while-connected
+            pairing-resumes-background restart-order earlier-firmware-bond remote-backoff unpair-while-searching reconnect-setup-loss late-due)
     amity_test(ble_transport_no_privacy_test
         SOURCES ${ble_transport_sources}
         INCLUDES "${T}/ble_transport_fakes" "${C}/ble_remote/include"
