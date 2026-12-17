@@ -3,7 +3,8 @@
 The Pi owns keyboard reports, fixture control, authentication and pair/unpair
 operations through the shipping UI. Like the UI, pairing is untargeted: Amity
 selects the first nearby supported remote, so the Pi keyboard must be the only
-one advertising near the main.
+unpaired one advertising near the main. A test can pair one keyboard per Pi
+Bluetooth adapter; each pairs while the others are already paired.
 """
 
 from copy import deepcopy
@@ -76,6 +77,24 @@ def _reports(keyboard, consumer, keyboard_slots=6):
             or type(consumer) is not int or not 0 <= consumer <= 65535):
         raise ValueError("Use at most " + str(keyboard_slots) + " ordinary keyboard usages, eight modifiers and one 16-bit consumer usage")
     return sorted(keyboard), consumer
+
+
+class _RemoteAdministration:
+    """One main's test keyboards and the remote generation they last confirmed.
+
+    Every Pair or Unpair advances the main's single remote generation, so the
+    keyboards of one test share their expectation of it.
+    """
+
+    def __init__(self):
+        self.keyboards = []
+        self.generation = None
+
+
+def _administration(bed, dut):
+    if not hasattr(bed, "ble_remote_administration"):
+        bed.ble_remote_administration = {}
+    return bed.ble_remote_administration.setdefault(dut.identity.device_id, _RemoteAdministration())
 
 
 class LocalKeyboard:
@@ -218,7 +237,10 @@ class LocalKeyboard:
 
 
 class PairedKeyboard:
-    """Own a new test keyboard bond, never replacing an existing remote."""
+    """Own a new test keyboard bond, never replacing an existing remote.
+
+    Remotes the main already lists must be this test's other keyboards.
+    """
 
     _cleanup_priority = 1
     _cleanup_retryable = True
@@ -242,6 +264,8 @@ class PairedKeyboard:
         if not hasattr(bed, "control_observations"):
             bed.control_observations = []
         bed.control_observations.append(self._record)
+        self._administration = _administration(bed, dut)
+        self._administration.keyboards.append(self)
         bed.add_cleanup(self.close)
 
     def _note(self, phase, **values):
@@ -294,8 +318,33 @@ class PairedKeyboard:
 
     def _keyboard_remote(self, state):
         """This keyboard's entry among the DUT's paired remotes, found by its address."""
+        if self.identity is None:
+            return None
         address = self.identity["address"].upper()
         return next((remote for remote in state["remotes"] if remote["address"].upper() == address), None)
+
+    def _siblings(self):
+        """This test's other keyboards on the same main that own or may own a bond."""
+        return [keyboard for keyboard in self._administration.keyboards
+                if keyboard is not self and keyboard.identity is not None
+                and (keyboard._created or keyboard._pair_pending is not None
+                     or keyboard._unpair_pending is not None)]
+
+    def _foreign(self, state):
+        """Paired remotes that are neither this keyboard nor another of this test's."""
+        owned = {keyboard.identity["address"].upper() for keyboard in self._siblings()}
+        mine = self._keyboard_remote(state)
+        return [remote for remote in state["remotes"]
+                if remote is not mine and remote["address"].upper() not in owned]
+
+    def _expected_generation(self, state):
+        """Reject administration by anything but this test's keyboards."""
+        expected = self._administration.generation
+        if expected is not None and state["remote_generation"] != expected:
+            raise KeyboardConflict("Remote administration changed outside this test's keyboards")
+        if any(keyboard._pair_pending is not None or keyboard._unpair_pending is not None
+               for keyboard in self._siblings()):
+            raise KeyboardConflict("Another test keyboard is still pairing or unpairing")
 
     def _post(self, operation, state, deadline):
         request_id = uuid4().hex
@@ -324,6 +373,7 @@ class PairedKeyboard:
                 or response.get("admitted") is not True or response.get("remote_generation") != pending["generation"]):
             raise KeyboardConflict("The remote operation was not confirmed admitted on its reviewed generation")
         pending["admitted"] = True
+        self._administration.generation = pending["generation"]
         return pending
 
     def _paired_link(self, status, *, require_ready=True):
@@ -351,8 +401,8 @@ class PairedKeyboard:
                     raise KeyboardConflict("Remote administration changed while pairing the keyboard")
                 too_far = too_far or state.get("too_far") is True
                 error = state.get("last_error")
-                if (type(error) is int and error != 0 and not state["remotes"]
-                        and not any(state[name] for name in ("connecting", "pairing"))):
+                if (type(error) is int and error != 0 and self._keyboard_remote(state) is None
+                        and not self._foreign(state) and not any(state[name] for name in ("connecting", "pairing"))):
                     self._pair_pending = None
                     self._note("pair_failed", main_boot=self.boot, remote_generation=pending["generation"],
                                last_error=error, bonded=False, connected=False, too_far=too_far)
@@ -361,14 +411,14 @@ class PairedKeyboard:
                                         error)
                 if self._paired_link(state, require_ready=not for_cleanup):
                     self._created = True
-                    self._pair_generation = pending["generation"]
+                    self._pair_generation = self._administration.generation = pending["generation"]
                     self._pair_pending = None
                     self._note("pair_owned_for_cleanup" if for_cleanup else "paired",
                                main_boot=self.boot, remote_generation=self._pair_generation,
-                               address=self.identity["address"], connected=True, bonded=True)
+                               address=self.identity["address"], adapter=self.identity.get("adapter"),
+                               connected=True, bonded=True)
                     return
-                mine = self._keyboard_remote(state)
-                other_remote = any(remote is not mine for remote in state["remotes"])
+                other_remote = bool(self._foreign(state))
                 self._pause(deadline)
         except TimeoutError as error:
             if other_remote:
@@ -387,7 +437,8 @@ class PairedKeyboard:
         self.boot, self.group = system["boot_id"], system["consortium_id"]
         self._record["main_boot"] = self.boot
         state = self._status(deadline)
-        if state["remotes"]:
+        self._expected_generation(state)
+        if self._foreign(state):
             raise KeyboardConflict("An existing remote is paired. This test never replaces its bond")
         if not state["ready"] or any(state[name] for name in ("pairing", "connecting", "scanning")):
             raise KeyboardConflict("Remote administration must be idle before pairing the test keyboard")
@@ -396,6 +447,9 @@ class PairedKeyboard:
         self.identity = self.worker.open()
         if self.identity.get("keyboard_slots", 6) != self.keyboard_slots:
             raise KeyboardConflict("The keyboard worker did not confirm its report capacity")
+        if any(keyboard.identity["address"].upper() == self.identity["address"].upper()
+               for keyboard in self._administration.keyboards if keyboard is not self and keyboard.identity):
+            raise KeyboardConflict("Another test keyboard already uses this Bluetooth address")
         return self
 
     def _advertised(self):
@@ -415,8 +469,10 @@ class PairedKeyboard:
             raise KeyboardConflict("The advertised keyboard already has a Bluetooth peer")
         deadline = time.monotonic() + self.timeout if _deadline is None else _deadline
         state = self._status(deadline)
-        if not state["ready"] or state["remotes"] or any(state[name] for name in ("pairing", "connecting", "scanning")):
-            raise KeyboardConflict("Remote administration must be idle and unbonded before pairing")
+        self._expected_generation(state)
+        if (not state["ready"] or self._foreign(state) or self._keyboard_remote(state) is not None
+                or any(state[name] for name in ("pairing", "connecting", "scanning"))):
+            raise KeyboardConflict("Remote administration must be idle, with no other remote, before pairing")
         self._post("pair", state, deadline)
         self._finish_pair(deadline)
         self._disconnected = False
@@ -432,8 +488,61 @@ class PairedKeyboard:
         if not self._created or self._closed or self._disconnected:
             raise RuntimeError("This test has no connected keyboard to verify")
         state = self._status(time.monotonic() + self.timeout, _system=_system)
-        if state["remote_generation"] != self._pair_generation or not self._ready(state):
+        if state["remote_generation"] != self._administration.generation or not self._ready(state):
             raise KeyboardConflict("The test keyboard is no longer the connected bonded remote")
+        return self
+
+    def assert_remotes_full(self):
+        """With this test's keyboards in every remote slot, the UI's Pair must be refused.
+
+        The main consumes the reviewed generation, starts no search and keeps
+        every paired keyboard connected.
+        """
+        if not self._created or self._closed or self._disconnected:
+            raise RuntimeError("Pair this test's keyboards before checking the remote limit")
+        deadline = time.monotonic() + self.timeout
+        keyboards = [self, *self._siblings()]
+
+        def full(state):
+            limit = state.get("max_remotes")
+            return (type(limit) is int and limit >= 1 and len(keyboards) == limit
+                    and len(state["remotes"]) == limit and not self._foreign(state)
+                    and all(keyboard._ready(state) for keyboard in keyboards)
+                    and not any(state[name] for name in ("pairing", "connecting", "scanning")))
+
+        state = self._status(deadline)
+        self._expected_generation(state)
+        if not full(state):
+            raise KeyboardConflict("Every remote slot must hold one of this test's connected keyboards")
+        request_id = uuid4().hex
+        payload = {"request_id": request_id, "expected_boot_id": self.boot,
+                   "expected_remote_generation": state["remote_generation"]}
+        consumed = str(int(state["remote_generation"]) + 1)
+        self._note("pair_full_submit", request_id=request_id, remote_generation=state["remote_generation"],
+                   main_boot=self.boot)
+        failure = None
+        try:
+            self._request("/api/remotes/pair", payload, deadline=deadline)
+        except AmityHTTPError as error:
+            if error.status != 409:
+                failure = error
+        except Exception as error:
+            failure = error
+        else:
+            failure = AssertionError("The main started pairing another remote with every slot taken")
+        # The main consumes a reviewed generation even when it refuses the
+        # operation. An unchanged generation means it rejected the review.
+        state = self._status(deadline)
+        if state["remote_generation"] == consumed:
+            self._administration.generation = consumed
+        if failure is not None:
+            raise failure
+        if state["remote_generation"] != consumed:
+            raise KeyboardConflict("The main rejected the reviewed Pair instead of refusing another remote")
+        if not full(state):
+            raise AssertionError("A refused Pair changed the paired remotes or started a search")
+        self._note("pair_refused", main_boot=self.boot, remote_generation=consumed,
+                   remotes=[remote["address"] for remote in state["remotes"]])
         return self
 
     def assert_disconnected(self):
@@ -445,7 +554,7 @@ class PairedKeyboard:
             state = self._status(deadline)
             worker = self.worker.status()
             remote = self._keyboard_remote(state)
-            if state["remote_generation"] != self._pair_generation or remote is None:
+            if state["remote_generation"] != self._administration.generation or remote is None:
                 raise KeyboardConflict("The keyboard bond changed during its disconnect proof")
             if (remote["connected"] is False and worker.get("connected") is False
                     and worker.get("ready") is False):
@@ -572,14 +681,15 @@ class PairedKeyboard:
         try:
             while True:
                 state = self._status(deadline)
-                if state["remote_generation"] != self._pair_generation or self._keyboard_remote(state) is None:
+                if (state["remote_generation"] != self._administration.generation
+                        or self._keyboard_remote(state) is None):
                     raise KeyboardConflict("The keyboard bond changed while its links were dropped")
                 if self._ready(state):
                     break
                 self._pause(deadline)
         except TimeoutError as error:
             raise AssertionError("The main did not reconnect after its links were dropped early") from error
-        self._note("reconnected", main_boot=self.boot, remote_generation=self._pair_generation)
+        self._note("reconnected", main_boot=self.boot, remote_generation=self._administration.generation)
         for drop in drops:
             if drop["encrypted"]:
                 raise RuntimeError("The Pi dropped link " + str(drop["number"])
@@ -611,9 +721,17 @@ class PairedKeyboard:
             # to this worker can establish ownership for subsequent cleanup.
             self._finish_pair(deadline, check_health=check_health, for_cleanup=True)
         if self._created:
+            def expected():
+                # An admitted Unpair advanced the shared generation, which this
+                # test's other keyboards may have advanced since. An uncertain
+                # one is reconciled against its own reviewed generation.
+                pending = self._unpair_pending
+                if pending is None or pending.get("admitted"):
+                    return self._administration.generation
+                return pending["generation"]
+
             state = self._status(deadline, check_health=check_health)
-            expected = (self._unpair_pending or {}).get("generation", self._pair_generation)
-            if state["remote_generation"] != expected:
+            if state["remote_generation"] != expected():
                 raise KeyboardConflict("Remote administration changed before keyboard cleanup")
             if self._keyboard_remote(state) is not None or self._unpair_pending is not None:
                 if self._unpair_pending is None:
@@ -621,7 +739,7 @@ class PairedKeyboard:
                     self._post("unpair", state, deadline)
                 while True:
                     state = self._status(deadline, check_health=check_health)
-                    if state["remote_generation"] != self._unpair_pending["generation"]:
+                    if state["remote_generation"] != expected():
                         raise KeyboardConflict("Remote administration changed during keyboard cleanup")
                     if self._keyboard_remote(state) is None and not any(state[name] for name in ("pairing", "connecting")):
                         break
@@ -631,6 +749,7 @@ class PairedKeyboard:
                 raise KeyboardConflict("The DUT failed keyboard unpairing (error " + str(error) + ")")
             self._unpair_pending = None
             self._created = False
+            self._administration.generation = state["remote_generation"]
             self._note("unpaired", main_boot=self.boot, remote_generation=state["remote_generation"],
                        bonded=False, connected=False)
             return state
@@ -647,7 +766,7 @@ class PairedKeyboard:
             state = self._status(deadline)
             error = state.get("last_error")
             if (state["remote_generation"] != completed["remote_generation"]
-                    or not state["ready"] or state["remotes"]
+                    or not state["ready"] or self._foreign(state) or self._keyboard_remote(state) is not None
                     or any(state[name] for name in ("connecting", "pairing", "scanning"))
                     or type(error) is int and error != 0):
                 raise KeyboardConflict("Remote administration changed while the Pi finished disconnecting")
@@ -730,7 +849,7 @@ class _KeyboardReports:
         keyboard.assert_paired(_system=system)
         self.preflight = keyboard.checkpoint(_system=system)
         self.worker, self.identity = keyboard.worker, deepcopy(keyboard.identity)
-        self.generation, self.boot, self.group = keyboard._pair_generation, keyboard.boot, keyboard.group
+        self.generation, self.boot, self.group = keyboard._administration.generation, keyboard.boot, keyboard.group
         self.scan, self.bed, self.session = self.preflight.scan, keyboard.bed, keyboard.session
         self._state = deepcopy(self.preflight.state)
         if any(not _generation(self._state.get(field)) for field in
@@ -747,7 +866,7 @@ class _KeyboardReports:
         keyboard = self.keyboard
         if (not self._entered or self._closed or not keyboard._created or keyboard._closed
                 or keyboard._disconnected or keyboard.worker is not self.worker
-                or keyboard.identity != self.identity or keyboard._pair_generation != self.generation
+                or keyboard.identity != self.identity or keyboard._administration.generation != self.generation
                 or keyboard.boot != self.boot or keyboard.group != self.group):
             raise KeyboardConflict("The paired keyboard changed during its report context")
 

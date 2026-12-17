@@ -250,6 +250,29 @@ class BLEInputEvidence:
             if hasattr(primary, "add_note"):
                 primary.add_note("BLE all-buttons-up cleanup failed: " + type(cleanup_error).__name__)
 
+    @classmethod
+    def _all_up_each(cls, keyboards, primary):
+        """Release every remote; report the first cleanup failure after trying all."""
+        failure = None
+        for keyboard in keyboards:
+            try:
+                cls._all_up(keyboard, primary)
+            except Exception as error:
+                failure = failure or error
+        if failure is not None:
+            raise failure
+
+    def _hold_past(self, boundary_ns):
+        """Keep the current HID state until boundary_ns plus the CEC budget.
+
+        Two remotes' links have no mutual order. Holding this long lets an
+        earlier report on one link reach the main before a later report on the
+        other, including across the remote link's periodic LE Ping stalls.
+        """
+        until = boundary_ns + self._budget()
+        while (remaining := (until - time.monotonic_ns()) / 1e9) > 0:
+            time.sleep(remaining)
+
     def assert_tap(self, keyboard, component, *, usage=0x28, key=Key.SELECT):
         """Require a keyboard usage's fresh physical press and final release."""
         if component not in self.components:
@@ -336,19 +359,32 @@ class BLEInputEvidence:
         return self._finish(record, routes={key: component}, released=((component, release),),
                             release_once=True, validate_frames=verify)
 
-    def assert_overlapping_buttons(self, keyboard, *, volume, navigation):
-        """Right's release must leave Volume Up's independent stream running."""
+    def assert_overlapping_buttons(self, keyboard, *, volume, navigation, navigation_keyboard=None):
+        """Right's release must leave Volume Up's independent stream running.
+
+        Volume Up is held on ``keyboard``. With ``navigation_keyboard``, another
+        paired remote presses and releases Right.
+        """
+        other = navigation_keyboard
         if (volume not in self.components or navigation not in self.components or volume is navigation
-                or (volume.gpio, volume.address.logical) == (navigation.gpio, navigation.address.logical)):
+                or (volume.gpio, volume.address.logical) == (navigation.gpio, navigation.address.logical)
+                or other is keyboard):
             raise ValueError("Overlapping buttons need distinct physical recipients")
-        record = self._begin(keyboard, "overlapping_buttons")
+        record = self._begin(keyboard, "overlapping_buttons" if other is None else "overlapping_remotes")
+        if other is not None:
+            other.assert_paired()
         primary = None
         try:
             started, deadline = self._change(lambda: keyboard.report(keyboard=(), consumer=0xE9), record, "volume_down")
             first = self._press(volume, Key.VOLUME_UP, after=started, deadline_ns=deadline)
-            both, deadline = self._change(lambda: keyboard.report(keyboard=(0x4F,), consumer=0xE9), record, "right_down")
+            if other is None:
+                right_down = lambda: keyboard.report(keyboard=(0x4F,), consumer=0xE9)
+                right_release = lambda: keyboard.report(keyboard=(), consumer=0xE9)
+            else:
+                right_down, right_release = (lambda: other.report(keyboard=(0x4F,), consumer=0)), other.all_up
+            both, deadline = self._change(right_down, record, "right_down")
             right = self._press(navigation, Key.RIGHT, after=both, deadline_ns=deadline)
-            right_up, deadline = self._change(lambda: keyboard.report(keyboard=(), consumer=0xE9), record, "right_up")
+            right_up, deadline = self._change(right_release, record, "right_up")
             released_right = self._release(navigation, after=right_up, deadline_ns=deadline)
             continuation = released_right.timestamp_ns
             continued = self._press(volume, Key.VOLUME_UP, after=continuation,
@@ -378,7 +414,45 @@ class BLEInputEvidence:
             primary = error
             raise
         finally:
-            self._all_up(keyboard, primary)
+            self._all_up_each((keyboard,) if other is None else (keyboard, other), primary)
+
+    def assert_shared_key(self, first, second, component):
+        """Right held on two remotes is one key until its last holder releases it."""
+        if component not in self.components or first is second:
+            raise ValueError("A shared key needs two remotes and a scanned recipient")
+        record = self._begin(first, "shared_key")
+        second.assert_paired()
+        primary = None
+        try:
+            started, deadline = self._change(
+                lambda: first.report(keyboard=(0x4F,), consumer=0), record, "first_right_down")
+            pressed = self._press(component, Key.RIGHT, after=started, deadline_ns=deadline)
+            joined, _ = self._change(
+                lambda: second.report(keyboard=(0x4F,), consumer=0), record, "second_right_down")
+            self._hold_past(joined)
+            first_up, _ = self._change(first.all_up, record, "first_right_up")
+            # A press admitted after the first remote's up reached the main.
+            continued = self._press(component, Key.RIGHT, after=first_up + self._budget(),
+                                    deadline_ns=first_up + 2 * self._budget())
+            last_up, deadline = self._change(second.all_up, record, "second_right_up")
+            release = self._release(component, after=last_up, deadline_ns=deadline)
+            self._drain(time.monotonic_ns())
+            if any(gpio == component.gpio and frame.destination == component.address.logical
+                   and frame.opcode == 0x45 and started < frame.timestamp_ns < last_up
+                   for gpio, frame in self._snapshot()):
+                raise AssertionError("One remote's release ended a key the other remote still held")
+            record.update(component=component.name, first_press_wire_timestamp_ns=pressed.timestamp_ns,
+                          second_down_monotonic_ns=joined, first_up_monotonic_ns=first_up,
+                          continuing_press_wire_timestamp_ns=continued.timestamp_ns,
+                          second_up_monotonic_ns=last_up, release_frame=release.raw.hex(":"),
+                          release_wire_timestamp_ns=release.timestamp_ns)
+            return self._finish(record, routes={Key.RIGHT: component}, released=((component, release),),
+                                release_once=True)
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            self._all_up_each((first, second), primary)
 
     def assert_shared_recipient(self, keyboard, component):
         """Two navigation holds share one CEC stream and one final release."""
@@ -624,6 +698,58 @@ class BLEInputEvidence:
         finally:
             if not disconnected:
                 self._all_up(keyboard, primary)
+
+    def assert_disconnect_isolation(self, lost, kept, *, volume, navigation):
+        """Losing one remote's link ends only its own hold; the other remote's continues."""
+        if (volume not in self.components or navigation not in self.components or lost is kept
+                or (volume.gpio, volume.address.logical) == (navigation.gpio, navigation.address.logical)):
+            raise ValueError("Link-loss isolation needs two remotes and distinct physical recipients")
+        record = self._begin(lost, "disconnect_isolation")
+        kept.assert_paired()
+        primary, disconnected = None, False
+        try:
+            started, deadline = self._change(lambda: lost.report(keyboard=(), consumer=0xE9), record, "lost_volume_down")
+            volume_first = self._press(volume, Key.VOLUME_UP, after=started, deadline_ns=deadline)
+            held, deadline = self._change(lambda: kept.report(keyboard=(0x4F,), consumer=0), record, "kept_right_down")
+            right_first = self._press(navigation, Key.RIGHT, after=held, deadline_ns=deadline)
+            lost_at, deadline = self._change(lost.disconnect, record, "disconnect", kind="ble_disconnect")
+            disconnected = True
+            confirmed = record["input_changes"][-1]["disconnected_monotonic_ns"]
+            ended = self._release(volume, after=lost_at, deadline_ns=deadline)
+            # Presses admitted before the main handled the link loss finish
+            # within the budget; a later one shows the kept hold continued.
+            continued = self._press(navigation, Key.RIGHT, after=ended.timestamp_ns + self._budget(),
+                                    deadline_ns=ended.timestamp_ns + 2 * self._budget())
+            kept_up, deadline = self._change(kept.all_up, record, "kept_right_up")
+            released = self._release(navigation, after=kept_up, deadline_ns=deadline)
+            self._drain(time.monotonic_ns())
+            frames = self._snapshot()
+            if any(gpio == volume.gpio and frame.destination == volume.address.logical and frame.opcode == 0x45
+                   and started < frame.timestamp_ns <= lost_at for gpio, frame in frames):
+                raise AssertionError("The lost remote's held key ended before disconnection")
+            if any(gpio == volume.gpio and frame.destination == volume.address.logical and frame.opcode == 0x44
+                   and frame.operands == bytes([Key.VOLUME_UP]) and frame.timestamp_ns > ended.timestamp_ns
+                   for gpio, frame in frames):
+                raise AssertionError("The lost remote's key restarted after disconnect cleanup")
+            if any(gpio == navigation.gpio and frame.destination == navigation.address.logical
+                   and frame.opcode == 0x45 and held < frame.timestamp_ns < kept_up for gpio, frame in frames):
+                raise AssertionError("Losing one remote's link ended the other remote's hold")
+            lost.assert_disconnected()
+            kept.assert_paired()
+            record.update(lost_component=volume.name, kept_component=navigation.name,
+                          lost_first_press_wire_timestamp_ns=volume_first.timestamp_ns,
+                          kept_first_press_wire_timestamp_ns=right_first.timestamp_ns,
+                          disconnect_requested_monotonic_ns=lost_at, disconnected_monotonic_ns=confirmed,
+                          lost_release_wire_timestamp_ns=ended.timestamp_ns,
+                          kept_continuing_press_wire_timestamp_ns=continued.timestamp_ns,
+                          kept_up_monotonic_ns=kept_up, kept_release_wire_timestamp_ns=released.timestamp_ns)
+            return self._finish(record, routes={Key.VOLUME_UP: volume, Key.RIGHT: navigation},
+                                released=((volume, ended), (navigation, released)))
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            self._all_up_each((kept,) if disconnected else (lost, kept), primary)
 
     def __exit__(self, exc_type, exc, traceback):
         if self._entered:

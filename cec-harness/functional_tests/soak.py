@@ -86,7 +86,7 @@ def _released(components):
             raise AssertionError("A component retained a pressed key after its final release")
 
 
-def _keys(main, activity, selected, components, browser, keyboard, scan, matter, homekit, proof, activity_index,
+def _keys(main, activity, selected, components, browser, keyboards, scan, matter, homekit, proof, activity_index,
           activity_count):
     # The firmware clears the input gate when setup ends with no keys held.
     _, avr, player = selected
@@ -97,9 +97,12 @@ def _keys(main, activity, selected, components, browser, keyboard, scan, matter,
                 (Key.LEFT, player, 650, 0x50, None), (Key.VOLUME_DOWN, avr, 0, None, 0xEA))):
             route = ("ble", "matter", "homekit")[(proof["sweeps"] + activity_index + index) % 3]
             if route == "ble":
-                evidence.assert_key(keyboard, target, key=key, keyboard_usage=usage,
+                # Alternate the paired remotes.
+                remote = proof["ble_key_presses"] % len(keyboards)
+                evidence.assert_key(keyboards[remote], target, key=key, keyboard_usage=usage,
                                     consumer_usage=consumer, duration_ms=duration)
                 proof["ble_key_presses"] += 1
+                proof["ble_key_presses_by_remote"][remote] += 1
             elif route == "matter":
                 if key in (Key.VOLUME_UP, Key.VOLUME_DOWN):
                     command = lambda: matter.step_volume(1 if key == Key.VOLUME_UP else -1)
@@ -182,7 +185,7 @@ def test_soak():
                  "sweeps": 0, "activity_changes": 0, "ui_activity_changes": 0,
                  "api_activity_changes": 0, "matter_activity_changes": 0,
                  "homekit_activity_changes": 0,
-                 "key_presses": 0, "ble_key_presses": 0,
+                 "key_presses": 0, "ble_key_presses": 0, "ble_key_presses_by_remote": [0, 0],
                  "matter_key_presses": 0, "matter_rejection_checks": 0, "matter_standbys": 0,
                  "homekit_key_presses": 0, "homekit_rejection_checks": 0, "homekit_standbys": 0,
                  "completed": False}
@@ -201,9 +204,10 @@ def test_soak():
                                             display=tv, audio=avr, source=player), (tv, avr, player))
                       for number, (tv, avr, players) in enumerate(systems, 1)
                       for port, player in enumerate(players, 1)]
-        # Pair only after direct Add has finished on all members. The owned
-        # keyboard context releases input and removes its bond on every exit.
-        with main.pair_ble_keyboard() as keyboard, \
+        # Pair only after direct Add has finished on all members. Two remotes,
+        # one per Pi adapter, fill the main's remote slots. Each owned keyboard
+        # context releases input and removes its bond on every exit.
+        with main.pair_ble_keyboard() as first_remote, main.pair_ble_keyboard() as second_remote, \
                 SoakBrowser(main, [activity for activity, _ in selections]) as browser, \
                 MatterAccessory(main) as matter, HomeKitAccessory(main) as homekit:
             proof["ui"] = browser.report
@@ -220,8 +224,8 @@ def test_soak():
                                 homekit, homekit_slots, route=route)
                         proof["activity_changes"] += 1
                         proof[route + "_activity_changes"] += 1
-                        _keys(main, activity, selected, components, browser, keyboard, scan,
-                              matter, homekit, proof, index, len(selections))
+                        _keys(main, activity, selected, components, browser, (first_remote, second_remote),
+                              scan, matter, homekit, proof, index, len(selections))
                         _homekit_state(homekit, homekit_slots[activity.activity_id])
                         previous = selected
                     standby_route = ("ui", "matter", "homekit")[proof["sweeps"] % 3]

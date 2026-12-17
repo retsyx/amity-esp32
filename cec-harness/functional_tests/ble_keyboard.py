@@ -204,6 +204,78 @@ def test_ble_keyboard_early_link_loss():
                 player.wait_for_power(PowerState.STANDBY, since=stopped, command="standby")
 
 
+def test_ble_keyboard_two_remotes():
+    """Two paired remotes each control the main and share its key and gate state."""
+    main = DUT("amity-dut")
+    connection = main.tentacle(0)
+    tv = TvComponent(connection.front, "BLE2 TV")
+    avr = AvrComponent(connection.back, "BLE2 AVR")
+    player = PlaybackComponent(avr, "BLE2 Player", port=1)
+    next_player = PlaybackComponent(avr, "BLE2 Next", port=2, address_type="tuner")
+    components = (tv, avr, player, next_player)
+    with TestBed(main, *components):
+        # Each keyboard has its own Pi adapter. The second pairs while the
+        # first stays paired; a third Pair is refused with both slots taken.
+        with main.pair_ble_keyboard() as first, main.pair_ble_keyboard() as second:
+            first.assert_paired()
+            second.assert_remotes_full()
+            scan = main.scan_hdmi()
+            scan.assert_contains_only(*components)
+            for component in components:
+                scan.assert_on(component, component.endpoint)
+            with main.create_activity("Functional BLE two remotes", display=tv, source=player, audio=avr) as activity:
+                with main.create_activity("Functional BLE two next", display=None, source=next_player,
+                                          audio=None) as next_activity:
+                    started = activity.start()
+                    for component in (tv, avr, player):
+                        component.wait_for_power(PowerState.ON, since=started)
+                    next_player.assert_power(PowerState.STANDBY)
+                    avr.wait_for_input(player, since=started)
+                    activity.assert_active()
+                    with BLEInputEvidence(main, scan, *components) as evidence:
+                        evidence.assert_tap(first, player)
+                        evidence.assert_tap(second, player)
+                        evidence.assert_overlapping_buttons(first, volume=avr, navigation=player,
+                                                            navigation_keyboard=second)
+                        evidence.assert_overlapping_buttons(second, volume=avr, navigation=player,
+                                                            navigation_keyboard=first)
+                        evidence.assert_shared_key(first, second, player)
+                    # Unpair removes only the chosen remote. It then pairs
+                    # again while the other stays connected and working.
+                    first.unpair()
+                    with BLEInputEvidence(main, scan, *components) as evidence:
+                        evidence.assert_tap(second, player)
+                    first.pair()
+                    second.assert_paired()
+                    with BLEInputEvidence(main, scan, *components) as evidence:
+                        evidence.assert_tap(first, player)
+                        evidence.assert_tap(second, player)
+                    with BLEActivityEvidence(main, scan, *components) as evidence:
+                        evidence.assert_transition(second, old_source=player, source=next_player,
+                                                   display=None, old_display=tv, routing=avr, volume=avr,
+                                                   activity=next_activity, all_up=False)
+                        for component in (tv, avr, player):
+                            component.assert_power(PowerState.STANDBY)
+                        evidence.assert_gate_waits_for_every_remote(first, second, source=next_player,
+                                                                    routing=avr, activity=next_activity)
+                    next_activity.assert_active()
+                    restarted = activity.start()
+                    for component in (tv, avr, player):
+                        component.wait_for_power(PowerState.ON, since=restarted)
+                    next_player.wait_for_power(PowerState.STANDBY, since=restarted, command="standby")
+                    avr.wait_for_input(player, since=restarted)
+                    activity.assert_active()
+                    # Losing one remote's link ends only that remote's hold.
+                    with BLEInputEvidence(main, scan, *components) as evidence:
+                        evidence.assert_disconnect_isolation(first, second, volume=avr, navigation=player)
+                        evidence.assert_tap(second, player)
+                    activity.assert_active()
+                    stopped = activity.standby()
+                    for component in (tv, avr, player):
+                        component.wait_for_power(PowerState.STANDBY, since=stopped, command="standby")
+                    next_player.assert_power(PowerState.STANDBY)
+
+
 def test_ble_keyboard_local():
     _ble_keyboard(remote=False)
 

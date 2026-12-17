@@ -17,6 +17,8 @@ import sys
 import tempfile
 import time
 
+from .bluetooth import bluetooth_adapters
+
 
 PROTOCOL_VERSION = 1
 NAME = "Amity Test Keyboard"
@@ -30,6 +32,26 @@ CONNECTED_ADVERTISING_MS = (1280, 1280)
 LINK_DROP_HELPER = Path(__file__).resolve().with_name("ble_link_drop.py")
 LINK_DROP_TIMEOUT = 20
 MAX_LINK_DROPS = 5
+def _adapter_lock(adapter):
+    return Path(tempfile.gettempdir()) / ("amity-ble-" + adapter + ".lock")
+
+
+def _adapter_held(adapter):
+    """Whether another keyboard worker holds this adapter."""
+    try:
+        descriptor = os.open(_adapter_lock(adapter), os.O_RDWR | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        # Closing also releases a lock this probe acquired.
+        os.close(descriptor)
+    return False
+
+
 def _keyboard_slots(value):
     if type(value) is not int or value not in (6, 10):
         raise ValueError("Choose six or ten keyboard slots")
@@ -190,11 +212,14 @@ class BlueZKeyboard:
     """One temporary peripheral using BlueZ's existing system D-Bus service."""
 
     def __init__(self, adapter="hci0", name=NAME, *, keyboard_slots=6):
-        if not isinstance(adapter, str) or not re.fullmatch(r"hci[0-9]+", adapter):
+        # None takes the first adapter, in bluetooth_adapters() order, that no
+        # other keyboard holds, so concurrent keyboards never share one.
+        if adapter is not None and (not isinstance(adapter, str) or not re.fullmatch(r"hci[0-9]+", adapter)):
             raise ValueError("Choose a BlueZ hci adapter")
         if not isinstance(name, str) or not 1 <= len(name.encode("utf-8")) <= 26 or any(ord(c) < 32 for c in name):
             raise ValueError("The BLE keyboard name must contain 1–26 printable UTF-8 bytes")
-        self.adapter = "/org/bluez/" + adapter
+        self._requested = adapter
+        self.adapter = None if adapter is None else "/org/bluez/" + adapter
         self.name = name
         self.keyboard_slots = _keyboard_slots(keyboard_slots)
         self.path = "/org/amity/keyboard/worker" + str(os.getpid())
@@ -240,19 +265,48 @@ class BlueZKeyboard:
             raise RuntimeError("The keyboard peer is not connected to this adapter")
         self.peer = device
 
+    async def authorize_other_keyboard(self, device):
+        """Approve a new peer on another test keyboard's adapter, as its agent would.
+
+        BlueZ asks only its newest default agent, whichever adapter a pairing
+        uses. The keyboard on that adapter still proves and claims its own peer.
+        """
+        match = re.fullmatch(r"/org/bluez/(hci[0-9]+)/dev_[0-9A-F]{2}(?:_[0-9A-F]{2}){5}", device)
+        if match is None or not _adapter_held(match[1]):
+            raise RuntimeError("No test keyboard holds the peer's adapter")
+        peer = (await self._objects()).get(device, {}).get("org.bluez.Device1", {})
+        if (peer.get("Adapter") != "/org/bluez/" + match[1] or peer.get("Connected") is not True
+                or peer.get("Bonded") is True or peer.get("Paired") is True):
+            raise RuntimeError("The peer is not a new connection on that adapter")
+
     async def observe_device(self, options):
         device = _plain(options).get("device")
         if device is not None:
             await self.claim_peer(device)
+
+    def _claim_adapter(self):
+        adapters = [self._requested] if self._requested is not None else bluetooth_adapters()
+        if not adapters:
+            raise RuntimeError("The Pi has no Bluetooth adapter")
+        for adapter in adapters:
+            descriptor = os.open(_adapter_lock(adapter), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(descriptor)
+                if self._requested is not None:
+                    raise
+                continue
+            self._lock, self.adapter = descriptor, "/org/bluez/" + adapter
+            return
+        raise RuntimeError("Every Bluetooth adapter already has a test keyboard")
 
     async def open(self):
         if self._closed or self.bus is not None:
             raise RuntimeError("The BLE peripheral adapter cannot be reopened")
         from dbus_next.aio import MessageBus
         from dbus_next import BusType
-        lock = Path(tempfile.gettempdir()) / ("amity-ble-" + self.adapter.rsplit("/", 1)[-1] + ".lock")
-        self._lock = os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self._claim_adapter()
         try:
             self.bus = await asyncio.wait_for(MessageBus(bus_type=BusType.SYSTEM).connect(), 5)
             objects = await self._objects()
@@ -289,7 +343,8 @@ class BlueZKeyboard:
             await self._call(self.adapter, "org.bluez.LEAdvertisingManager1", "RegisterAdvertisement", "oa{sv}",
                              [advertisement, {}])
             self._advertising = True
-            return {"address": self.address, "type": 0, "name": self.name}
+            return {"address": self.address, "type": 0, "name": self.name,
+                    "adapter": self.adapter.rsplit("/", 1)[-1]}
         except BaseException as error:
             try:
                 await self.close()
@@ -621,6 +676,9 @@ def _interfaces(owner):
 
         async def _authorize(self, device):
             try:
+                if not isinstance(device, str) or not device.startswith(owner.adapter + "/"):
+                    await owner.authorize_other_keyboard(device)
+                    return
                 if not owner._advertising:
                     raise RuntimeError("The fixture is not advertising")
                 await owner.claim_peer(device)
@@ -736,7 +794,7 @@ async def _main(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Temporary BlueZ BLE keyboard stdio worker")
-    parser.add_argument("--adapter", default="hci0")
+    parser.add_argument("--adapter", help="BlueZ adapter; by default the first free one, built-in first")
     parser.add_argument("--name", default=NAME)
     parser.add_argument("--keyboard-slots", type=int, choices=(6, 10), default=6)
     args = parser.parse_args(argv)

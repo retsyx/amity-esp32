@@ -13,6 +13,10 @@ from .trace import event
 
 
 _STATUS_POLL_SECONDS = 0.05
+# BLE delivers a report within this bound, including across the remote link's
+# periodic LE Ping stalls. A gate probe sent later could reach the main after
+# its one-second fallback and prove nothing.
+_GATE_PROBE_MARGIN_NS = 300_000_000
 
 
 class BLEActivityEvidence(BLEInputEvidence):
@@ -272,6 +276,113 @@ class BLEActivityEvidence(BLEInputEvidence):
                       routing_wire_timestamp_ns=route.timestamp_ns,
                       fallback_lower_bound_monotonic_ns=fallback_lower,
                       settled_monotonic_ns=settled,
+                      fallback_observation_end_monotonic_ns=fallback_observed,
+                      fresh_press_wire_timestamp_ns=fresh.timestamp_ns,
+                      final_release_wire_timestamp_ns=released.timestamp_ns,
+                      observation_end_monotonic_ns=through,
+                      frames=[{"gpio": gpio, "frame": frame.raw.hex(":"),
+                               "wire_timestamp_ns": frame.timestamp_ns} for gpio, frame in frames], passed=True)
+        event("ble_input.assert_passed", dut=self.dut.name, **record)
+        return self
+
+    def assert_gate_waits_for_every_remote(self, keyboard, holder, *, source, routing, activity):
+        """Reselecting from one remote keeps the input gate closed while another holds a button.
+
+        ``activity`` is current, with ``source`` as its only device besides
+        ``routing``. ``holder`` holds Down; ``keyboard``'s F1-F4 shortcut
+        reselects the activity, which cancels Down before setup. After setup,
+        with ``keyboard`` all up and Down still held, a Left tap must be
+        discarded. Down is never released, so fresh input waits for the
+        one-second fallback, and the swallowed Down must not replay.
+        """
+        if source not in self.components or routing not in self.components or keyboard is holder:
+            raise ValueError("The gate check needs two remotes and the captured source and routing")
+        rows = self.dut.get_configuration()["activities"]
+        targets = [index for index, row in enumerate(rows) if row.get("activity_id") == activity.activity_id]
+        if len(targets) != 1 or not 0 <= targets[0] <= 3:
+            raise AssertionError("The BLE activity shortcut needs one of the first four saved activities")
+        target = targets[0]
+        if self.dut.get_state().get("current_activity") != target:
+            raise AssertionError("The gate check reselects the current activity")
+        record = self._begin(keyboard, "activity_gate_other_remote")
+        holder.assert_paired()
+        record.update(activity_id=activity.activity_id, target=target, owner=source.dut.identity.device_id)
+        budget = self._budget()
+        with keyboard.reports() as chooser, holder.reports() as held:
+            down, _ = self._report_change(held, record, "other_down_down", keyboard=(0x51,))
+            first = self._press(source, Key.DOWN, after=down, deadline_ns=down + budget)
+            repeated = self._press(source, Key.DOWN, after=first.timestamp_ns,
+                                   deadline_ns=first.timestamp_ns + budget)
+            self._report_change(chooser, record, "shortcut_down", keyboard=(0x3A + target,))
+            # BLE can select this owned row without Activity.start(). Give its
+            # normal cleanup the same pending-selection ownership beforehand.
+            activity._needs_standby = True
+            activity._last_start_request, activity._last_start_terminal = None, False
+            selected, _ = self._report_change(chooser, record, "shortcut_up")
+            activity_deadline = selected + int(activity.timeout * 1_000_000_000)
+            record["activity_deadline_monotonic_ns"] = activity_deadline
+            ended = self._release(source, after=selected, deadline_ns=selected + budget)
+            powered = self._control(source, 0x44, after=selected, deadline_ns=activity_deadline, operands=b"\x6d")
+            if ended.timestamp_ns >= powered.timestamp_ns:
+                raise AssertionError("The reselection did not end the other remote's hold before setup")
+            route = self._control(routing, 0x86, after=selected, deadline_ns=activity_deadline,
+                                  operands=source.address.physical.to_bytes(2, "big"))
+            if powered.timestamp_ns >= route.timestamp_ns:
+                raise AssertionError("The reselected BLE source was not powered before routing")
+            # Setup has finished, so only the input gate can discard the probe.
+            settled = self._settled(target, activity_deadline)
+            fallback_lower = route.timestamp_ns + 1_000_000_000
+            probe, _ = self._report_change(chooser, record, "gated_left_down", keyboard=(0x50,))
+            _, probe_sent = self._report_change(chooser, record, "gated_left_up")
+            if probe_sent >= fallback_lower - _GATE_PROBE_MARGIN_NS:
+                raise AssertionError("The BLE gate probe missed the one-second release window")
+            # The fallback runs from the end of setup. Observe it expire with
+            # Down still held: nothing may replay.
+            fallback_observed = settled + 1_000_000_000 + budget
+            self._drain(fallback_observed)
+            fresh_down, _ = self._report_change(chooser, record, "fresh_select_down", keyboard=(0x28,))
+            fresh = self._press(source, Key.SELECT, after=fresh_down, deadline_ns=fresh_down + budget)
+            fresh_up, _ = self._report_change(chooser, record, "fresh_select_up")
+            released = self._release(source, after=fresh_up, deadline_ns=fresh_up + budget)
+            if (fresh.timestamp_ns >= released.timestamp_ns
+                    or not self._handled(source, fresh) or not self._handled(source, released)):
+                raise AssertionError("The fresh BLE tap did not produce its physical press and final release")
+            self._report_change(held, record, "other_down_up")
+            activity._last_start_terminal = True
+
+        for component, frame in ((source, powered), (routing, route)):
+            if not self._handled(component, frame):
+                raise AssertionError("The captured BLE activity command was dropped or modified")
+        source.wait_for_power(PowerState.ON, since=selected, timeout=self.dut._runtime.cec_timeout)
+        routing.wait_for_input(source, since=selected, timeout=self.dut._runtime.cec_timeout)
+        through = time.monotonic_ns() + budget
+        record["idle_receive_since_ns"] = self._drain(through)
+        self._validate()
+        through = time.monotonic_ns()
+        record["idle_receive_since_ns"] = self._drain(through)
+        frames = [(gpio, frame) for gpio, frame in self._snapshot()
+                  if record["started_monotonic_ns"] < frame.timestamp_ns <= through]
+        mine = [frame for gpio, frame in frames if gpio == source.gpio and frame.destination == source.address.logical]
+        if sum(frame.opcode == 0x45 and frame.timestamp_ns > fresh_down for frame in mine) != 1:
+            raise AssertionError("The fresh BLE tap needs exactly one final release")
+        for gpio, frame in frames:
+            if frame.opcode != 0x44 or frame.operands == b"\x6d":
+                continue
+            recipient = gpio == source.gpio and frame.destination == source.address.logical
+            old = recipient and frame.operands == bytes([Key.DOWN]) and frame.timestamp_ns < ended.timestamp_ns
+            new = (recipient and frame.operands == bytes([Key.SELECT])
+                   and fresh_down < frame.timestamp_ns < released.timestamp_ns)
+            if not old and not new:
+                raise AssertionError("A gated or swallowed BLE press crossed the reselection")
+        if any(component.pressed_key is not None for component in self.components):
+            raise AssertionError("The BLE reselection left a recipient pressed")
+        record.update(first_press_wire_timestamp_ns=first.timestamp_ns,
+                      repeat_wire_timestamp_ns=repeated.timestamp_ns,
+                      old_release_wire_timestamp_ns=ended.timestamp_ns,
+                      power_on_wire_timestamp_ns=powered.timestamp_ns,
+                      routing_wire_timestamp_ns=route.timestamp_ns,
+                      settled_monotonic_ns=settled, probe_down_monotonic_ns=probe,
+                      probe_up_monotonic_ns=probe_sent, fallback_lower_bound_monotonic_ns=fallback_lower,
                       fallback_observation_end_monotonic_ns=fallback_observed,
                       fresh_press_wire_timestamp_ns=fresh.timestamp_ns,
                       final_release_wire_timestamp_ns=released.timestamp_ns,
