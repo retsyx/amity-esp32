@@ -135,7 +135,8 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/ble_keyboard.py`: pairs a Pi BLE HID keyboard and verifies
   taps, overlapping buttons and disconnect cleanup with local/member equipment,
   and reconnection after links dropped before the main reports them. A second
-  keyboard on the Pi's second Bluetooth adapter checks two remotes at once.
+  keyboard on the Pi's second Bluetooth adapter checks two remotes at once, and
+  repeated adding and removing against the remote battery HomeKit and Matter publish.
 - `functional_tests/matter.py` (`--test matter`): selects published activity
   inputs, checks keypad, playback, volume, mute and standby commands on local
   and member CEC wires, and verifies unsupported keys and an invalid input
@@ -1195,6 +1196,21 @@ activity restarts, one remote holds Volume Up and the other holds Right.
 Disconnecting the first must end only Volume Up; Right must keep repeating
 until the second remote releases it.
 
+`main.pair_ble_keyboard(battery_level=N)` also serves a Battery Service at N
+percent; `keyboard.set_battery(N)` changes it and notifies the main. Without a
+level the keyboard has no Battery Service. The battery case pairs HomeKit and
+Matter controllers, then runs three rounds of adding and removing two remotes,
+with a tap from each remote after every pairing. HomeKit and Matter must publish
+only the earliest paired remote's battery: level, low or charge-level warning,
+and an unknown charging state, or an unknown level while the earliest remote
+serves none. Adding the second remote, and changing its level once the main
+lists it, must leave the first remote's battery published for three seconds.
+Unpairing the earliest remote must publish the other's, which stays published
+when the first pairs again after it. With no remote paired, both publish a full
+battery that is not charging. Each wait first requires the main's remote list to
+show the expected earliest remote and level, and allows the main's 30-second
+battery poll.
+
 The two input cases scan a TV, AVR and two sources, then save both activities before
 sending input. The local case first sends one ten-key HID report: seven
 navigation keys, Mute and both volume keys. A report carries at most ten keys,
@@ -1418,7 +1434,7 @@ saved identities, then adding a different board and proving both owners' physica
 configuration and physical control through the replacement adapter,
 `--test default_physical_address` for four local/member scanned/fallback cases,
 `--test hostname` for local and two-board hostname changes across reboots,
-`--test ble_keyboard` for five real BLE keyboard cases (requires an unpaired main),
+`--test ble_keyboard` for six real BLE keyboard cases (requires an unpaired main),
 `--test matter` for Matter accessory controls with local and member equipment,
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,
 or `--test all` for all ordinary scenarios. The same credentials, TLS and output

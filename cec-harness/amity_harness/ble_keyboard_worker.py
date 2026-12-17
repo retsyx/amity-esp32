@@ -58,6 +58,12 @@ def _keyboard_slots(value):
     return value
 
 
+def _battery_level(value):
+    if value is not None and (type(value) is not int or not 0 <= value <= 100):
+        raise ValueError("A battery level is a percentage from 0 through 100")
+    return value
+
+
 def report_map(keyboard_slots=6):
     slots = _keyboard_slots(keyboard_slots)
     return bytes.fromhex(
@@ -144,6 +150,14 @@ class KeyboardWorker:
             # Timestamp completed link teardown before the separate status
             # read; its latency must not extend the physical CEC budget.
             return {**status, "disconnected_monotonic_ns": disconnected}
+        if operation == "battery":
+            _keys(arguments, ("level",))
+            level = _battery_level(arguments["level"])
+            if level is None:
+                raise ValueError("Choose a battery level")
+            if getattr(self.backend, "battery_level", None) is None:
+                raise RuntimeError("This keyboard has no battery service")
+            return await self.backend.set_battery(level)
         if operation == "forget_peer":
             _keys(arguments, ())
             await self.backend.forget_peer()
@@ -211,7 +225,7 @@ class KeyboardWorker:
 class BlueZKeyboard:
     """One temporary peripheral using BlueZ's existing system D-Bus service."""
 
-    def __init__(self, adapter="hci0", name=NAME, *, keyboard_slots=6):
+    def __init__(self, adapter="hci0", name=NAME, *, keyboard_slots=6, battery_level=None):
         # None takes the first adapter, in bluetooth_adapters() order, that no
         # other keyboard holds, so concurrent keyboards never share one.
         if adapter is not None and (not isinstance(adapter, str) or not re.fullmatch(r"hci[0-9]+", adapter)):
@@ -222,6 +236,9 @@ class BlueZKeyboard:
         self.adapter = None if adapter is None else "/org/bluez/" + adapter
         self.name = name
         self.keyboard_slots = _keyboard_slots(keyboard_slots)
+        # A Battery Service is served only when a level is given.
+        self.battery_level = _battery_level(battery_level)
+        self.battery = None
         self.path = "/org/amity/keyboard/worker" + str(os.getpid())
         self.bus = self._lock = None
         self._application = self._advertising = self._agent = self._pairable_changed = False
@@ -344,7 +361,7 @@ class BlueZKeyboard:
                              [advertisement, {}])
             self._advertising = True
             return {"address": self.address, "type": 0, "name": self.name,
-                    "adapter": self.adapter.rsplit("/", 1)[-1]}
+                    "adapter": self.adapter.rsplit("/", 1)[-1], "battery_level": self.battery_level}
         except BaseException as error:
             try:
                 await self.close()
@@ -386,6 +403,14 @@ class BlueZKeyboard:
                 "ready": owned and connected and bonded and all(notifying.values()),
                 "advertisement_registered": self._advertising and self._application,
                 "notifying": notifying, "peer_address": peer.get("Address")}
+
+    async def set_battery(self, level):
+        """Change the served Battery Level; a subscribed peer is notified."""
+        self.battery_level = level
+        self.battery.value = bytes((level,))
+        self.battery.emit_properties_changed({"Value": self.battery.value})
+        await asyncio.sleep(0)
+        return {"level": level, "notifying": self.battery.notifying}
 
     async def publish(self, number, value):
         self.characteristics[number].value = bytes(value)
@@ -538,12 +563,13 @@ def _interfaces(owner):
             return managed
 
     class Service(ServiceInterface):
-        def __init__(self):
+        def __init__(self, code):
             super().__init__("org.bluez.GattService1")
+            self.code = code
 
         @dbus_property(access=PropertyAccess.READ)
         def UUID(self) -> 's':
-            return uuid("1812")
+            return uuid(self.code)
 
         @dbus_property(access=PropertyAccess.READ)
         def Primary(self) -> 'b':
@@ -554,9 +580,10 @@ def _interfaces(owner):
             return []
 
     class Characteristic(ServiceInterface):
-        def __init__(self, code, value, flags, number=None):
+        def __init__(self, code, value, flags, number=None, service=service_path):
             super().__init__("org.bluez.GattCharacteristic1")
             self.code, self.value, self.flags, self.number = code, bytes(value), flags, number
+            self.service = service
             self.notifying = False
 
         @dbus_property(access=PropertyAccess.READ)
@@ -565,7 +592,7 @@ def _interfaces(owner):
 
         @dbus_property(access=PropertyAccess.READ)
         def Service(self) -> 'o':
-            return service_path
+            return self.service
 
         @dbus_property(access=PropertyAccess.READ)
         def Flags(self) -> 'as':
@@ -596,7 +623,7 @@ def _interfaces(owner):
 
         @method()
         def StartNotify(self):
-            if self.number is None:
+            if self.number is None and "notify" not in self.flags:
                 raise DBusError("org.bluez.Error.NotSupported", "Not an input report")
             self.notifying = True
             self.emit_properties_changed({"Notifying": True})
@@ -712,7 +739,7 @@ def _interfaces(owner):
             pass
 
     owner._exports.append((owner.path, Application()))
-    owner._exports.append((service_path, Service()))
+    owner._exports.append((service_path, Service("1812")))
     managed[service_path] = {"org.bluez.GattService1": {
         "UUID": Variant("s", uuid("1812")), "Primary": Variant("b", True), "Includes": Variant("ao", [])}}
     definitions = (("2a4a", b"\x11\x01\x00\x02", ["read", "encrypt-read"], None),
@@ -734,6 +761,16 @@ def _interfaces(owner):
             managed[descriptor] = {"org.bluez.GattDescriptor1": {
                 "UUID": Variant("s", uuid("2908")), "Characteristic": Variant("o", path),
                 "Flags": Variant("as", ["read", "encrypt-read"])}}
+    if owner.battery_level is not None:
+        battery_path = owner.path + "/service1"
+        owner._exports.append((battery_path, Service("180f")))
+        managed[battery_path] = {"org.bluez.GattService1": {
+            "UUID": Variant("s", uuid("180f")), "Primary": Variant("b", True), "Includes": Variant("ao", [])}}
+        flags = ["read", "notify", "encrypt-read"]
+        owner.battery = Characteristic("2a19", (owner.battery_level,), flags, service=battery_path)
+        owner._exports.append((battery_path + "/char0", owner.battery))
+        managed[battery_path + "/char0"] = {"org.bluez.GattCharacteristic1": {
+            "UUID": Variant("s", uuid("2a19")), "Service": Variant("o", battery_path), "Flags": Variant("as", flags)}}
     advertisement, agent = owner.path + "/advertisement", owner.path + "/agent"
     owner._exports.extend(((advertisement, Advertisement()), (agent, Agent())))
     return owner.path, advertisement, agent
@@ -789,7 +826,8 @@ async def _main(args):
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(signum, stop.set)
-    await serve(reader, sys.stdout, BlueZKeyboard(args.adapter, args.name, keyboard_slots=args.keyboard_slots), stop)
+    await serve(reader, sys.stdout, BlueZKeyboard(args.adapter, args.name, keyboard_slots=args.keyboard_slots,
+                                                  battery_level=args.battery_level), stop)
 
 
 def main(argv=None):
@@ -797,6 +835,7 @@ def main(argv=None):
     parser.add_argument("--adapter", help="BlueZ adapter; by default the first free one, built-in first")
     parser.add_argument("--name", default=NAME)
     parser.add_argument("--keyboard-slots", type=int, choices=(6, 10), default=6)
+    parser.add_argument("--battery-level", type=int, help="Serve a Battery Service at this percentage")
     args = parser.parse_args(argv)
     asyncio.run(_main(args))
     return 0

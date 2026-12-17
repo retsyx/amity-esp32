@@ -29,6 +29,10 @@ from .enrollment import (MatterEnrollment, _CLEANUP_ALLOWANCE, _MAX_REQUEST,
 from .trace import event
 
 
+# The main publishes the earliest paired remote's battery on this endpoint.
+REMOTE_BATTERY_ENDPOINT = 3
+
+
 class MatterError(RuntimeError):
     """Native details are retained only in the private Pi controller log."""
 
@@ -219,6 +223,10 @@ class MatterAccessory:
     def read_inputs(self):
         return self._operation("read_inputs")
 
+    def read_battery(self):
+        """The remote battery's Power Source attributes; percent_remaining is in half percent."""
+        return self._operation("read_battery")
+
     def select_input(self, index):
         return self._operation("select_input", index=_byte(index, "Input index"))
 
@@ -260,6 +268,15 @@ class MatterAccessory:
                                or type(row["index"]) is not int or not 0 <= row["index"] <= 255
                                or not isinstance(row["name"], str) for row in result["inputs"])):
                     raise MatterError("Matter worker returned invalid input attributes")
+            elif operation == "read_battery":
+                if (not isinstance(result, dict)
+                        or set(result) != {"status", "percent_remaining", "charge_level", "charge_state"}
+                        or any(type(result[name]) is not int or not 0 <= result[name] <= 255
+                               for name in ("status", "charge_level", "charge_state"))
+                        or result["percent_remaining"] is not None
+                        and (type(result["percent_remaining"]) is not int
+                             or not 0 <= result["percent_remaining"] <= 200)):
+                    raise MatterError("Matter worker returned invalid remote battery attributes")
             elif type(result) is not int or not 0 <= result <= 255:
                 raise MatterError("Matter worker returned no command status")
         except (KeyboardInterrupt, SystemExit):
@@ -278,7 +295,8 @@ def _validate_request(value):
     if (not isinstance(value, dict) or set(value) != {"request_id", "device_id", "operation", "arguments"}
             or any(not isinstance(value[field], str) or re.fullmatch(r"[0-9a-f]{32}", value[field]) is None
                    for field in ("request_id", "device_id"))
-            or value["operation"] not in ("open", "close", "read_inputs", "select_input", "send_key", "playback", "power", "mute", "volume")
+            or value["operation"] not in ("open", "close", "read_inputs", "read_battery", "select_input", "send_key",
+                                          "playback", "power", "mute", "volume")
             or not isinstance(value["arguments"], dict)):
         raise ValueError("Invalid Matter accessory request")
     operation, arguments = value["operation"], value["arguments"]
@@ -382,6 +400,16 @@ async def _operate(controller, clusters, request, timeout):
         return {"inputs": [{"index": int(row.index), "name": row.name}
                            for row in values[cluster.Attributes.InputList]],
                 "current_input": int(values[cluster.Attributes.CurrentInput])}
+    if operation == "read_battery":
+        from chip.clusters.Types import Nullable
+        cluster = clusters.PowerSource
+        names = {"status": cluster.Attributes.Status, "percent_remaining": cluster.Attributes.BatPercentRemaining,
+                 "charge_level": cluster.Attributes.BatChargeLevel, "charge_state": cluster.Attributes.BatChargeState}
+        response = await asyncio.wait_for(controller.ReadAttribute(1, [
+            (REMOTE_BATTERY_ENDPOINT, attribute) for attribute in names.values()]), timeout)
+        values = response[REMOTE_BATTERY_ENDPOINT][cluster]
+        return {name: None if isinstance(values[attribute], Nullable) else int(values[attribute])
+                for name, attribute in names.items()}
     endpoint = 1
     if operation == "select_input":
         command = clusters.MediaInput.Commands.SelectInput(index=arguments["index"])

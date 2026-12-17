@@ -7,6 +7,9 @@ from amity_harness.ble_input import BLEInputEvidence
 from amity_harness.ble_fifo import BLEFIFOEvidence
 from amity_harness.ble_activity_input import BLEActivityEvidence
 from amity_harness.ble_keyboard import PairedKeyboard
+from amity_harness.homekit import HomeKitAccessory
+from amity_harness.matter import MatterAccessory
+from amity_harness.remote_battery import RemoteBattery
 
 
 def test_ble_keyboard_lifecycle():
@@ -274,6 +277,73 @@ def test_ble_keyboard_two_remotes():
                     for component in (tv, avr, player):
                         component.wait_for_power(PowerState.STANDBY, since=stopped, command="standby")
                     next_player.assert_power(PowerState.STANDBY)
+
+
+# Each round: the first and second remotes' levels, then the levels each
+# changes to while both are paired (None keeps it). A first remote without a
+# level serves no Battery Service.
+BATTERY_ROUNDS = ((80, 30, 20, 55), (None, 15, None, 10), (11, 100, 21, 0))
+
+
+def _battery_round(main, scan, player, battery, first_level, second_level, first_change, second_change):
+    def tap(keyboard):
+        with BLEInputEvidence(main, scan, player) as evidence:
+            evidence.assert_tap(keyboard, player)
+
+    with PairedKeyboard(main, battery_level=first_level) as first:
+        first.open()
+        first.pair()
+        tap(first)
+        battery.expect(first)
+        with PairedKeyboard(main, battery_level=second_level) as second:
+            second.open()
+            second.pair()
+            tap(second)
+            first.assert_paired()
+            # The later remote's battery is never published.
+            battery.expect(first)
+            second.set_battery(second_change)
+            battery.received(second)
+            battery.holds(first)
+            if first_change is not None:
+                first.set_battery(first_change)
+                battery.expect(first)
+            # Removing the earliest remote publishes the other's battery; the
+            # first, added again, follows it.
+            first.unpair()
+            battery.expect(second)
+            first.pair()
+            tap(first)
+            battery.expect(second)
+            second.unpair()
+            battery.expect(first)
+            tap(first)
+        first.unpair()
+        battery.expect(None)
+
+
+def test_ble_keyboard_battery_cycles():
+    """Remotes added and removed repeatedly; HomeKit and Matter publish only the earliest's battery."""
+    main = DUT("amity-dut")
+    player = PlaybackComponent(main.tentacle(0).back, "BLE Battery", power=PowerState.OFF,
+                               address=CecAddress(4, 0x1000))
+    with TestBed(main, player):
+        with MatterAccessory(main) as matter, HomeKitAccessory(main) as homekit:
+            battery = RemoteBattery(main, homekit, matter)
+            battery.expect(None)
+            player.standby()
+            scan = main.scan_hdmi()
+            scan.assert_contains_only(player)
+            scan.assert_on(player, player.endpoint)
+            with main.create_activity("Functional BLE battery", display=None, source=player) as activity:
+                started = activity.start()
+                player.wait_for_power(PowerState.ON, since=started)
+                activity.assert_active()
+                for levels in BATTERY_ROUNDS:
+                    _battery_round(main, scan, player, battery, *levels)
+                activity.assert_active()
+                stopped = activity.standby()
+                player.wait_for_power(PowerState.STANDBY, since=stopped, command="standby")
 
 
 def test_ble_keyboard_local():

@@ -22,7 +22,7 @@ import time
 from uuid import uuid4
 
 from .activity import ActivityAction
-from .ble_keyboard_worker import LINK_DROP_TIMEOUT, MAX_LINK_DROPS
+from .ble_keyboard_worker import LINK_DROP_TIMEOUT, MAX_LINK_DROPS, _battery_level
 from .dut import AmityHTTPError, _positive_seconds
 from .keys import Key, _prepare_key
 from .trace import event
@@ -100,20 +100,22 @@ def _administration(bed, dut):
 class LocalKeyboard:
     """Bounded JSON IPC to the Pi's short-lived D-Bus keyboard worker."""
 
-    def __init__(self, *, python=sys.executable, timeout=20, keyboard_slots=6):
+    def __init__(self, *, python=sys.executable, timeout=20, keyboard_slots=6, battery_level=None):
         if not isinstance(python, str) or not python or "\x00" in python:
             raise ValueError("Choose the keyboard worker's Python executable")
         _positive_seconds(timeout, "Keyboard IPC timeout")
         self.python, self.timeout = python, timeout
         self.keyboard_slots = _keyboard_slots(keyboard_slots)
+        self.battery_level = _battery_level(battery_level)
         self._process = self._stderr = None
         self._sequence = 0
         self._buffer = bytearray()
         self._lock = threading.Lock()
 
     def _command(self):
+        battery = [] if self.battery_level is None else ["--battery-level", str(self.battery_level)]
         return [self.python, "-u", "-m", "amity_harness.ble_keyboard_worker",
-                "--keyboard-slots", str(self.keyboard_slots)]
+                "--keyboard-slots", str(self.keyboard_slots), *battery]
 
     def _environment(self):
         return {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
@@ -182,7 +184,8 @@ class LocalKeyboard:
                     or not isinstance(result.get("name"), str) or not result["name"]
                     or not isinstance(result.get("address"), str)
                     or re.fullmatch(r"[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}", result["address"]) is None
-                    or result.get("keyboard_slots", 6) != self.keyboard_slots):
+                    or result.get("keyboard_slots", 6) != self.keyboard_slots
+                    or result.get("battery_level") != self.battery_level):
                 raise RuntimeError("BLE keyboard worker has no valid advertised identity")
             return result
         except BaseException:
@@ -198,6 +201,9 @@ class LocalKeyboard:
 
     def disconnect(self):
         return self._rpc("disconnect")
+
+    def set_battery(self, level):
+        return self._rpc("battery", {"level": level})
 
     def forget_peer(self):
         return self._rpc("forget_peer")
@@ -245,7 +251,7 @@ class PairedKeyboard:
     _cleanup_priority = 1
     _cleanup_retryable = True
 
-    def __init__(self, dut, *, timeout=None, keyboard_slots=6):
+    def __init__(self, dut, *, timeout=None, keyboard_slots=6, battery_level=None):
         bed = getattr(dut, "_testbed", None)
         if (bed is None or not bed._entered or bed._closed or bed.session is None
                 or not any(owner is dut for owner in bed.duts)
@@ -253,6 +259,8 @@ class PairedKeyboard:
             raise RuntimeError("Pair the keyboard on an original main inside its active TestBed")
         self.dut, self.bed, self.session = dut, bed, bed.session
         self.keyboard_slots = _keyboard_slots(keyboard_slots)
+        # None serves no Battery Service, so the main knows no battery level.
+        self.battery_level = _battery_level(battery_level)
         self.timeout = dut._runtime.timeout if timeout is None else timeout
         _positive_seconds(self.timeout, "BLE keyboard pairing timeout")
         self.worker = None
@@ -443,12 +451,18 @@ class PairedKeyboard:
         if not state["ready"] or any(state[name] for name in ("pairing", "connecting", "scanning")):
             raise KeyboardConflict("Remote administration must be idle before pairing the test keyboard")
         factory = self.dut._runtime.keyboard_factory or LocalKeyboard
-        self.worker = factory() if self.keyboard_slots == 6 else factory(keyboard_slots=self.keyboard_slots)
+        options = {name: value for name, value, default in (("keyboard_slots", self.keyboard_slots, 6),
+                                                            ("battery_level", self.battery_level, None))
+                   if value != default}
+        self.worker = factory(**options)
         self.identity = self.worker.open()
         if self.identity.get("keyboard_slots", 6) != self.keyboard_slots:
             raise KeyboardConflict("The keyboard worker did not confirm its report capacity")
+        if self.identity.get("battery_level") != self.battery_level:
+            raise KeyboardConflict("The keyboard worker did not confirm its battery service")
         if any(keyboard.identity["address"].upper() == self.identity["address"].upper()
-               for keyboard in self._administration.keyboards if keyboard is not self and keyboard.identity):
+               for keyboard in self._administration.keyboards
+               if keyboard is not self and keyboard.identity and not keyboard._closed):
             raise KeyboardConflict("Another test keyboard already uses this Bluetooth address")
         return self
 
@@ -491,6 +505,20 @@ class PairedKeyboard:
         if state["remote_generation"] != self._administration.generation or not self._ready(state):
             raise KeyboardConflict("The test keyboard is no longer the connected bonded remote")
         return self
+
+    def set_battery(self, level):
+        """Change this keyboard's served Battery Level; the main reads it over BLE."""
+        if _battery_level(level) is None or self.battery_level is None:
+            raise ValueError("Set a level on a keyboard that serves a Battery Service")
+        if not self._started or self._closed or self.worker is None:
+            raise RuntimeError("Open the BLE keyboard before changing its battery")
+        receipt = self.worker.set_battery(level)
+        if (not isinstance(receipt, dict) or receipt.get("level") != level
+                or type(receipt.get("notifying")) is not bool):
+            raise KeyboardConflict("The keyboard worker did not confirm its battery level")
+        self.battery_level = level
+        self._note("battery", level=level, notifying=receipt["notifying"])
+        return receipt
 
     def assert_remotes_full(self):
         """With this test's keyboards in every remote slot, the UI's Pair must be refused.
