@@ -642,7 +642,8 @@ int main(int argc, char **argv) {
         scenario.rfind("pairing-retry", 0) == 0 || scenario.rfind("stop-pairing", 0) == 0 ||
         scenario == "earlier-firmware-bond";
     const bool two = scenario == "two-remotes" || scenario == "unpair-one-keeps-other" ||
-        scenario == "unpair-first-order" || scenario == "pairing-full" || scenario == "remote-backoff";
+        scenario == "unpair-first-order" || scenario == "unpair-beside-sleeping" || scenario == "pairing-full" ||
+        scenario == "remote-backoff";
     if (scenario == "pairing-resolved-random-error") fake::peer.type = 1;
     if (two) fake::save({{0, "First remote"}, {1, "Second remote"}});
     else if (scenario == "restart-order") fake::save({{1, "Second remote"}, {0, "First remote"}});
@@ -1352,6 +1353,33 @@ int main(int argc, char **argv) {
         fake::notify(5, {0x00}, 0);
         assert((fake::events == std::vector<E>{{1, 0xffff, false}, {0, 0, false}}));
         assert(fake::disconnects == 1 && fake::connects.size() == 2 && fake::terminations.size() == 1);
+    } else if (scenario == "unpair-beside-sleeping") {
+        fake::run_steps(1);
+        fake::complete_connect(0, 1);
+        fake::run_steps(1);
+        // The second remote is connected; the first sleeps behind a background connection.
+        assert(fake::remote(1).connected && fake::remote(0).waiting && fake::connects.size() == 2);
+        assert(fake::unpair(1) == ESP_OK);
+        assert(fake::terminations == std::vector<uint16_t>{44});
+        fake::run_steps(1);
+        // Bond removal waits for the controller to cancel the background connection.
+        assert(fake::cancellations == 1 && fake::privacy_removals.empty() && fake::remote(1).unpairing);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        assert(fake::privacy_removals.size() == 1 && fake::same(fake::privacy_removals[0], fake::devices[1].address));
+        assert(fake::saved().size() == 1 && fake::saved_device(0));
+        // With the bond gone, listening for the sleeping remote resumes before
+        // the unpaired remote's link is down, and never ends.
+        assert(fake::connects.size() == 3 && fake::connecting && fake::connects[2].listed.size() == 1);
+        assert(fake::same(fake::connects[2].listed[0], fake::peer));
+        assert(fake::status().count == 2 && fake::remote(1).unpairing);
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL), 1);
+        fake::run_steps(1);
+        // Its link is down, so the unpaired remote is gone at once.
+        auto status = fake::status();
+        assert(status.count == 1 && fake::is(status.remotes[0], 0) && status.remotes[0].waiting);
+        assert(fake::connecting && fake::connects.size() == 3 && fake::cancellations == 1);
+        assert(ble_remote_start_pairing(20) == ESP_OK);
     } else if (scenario == "unpair-first-order") {
         fake::run_steps(1);
         assert(fake::unpair(0) == ESP_OK);
