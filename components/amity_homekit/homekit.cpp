@@ -162,9 +162,11 @@ int read(hap_read_data_t data[],int count,void *,void *){
     }
     return failed?HAP_FAIL:HAP_SUCCESS;
 }
+// The SDK sends each characteristic's status only when the write fails.
 int write(hap_write_data_t data[],int count,void *,void *){
-    if(disabled.load()){for(int i=0;i<count;++i)*data[i].status=HAP_STATUS_COMM_ERR;return HAP_SUCCESS;}
+    if(disabled.load()){for(int i=0;i<count;++i)*data[i].status=HAP_STATUS_COMM_ERR;return HAP_FAIL;}
     const auto configuration=hub->active_configuration();
+    bool failed=false;
     static const std::pair<int,uint8_t> keys[]={{0,0x48},{1,0x49},{2,0x4b},{3,0x4c},{4,0x01},{5,0x02},
         {6,0x03},{7,0x04},{8,0x00},{9,0x0d},{10,0x0d},{15,0x35}};
     for(int i=0;i<count;++i){
@@ -187,10 +189,11 @@ int write(hap_write_data_t data[],int count,void *,void *){
             if(d.hc==in.target_visible){if(d.val.i==0||d.val.i==1)result=save_input(n,nullptr,d.val.i);break;}
         }
         *d.status=result==ESP_OK?HAP_STATUS_SUCCESS:result==ESP_ERR_INVALID_ARG?HAP_STATUS_VAL_INVALID:HAP_STATUS_COMM_ERR;
+        failed|=result!=ESP_OK;
         // Power/input/mute report observed hub state, not optimistic acknowledgements.
         if(result==ESP_OK&&d.hc!=active&&d.hc!=active_input&&d.hc!=mute_char)hap_char_update_val(d.hc,&d.val);
     }
-    refresh_values();return HAP_SUCCESS;
+    refresh_values();return failed?HAP_FAIL:HAP_SUCCESS;
 }
 hap_char_t *integer(hap_serv_t *service,const char *uuid,uint16_t permissions,int value,int max){
     auto *hc=hap_char_uint8_create(text(uuid),permissions,value);

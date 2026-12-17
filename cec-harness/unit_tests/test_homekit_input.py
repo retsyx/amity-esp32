@@ -348,38 +348,26 @@ class HomeKitInputTests(unittest.TestCase):
             {"kind": "invalid_input", "index": 17, "status": -70410, "passed": True},
             {"kind": "recovery", "key": 8, "passed": True}])
 
-    def test_dropped_commands_accept_noop_acknowledgements_and_preserve_actual_statuses(self):
+    def test_rejections_are_recorded_with_their_statuses(self):
         records = [self.frame(0x44, stamp=220, operands=(0,)), self.frame(0x45, stamp=260)]
-        for statuses, input_status in (([0, 0, 0, 0, -70410], 0),
-                                       ([-70410, 0, -70410, 0, 0], -70410),
-                                       ([0] * 5, 0)):
-            with self.subTest(statuses=statuses, input_status=input_status):
-                main, homekit, activity = self.rejected(records, statuses=[*statuses, 0], input_status=input_status)
-                checks = main._testbed.control_observations[-1]["checks"]
-                self.assertEqual(checks[:5], [{"key": key, "status": status}
-                                             for key, status in zip(scenario.UNSUPPORTED_KEYS, statuses)])
-                self.assertEqual(checks[-2], {"kind": "invalid_input", "index": 17,
-                                             "status": input_status, "passed": True})
-                self.assertEqual(homekit.send_key.call_count, 6)
-                homekit.select_input.assert_called_once_with(17)
-                activity.assert_active.assert_called()
+        main, homekit, activity = self.rejected(records)
+        checks = main._testbed.control_observations[-1]["checks"]
+        self.assertEqual(checks[:5], [{"key": key, "status": -70410} for key in scenario.UNSUPPORTED_KEYS])
+        self.assertEqual(checks[-2], {"kind": "invalid_input", "index": 17, "status": -70410, "passed": True})
+        self.assertEqual(homekit.send_key.call_count, 6)
+        homekit.select_input.assert_called_once_with(17)
+        activity.assert_active.assert_called()
 
-    def test_noop_acknowledgements_cannot_hide_a_leaked_physical_command(self):
-        for opcode, operands in ((0x44, (12,)), (0x36, ()), (0x82, (0x10, 0))):
-            with self.subTest(opcode=opcode):
-                with self.assertRaisesRegex(AssertionError, "physical CEC control"):
-                    self.rejected([self.frame(opcode, operands=operands)], statuses=[0] * 6, input_status=0)
+    def test_unsupported_key_must_be_rejected_as_an_invalid_value(self):
+        for statuses in ([0], [-70410, -70410, 0], [-70402], [False], [None]):
+            with self.subTest(statuses=statuses):
+                with self.assertRaisesRegex(AssertionError, "did not reject an unsupported remote key"):
+                    self.rejected(statuses=statuses)
 
-    def test_unsupported_key_communication_failure_is_not_a_noop_acknowledgement(self):
-        for status in (-70402, False, None):
+    def test_unpublished_input_must_be_rejected_as_an_invalid_value(self):
+        for status in (0, -70402, False, None):
             with self.subTest(status=status):
-                with self.assertRaisesRegex(AssertionError, "unexpected status for an unsupported remote key"):
-                    self.rejected(statuses=[status])
-
-    def test_unpublished_input_communication_failure_is_not_a_noop_acknowledgement(self):
-        for status in (-70402, False, None):
-            with self.subTest(status=status):
-                with self.assertRaisesRegex(AssertionError, "unexpected status for an unpublished input"):
+                with self.assertRaisesRegex(AssertionError, "did not reject an unpublished input"):
                     self.rejected(input_status=status)
 
     def test_rejected_commands_require_wire_observation_through_recovery(self):
