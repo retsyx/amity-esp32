@@ -33,6 +33,9 @@ _MAX_MESSAGE = 65536
 _BASE_UUID = "-0000-1000-8000-0026BB765291"
 
 
+HAP_RESOURCE_ABSENT = -70409
+
+
 class HomeKitError(RuntimeError):
     """Controller diagnostics remain in its private HomeKit worker log."""
 
@@ -86,6 +89,12 @@ class _Layout:
                       "speaker_active": (aid, characteristic(speaker, "B0")["iid"]),
                       "mute": (aid, characteristic(speaker, "11A")["iid"]),
                       "volume": (aid, characteristic(speaker, "EA")["iid"])}
+        # The remote battery service, when the accessory publishes one.
+        batteries = services("96")
+        if len(batteries) > 1:
+            raise HomeKitError("A required HomeKit service is missing or ambiguous")
+        self.battery = {name: (aid, characteristic(batteries[0], kind)["iid"])
+                        for name, kind in (("level", "68"), ("low", "79"), ("charging", "8F"))} if batteries else None
         self.inputs = [{name: (aid, characteristic(service, kind)["iid"])
                         for name, kind in (("index", "E6"), ("name", "E3"),
                                            ("configured", "D6"), ("visibility", "135"))}
@@ -172,6 +181,23 @@ class _Session:
                       for row in self.layout.inputs
                       if values[row["configured"]] == 1 and values[row["visibility"]] == 0]
             return {"inputs": inputs, "current_input": values[chars["current_input"]]}
+        if operation == "read_battery":
+            if self.layout.battery is None:
+                raise HomeKitError("HomeKit publishes no remote battery service")
+            locations = self.layout.battery
+            values = await self.pairing.get_characteristics(list(locations.values()))
+            result = {}
+            for name, location in locations.items():
+                value = values.get(location)
+                status = value.get("status", 0) if isinstance(value, dict) else None
+                # The accessory reports an unknown level as an absent resource.
+                if status == HAP_RESOURCE_ABSENT:
+                    result[name] = None
+                elif status != 0 or "value" not in value:
+                    raise HomeKitError("HomeKit could not read the remote battery")
+                else:
+                    result[name] = value["value"]
+            return result
         if operation == "read_state":
             values = await self._read([chars[name] for name in ("active", "current_input", "speaker_active")])
             return {"active": values[chars["active"]] == 1, "current_input": values[chars["current_input"]],
@@ -370,6 +396,12 @@ class HomeKitAccessory:
                            or type(row["index"]) is not int or not 1 <= row["index"] <= 16
                            or not isinstance(row["name"], str) for row in result["inputs"])):
                 raise HomeKitError("HomeKit returned invalid input characteristics")
+        elif operation == "read_battery":
+            if (not isinstance(result, dict) or set(result) != {"level", "low", "charging"}
+                    or any(value is not None and (type(value) is not int or not 0 <= value <= maximum)
+                           for value, maximum in ((result["level"], 100), (result["low"], 1),
+                                                  (result["charging"], 2)))):
+                raise HomeKitError("HomeKit returned invalid remote battery characteristics")
         elif operation == "read_state":
             if (not isinstance(result, dict) or set(result) != {"active", "current_input", "speaker_active"}
                     or type(result["active"]) is not bool or type(result["speaker_active"]) is not bool
@@ -386,6 +418,10 @@ class HomeKitAccessory:
 
     def read_state(self):
         return self._operation("read_state")
+
+    def read_battery(self):
+        """The remote battery service: level, low and charging, None while absent."""
+        return self._operation("read_battery")
 
     def select_input(self, index):
         return self._operation("select_input", _integer(index, 0xffffffff, "Input index"))
@@ -469,7 +505,8 @@ async def _worker_main(storage, timeout, output):
                 elif operation == "close":
                     await asyncio.wait_for(session.close(), timeout)
                     result = {"closed": True}
-                elif operation in ("read_inputs", "read_state", "select_input", "send_key", "power", "mute", "volume"):
+                elif operation in ("read_inputs", "read_state", "read_battery", "select_input", "send_key", "power",
+                                   "mute", "volume"):
                     result = await asyncio.wait_for(session.operation(operation, arguments), timeout)
                 else:
                     raise ValueError("Unknown HomeKit worker operation")
