@@ -281,7 +281,7 @@ def test_ble_keyboard_two_remotes():
 
 # Each round: the first and second remotes' levels, then the levels each
 # changes to while both are paired (None keeps it). A first remote without a
-# level serves no Battery Service.
+# level serves no Battery Service, so the main publishes it as full.
 BATTERY_ROUNDS = ((80, 30, 20, 55), (None, 15, None, 10), (11, 100, 21, 0))
 
 
@@ -318,12 +318,16 @@ def _battery_round(main, scan, player, battery, first_level, second_level, first
             second.unpair()
             battery.expect(first)
             tap(first)
-        first.unpair()
-        battery.expect(None)
+        # Asleep, disconnected but paired, the remote keeps its last level.
+        first.disconnect()
+        first.assert_disconnected()
+        battery.expect(first, connected=False)
+        battery.holds(first)
+    battery.expect(None)
 
 
 def test_ble_keyboard_battery_cycles():
-    """Remotes added and removed repeatedly; HomeKit and Matter publish only the earliest's battery."""
+    """Remotes added, removed and asleep; HomeKit and Matter publish only the earliest's last battery level."""
     main = DUT("amity-dut")
     player = PlaybackComponent(main.tentacle(0).back, "BLE Battery", power=PowerState.OFF,
                                address=CecAddress(4, 0x1000))

@@ -101,7 +101,8 @@ void update_battery(Profile &profile, uint16_t uuid, const uint8_t *data, size_t
     }
     ble::BatteryStatus value{profile.battery_percent, profile.charging};
     if (ble::parse_battery(uuid, data, size, value)) {
-        profile.battery_percent = value.percent;
+        // A report without a level keeps the last one.
+        if (value.percent >= 0) profile.battery_percent = value.percent;
         profile.charging = value.charging;
     }
 }
@@ -141,6 +142,8 @@ struct Remote {
     // Failed links since the last ready one; sets the retry backoff.
     unsigned failures = 0;
     int64_t retry_at = 0;
+    // The level its last link reported, kept while it sleeps; -1 until one does.
+    int battery_percent = -1;
 };
 std::vector<Remote> remotes;
 
@@ -723,6 +726,7 @@ int on_gap_event(ble_gap_event *event, void *arg) {
             // counted when the worker finished it.
             if (remote->last_error && link.ready) count_failure(remote->failures);
             remote->retry_at = esp_timer_get_time() + (remote->last_error ? backoff_us(remote->failures) : 0);
+            if (link.profile.battery_percent >= 0) remote->battery_percent = link.profile.battery_percent;
             remote->link = -1;
         }
         if (procedure_pending && procedure_handle == link.handle) finish_procedure(BLE_HS_ENOTCONN);
@@ -1814,7 +1818,7 @@ extern "C" void ble_remote_get_status(ble_remote_status_t *out) {
         paired_remote.connecting = link && !link->ready;
         paired_remote.waiting = remote.waiting;
         paired_remote.unpairing = remote.unpair != Unpair::None;
-        const auto battery = ble::reported_battery(true, paired_remote.connected,
+        const auto battery = ble::reported_battery(paired_remote.connected, remote.battery_percent,
             link ? ble::BatteryStatus{link->profile.battery_percent, link->profile.charging} : ble::BatteryStatus{});
         paired_remote.battery_percent = battery.percent;
         paired_remote.charging = battery.charging;

@@ -751,7 +751,16 @@ def main():
                     page.evaluate('() => refresh()')
                     expect(page.locator('#diagnostics')).to_contain_text('Remote Couch Clicker Atomic · ' + connection)
                     expect(page.locator('#diagnostics')).not_to_contain_text('RSSI -58')
+                    expect(page.locator('#diagnostics')).not_to_contain_text('% battery')
                 passed("Diagnostics follows a remote that is not connected by its name and connection state")
+                for fields, connection in [({'waiting': True, 'battery': 40}, 'Waiting for remote · 40% battery'),
+                                           ({'battery': 0}, 'Disconnected · 0% battery'),
+                                           ({'last_error': 8, 'waiting': True, 'battery': 40},
+                                            'Connection failed (error 8) · 40% battery')]:
+                    fixture['remotes'] = remote_state(paired_remote(*ATOMIC, **fields))
+                    page.evaluate('() => refresh()')
+                    expect(page.locator('#diagnostics')).to_contain_text('Remote Couch Clicker Atomic · ' + connection)
+                passed("Diagnostics adds a sleeping remote's last reported battery after its connection state")
                 fixture['remotes'] = remote_state(paired_remote(ATOMIC[0], 'Atomic', connected=True, rssi=-58, battery=85))
                 page.evaluate('() => refresh()')
                 expect(page.locator('#remoteStatus')).to_have_text('')
@@ -785,7 +794,7 @@ def main():
                 assert len(edges) == 3 and all(len({round(edge, 1) for edge in column if edge is not None}) == 1 for column in zip(*edges)), edges
                 fixture['remotes']['remotes'][1].update(connected=False, waiting=True)
                 page.evaluate('() => refresh()')
-                expect(page.locator('#diagnostics dd').nth(3)).to_have_text('Couch Clicker Atomic · Waiting for remote')
+                expect(page.locator('#diagnostics dd').nth(3)).to_have_text('Couch Clicker Atomic · Waiting for remote · 5% battery')
                 expect(page.locator('#diagnostics dd').nth(2)).to_have_text('Siri Remote, Gen 3 · RSSI -61 dBm · 80% battery · Charging')
                 passed('Diagnostics lists each paired remote in pairing order with its own details')
                 fixture['remotes'] = remote_state(paired_remote(*SIRI), paired_remote('C8:69:CD:40:AB:12', ' Siri Remote, Gen 3 '))

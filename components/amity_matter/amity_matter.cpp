@@ -428,22 +428,22 @@ extern "C" esp_err_t amity_matter_start(const amity_matter_callbacks_t *app_call
     return ESP_OK;
 }
 
-extern "C" esp_err_t amity_matter_update_remote(bool paired, bool connected, int percent, int charging)
+extern "C" esp_err_t amity_matter_update_remote(bool paired, int percent, int charging)
 {
     if (percent < -1 || percent > 100 || charging < -1 || charging > 1) return ESP_ERR_INVALID_ARG;
     // Members and retired mains run no Matter user services; nothing to publish.
     if (!controller_enabled.load()) return ESP_OK;
     if (!started.load()) return ESP_ERR_INVALID_STATE;
     if (!paired) { percent = 100; charging = 0; }
-    else if (!connected) { percent = charging = -1; }
+    // A remote is full until it reports a level; sleep never hides its last one.
+    else if (percent < 0) percent = 100;
     using namespace esp_matter;
     using namespace PowerSource;
-    const auto status = !paired ? PowerSourceStatusEnum::kUnspecified :
-        connected ? PowerSourceStatusEnum::kActive : PowerSourceStatusEnum::kUnavailable;
+    const auto status = paired ? PowerSourceStatusEnum::kActive : PowerSourceStatusEnum::kUnspecified;
     const auto charge = charging < 0 ? BatChargeStateEnum::kUnknown :
         charging ? BatChargeStateEnum::kIsCharging : BatChargeStateEnum::kIsNotCharging;
     // Mandatory coarse charge level uses warning <=20%, critical <=10%.
-    const auto level = percent < 0 || percent > 20 ? BatChargeLevelEnum::kOk :
+    const auto level = percent > 20 ? BatChargeLevelEnum::kOk :
         percent > 10 ? BatChargeLevelEnum::kWarning : BatChargeLevelEnum::kCritical;
     esp_matter::lock::ScopedChipStackLock lock(portMAX_DELAY);
     if (!controller_enabled.load()) return ESP_OK;
@@ -451,7 +451,7 @@ extern "C" esp_err_t amity_matter_update_remote(bool paired, bool connected, int
     static bool valid = false;
     static int old_percent, old_charge, old_status;
     if (valid && old_percent == percent && old_charge == static_cast<int>(charge) && old_status == static_cast<int>(status)) return ESP_OK;
-    auto percent_value = esp_matter_nullable_uint8(percent < 0 ? nullable<uint8_t>() : nullable<uint8_t>(percent * 2));
+    auto percent_value = esp_matter_nullable_uint8(nullable<uint8_t>(percent * 2));
     auto charge_value = esp_matter_enum8(static_cast<uint8_t>(charge));
     auto status_value = esp_matter_enum8(static_cast<uint8_t>(status));
     auto level_value = esp_matter_enum8(static_cast<uint8_t>(level));

@@ -46,8 +46,8 @@ typedef struct {
     bool connecting;        // Reconnecting this remote.
     bool connected;
     bool unpairing;         // Bond removal or link termination is still in progress.
-    int charging;           // -1 unknown, 0 not charging, 1 charging.
-    int battery_percent;    // -1 means unknown.
+    int charging;           // While connected: -1 unknown, 0 not charging, 1 charging. Else -1.
+    int battery_percent;    // Last reported level, kept while it sleeps; -1 until it reports one.
     int rssi;               // Connected link RSSI in dBm; 127 means unknown.
     int last_error;         // Error that ended this remote's last link, zero after success.
     bool link_failed;       // last_error is a link lost before security.

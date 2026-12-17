@@ -37,15 +37,20 @@ int main() {
     assert(read(0x2bed, {2,0x22,0,65}) && state.percent == -1 && state.charging == -1); // Absent.
     assert(!read(0x2a19, {2,3}) && !read(0x2a1a,{1,2}) && !read(0xffff,{0}));
     assert(!ble::parse_battery(0x2a19, nullptr, 1, state));
-    auto reported = ble::reported_battery(false, false, {});
-    assert(reported.percent == 100 && reported.charging == 0);
-    reported = ble::reported_battery(true, true, {54,1});
+    // A connected remote's link readings, with nothing kept from an earlier link.
+    auto reported = ble::reported_battery(true, -1, {54,1});
     assert(reported.percent == 54 && reported.charging == 1);
-    reported = ble::reported_battery(true, false, reported);
+    // Asleep: no link, so the level kept from its last link and no charging state.
+    reported = ble::reported_battery(false, 54, {});
+    assert(reported.percent == 54 && reported.charging == -1);
+    // Reconnected before its first reading: still the kept level.
+    reported = ble::reported_battery(true, 54, {-1, 0});
+    assert(reported.percent == 54 && reported.charging == 0);
+    // A new reading replaces it.
+    reported = ble::reported_battery(true, 54, {30, -1});
+    assert(reported.percent == 30 && reported.charging == -1);
+    // Never reported, since pairing or boot: unknown.
+    reported = ble::reported_battery(false, -1, {});
     assert(reported.percent == -1 && reported.charging == -1);
-    reported = ble::reported_battery(false, true, {54,1}); // Unpair while link termination is pending.
-    assert(reported.percent == 100 && reported.charging == 0);
-    reported = ble::reported_battery(true, true, {}); // No readings yet after reconnect.
-    assert(reported.percent == -1 && reported.charging == -1);
-    std::cout << "PASS Battery Service level, charging, unknown, absent and malformed readings\n";
+    std::cout << "PASS Battery Service level, charging, unknown, absent and malformed readings; levels kept while asleep\n";
 }

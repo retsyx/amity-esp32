@@ -2002,8 +2002,8 @@ void run_battery_task() {
 void battery_task() {
     install_boot();
     app_main();
-    install<&amity_matter_update_remote>([](bool paired, bool connected, int battery, int charging) {
-        CHECK(paired && !connected && battery == 87 && charging == 1);
+    install<&amity_matter_update_remote>([](bool paired, int battery, int charging) {
+        CHECK(paired && battery == 87 && charging == 1);
         return ESP_OK;
     });
     run_battery_task();
@@ -2019,12 +2019,12 @@ void battery_earliest_remote() {
     remotes_status.remotes[1].battery_percent = 40;
     remotes_status.remotes[1].charging = 0;
     static unsigned updates = 0;
-    install<&amity_matter_update_remote>([](bool paired, bool connected, int battery, int charging) {
+    install<&amity_matter_update_remote>([](bool paired, int battery, int charging) {
         if (updates++) {
-            CHECK(paired && connected && battery == 15 && charging == -1);
+            CHECK(paired && battery == 15 && charging == -1);
             return ESP_OK;
         }
-        CHECK(paired && !connected && battery == 87 && charging == 1);
+        CHECK(paired && battery == 87 && charging == 1);
         // The earliest remote reconnects before the next turn.
         remotes_status.remotes[0].connected = true;
         remotes_status.remotes[0].battery_percent = 15;
@@ -2040,8 +2040,8 @@ void battery_unpaired() {
     app_main();
     remotes_status.count = 0;
     remotes_status.remotes[0].connected = remotes_status.remotes[1].connected = true;
-    install<&amity_matter_update_remote>([](bool paired, bool connected, int battery, int charging) {
-        CHECK(!paired && !connected && battery == -1 && charging == -1);
+    install<&amity_matter_update_remote>([](bool paired, int battery, int charging) {
+        CHECK(!paired && battery == -1 && charging == -1);
         return ESP_OK;
     });
     run_battery_task();
@@ -2050,7 +2050,7 @@ void battery_unpaired() {
 void battery_update_fails() {
     install_boot();
     app_main();
-    install<&amity_matter_update_remote>([](bool, bool, int, int) { return ESP_ERR_INVALID_STATE; });
+    install<&amity_matter_update_remote>([](bool, int, int) { return ESP_ERR_INVALID_STATE; });
     run_battery_task();
     std::size_t warnings = 0;
     for (const auto &line : amity_fake::log_lines()) {
