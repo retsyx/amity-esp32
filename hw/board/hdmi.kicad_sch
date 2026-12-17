@@ -3775,7 +3775,7 @@
 				(justify left)
 			)
 		)
-		(property "Footprint" "Connector_Video:HDMI_A_Amphenol_10029449-x01xLF_Horizontal"
+		(property "Footprint" "Connector_Video:HDMI_A_Molex_208658-1001_Horizontal"
 			(at 216.535 77.47 0)
 			(hide yes)
 			(show_name no)
@@ -3786,7 +3786,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.amphenol-cs.com/media/wysiwyg/files/drawing/10029449.pdf"
+		(property "Datasheet" "https://www.molex.com/content/dam/molex/molex-dot-com/products/automated/en-us/salesdrawingpdf/208/208658/2086581051_sd.pdf"
 			(at 216.535 77.47 0)
 			(hide yes)
 			(show_name no)
@@ -3808,7 +3808,7 @@
 				)
 			)
 		)
-		(property "Manufacturer" "Amphenol Communications Solutions"
+		(property "Manufacturer" "Molex"
 			(at 217.17 77.47 0)
 			(hide yes)
 			(show_name no)
@@ -3819,7 +3819,7 @@
 				)
 			)
 		)
-		(property "MPN" "10029449-001RLF"
+		(property "MPN" "2086581051"
 			(at 217.17 77.47 0)
 			(hide yes)
 			(show_name no)
@@ -5546,7 +5546,7 @@
 				(justify left)
 			)
 		)
-		(property "Footprint" "Connector_Video:HDMI_A_Amphenol_10029449-x01xLF_Horizontal"
+		(property "Footprint" "Connector_Video:HDMI_A_Molex_208658-1001_Horizontal"
 			(at 266.065 77.47 0)
 			(hide yes)
 			(show_name no)
@@ -5557,7 +5557,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.amphenol-cs.com/media/wysiwyg/files/drawing/10029449.pdf"
+		(property "Datasheet" "https://www.molex.com/content/dam/molex/molex-dot-com/products/automated/en-us/salesdrawingpdf/208/208658/2086581051_sd.pdf"
 			(at 266.065 77.47 0)
 			(hide yes)
 			(show_name no)
@@ -5579,7 +5579,7 @@
 				)
 			)
 		)
-		(property "Manufacturer" "Amphenol Communications Solutions"
+		(property "Manufacturer" "Molex"
 			(at 265.43 77.47 0)
 			(hide yes)
 			(show_name no)
@@ -5590,7 +5590,7 @@
 				)
 			)
 		)
-		(property "MPN" "10029449-001RLF"
+		(property "MPN" "2086581051"
 			(at 265.43 77.47 0)
 			(hide yes)
 			(show_name no)

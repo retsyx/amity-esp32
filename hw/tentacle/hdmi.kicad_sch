@@ -2070,7 +2070,7 @@
 				(justify left)
 			)
 		)
-		(property "Footprint" "Connector_Video:HDMI_A_Amphenol_10029449-x01xLF_Horizontal"
+		(property "Footprint" "Connector_Video:HDMI_A_Molex_208658-1001_Horizontal"
 			(at 125.095 73.66 0)
 			(hide yes)
 			(show_name no)
@@ -2081,7 +2081,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.digikey.com/en/products/detail/amphenol-cs-fci/10029449-001RLF/1001325"
+		(property "Datasheet" "https://www.digikey.com/en/products/detail/molex/2086581051/10493706"
 			(at 125.095 73.66 0)
 			(hide yes)
 			(show_name no)
@@ -2765,7 +2765,7 @@
 				(justify left)
 			)
 		)
-		(property "Footprint" "Connector_Video:HDMI_A_Amphenol_10029449-x01xLF_Horizontal"
+		(property "Footprint" "Connector_Video:HDMI_A_Molex_208658-1001_Horizontal"
 			(at 174.625 73.66 0)
 			(hide yes)
 			(show_name no)
@@ -2776,7 +2776,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://www.digikey.com/en/products/detail/amphenol-cs-fci/10029449-001RLF/1001325"
+		(property "Datasheet" "https://www.digikey.com/en/products/detail/molex/2086581051/10493706"
 			(at 174.625 73.66 0)
 			(hide yes)
 			(show_name no)
