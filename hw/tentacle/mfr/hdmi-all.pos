@@ -1,0 +1,13 @@
+### Footprint positions - created on 2026-12-16T20:15:15 ###
+### Printed by KiCad version 10.0.6
+## Unit = mm, Angle = deg.
+## Side : All
+# Ref     Val       Package                                              PosX       PosY       Rot  Side
+J2        HDMI_A    HDMI_A_Molex_208658-1001_Horizontal              134.0000   -97.9750  -90.0000  bottom
+H1        ~         MountingHole_2.5mm_Pad                           120.0000   -80.0000    0.0000  top
+H2        ~         MountingHole_2.5mm_Pad                           150.0000   -80.0000    0.0000  top
+H3        ~         MountingHole_2.5mm_Pad                           120.0000  -100.0000    0.0000  top
+H4        ~         MountingHole_2.5mm_Pad                           150.0000  -100.0000    0.0000  top
+J1        HDMI_A    HDMI_A_Molex_208658-1001_Horizontal              134.0000   -82.0250   90.0000  top
+J3        RJ45      RJ45_Pulse_E5J88-00LJG2-L_Horizontal_EdgeMount   105.6250   -93.5750   90.0000  top
+## End
