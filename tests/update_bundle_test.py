@@ -42,15 +42,19 @@ class BundleTests(unittest.TestCase):
             command=[*PYTHON,str(ROOT/'tools/update_bundle.py'),'--image',str(native),'--manifest',str(manifest)]
             subprocess.run(command,check=True,capture_output=True);produced=output.read_bytes();offset=bundle.parse_header(produced[:32],len(produced))[3];self.assertEqual(produced[offset:],image);self.assertEqual(native.read_bytes(),image)
             value['image_sha256']='0'*64;manifest.write_bytes(self.canonical(value));failure=subprocess.run(command,capture_output=True);self.assertNotEqual(failure.returncode,0);self.assertEqual(output.read_bytes(),produced);self.assertEqual(native.read_bytes(),image)
+    def fake_firmware(self,build,signed,label,version='0.1.61'):
+        for name in ('amity.bin','amity-update.bin','amity.release.json','amity.elf','amity.map'):(build/name).write_bytes((label+name).encode())
+        if signed:(build/'amity.release.sig').write_bytes(label.encode()+b'z'*64)
+        with zipfile.ZipFile(build/'amity-firmware.zip','w') as archive:archive.writestr('manifest.json',json.dumps({'firmware_version':version,'label':label}))
     def test_actual_release_packaging_and_publish_arguments(self):
         package=[*PYTHON,str(ROOT/'tools/release_assets.py')]
+        board=[*package,'--board','development-4t','--release','dist']
         publish=['bash',str(ROOT/'tools/publish_release.sh')]
+        firmware=('amity.bin','amity-update.bin','amity.release.json','amity.elf','amity.map','amity-firmware.zip')
         for signed in (False,True):
             with tempfile.TemporaryDirectory(prefix='amity-release-assets-') as directory:
                 base=Path(directory);build=base/'build';build.mkdir();(build/'amity-provision').mkdir()
-                for name in ('amity.bin','amity-update.bin','amity.release.json','amity.elf','amity.map'):(build/name).write_bytes(name.encode())
-                if signed:(build/'amity.release.sig').write_bytes(b'z'*64)
-                with zipfile.ZipFile(build/'amity-firmware.zip','w') as archive:archive.writestr('manifest.json',json.dumps({'firmware_version':'0.1.61'}))
+                self.fake_firmware(build,signed,'default ')
                 for system in ('darwin','windows','linux'):
                     for arch in ('amd64','arm64'):(build/'amity-provision'/f'amity-provision-{system}-{arch}.zip').write_bytes(b'fake provisioner')
                 (base/'README.md').write_text('Use the release update file. https://github.com/retsyx/amity-esp32/blob/main/README.md')
@@ -59,13 +63,28 @@ class BundleTests(unittest.TestCase):
                 assets=build/'release';checksums=(assets/'SHA256SUMS').read_text()
                 for name in ('amity-update.bin','amity.release.json')+ (('amity.release.sig',) if signed else ()):
                     self.assertEqual((assets/name).read_bytes(),(build/name).read_bytes());self.assertIn(hashlib.sha256((assets/name).read_bytes()).hexdigest()+'  '+name,checksums)
-                (base/'dist').symlink_to(assets,target_is_directory=True)
+                # The release job adds the development board build to the downloaded default assets.
+                dist=base/'dist';assets.rename(dist);default={path.name:path.read_bytes() for path in dist.iterdir()}
+                self.fake_firmware(build,signed,'development-4t ',version='0.1.60')
+                failure=subprocess.run(board,cwd=base,env=env,capture_output=True)
+                self.assertNotEqual(failure.returncode,0);self.assertEqual({path.name:path.read_bytes() for path in dist.iterdir()},default)
+                self.fake_firmware(build,signed,'development-4t ')
+                subprocess.run(board,cwd=base,env=env,check=True)
+                added={'amity-development-4t'+name[len('amity'):]:name for name in firmware+(('amity.release.sig',) if signed else ())}
+                self.assertEqual({path.name for path in dist.iterdir()},set(default)|set(added))
+                for name,source in added.items():self.assertEqual((dist/name).read_bytes(),(build/source).read_bytes())
+                for name,data in default.items():
+                    if name!='SHA256SUMS':self.assertEqual((dist/name).read_bytes(),data)
+                checksums=(dist/'SHA256SUMS').read_text().splitlines()
+                self.assertEqual(checksums,[hashlib.sha256(path.read_bytes()).hexdigest()+'  '+path.name for path in sorted(dist.iterdir()) if path.name!='SHA256SUMS'])
                 commands=base/'commands';commands.mkdir();gh=commands/'gh'
                 gh.write_text('#!'+sys.executable+'\nimport json,os,sys\nopen(os.environ["ARGS_FILE"],"w").write(json.dumps(sys.argv[1:]))\n');gh.chmod(0o700)
                 env.update(PATH=str(commands)+os.pathsep+os.environ['PATH'],ARGS_FILE=str(base/'args.json'),GH_REPO='test/amity')
                 subprocess.run(publish,cwd=base,env=env,check=True)
                 arguments=json.loads((base/'args.json').read_text());self.assertEqual(arguments[:3],['release','create','v0.1.61'])
                 self.assertIn('dist/amity-update.bin',arguments);self.assertIn('dist/amity.release.json',arguments);self.assertEqual('dist/amity.release.sig' in arguments,signed)
+                published={argument[len('dist/'):] for argument in arguments if argument.startswith('dist/')}
+                self.assertEqual(published,{path.name for path in dist.iterdir()}) # Every checksummed asset is attached.
                 (build/'amity.release.json').unlink()
                 failure=subprocess.run(package,cwd=base,env=env,capture_output=True)
                 self.assertNotEqual(failure.returncode,0) # Missing metadata cannot silently publish image-only assets.

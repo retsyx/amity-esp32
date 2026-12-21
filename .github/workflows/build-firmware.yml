@@ -121,11 +121,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # The default board profile produces the release assets.
+          # The default board profile produces the main release assets.
           - board: default
             title: ESP32-S3 firmware
             ccache: ccache
           # The functional test bench's four-adapter development carrier.
+          # Releases also attach its firmware (release-firmware.yml).
           - board: development-4t
             title: ESP32-S3 firmware (development 4T)
             ccache: ccache-development-4t
@@ -309,7 +310,10 @@ jobs:
             '.hardware_profiles == [$profile] and .hardware_mapping_sha256 == $mapping' build/amity.release.json
           mkdir -p build/development-4t
           cp build/amity-partition.bin build/amity-update.bin build/amity.release.json build/amity-firmware.zip \
-            build/development-4t/
+            build/amity.bin build/amity.elf build/amity.map build/development-4t/
+          if [[ -f build/amity.release.sig ]]; then
+            cp build/amity.release.sig build/development-4t/
+          fi
 
       - name: Upload development board build artifacts
         if: matrix.board == 'development-4t'

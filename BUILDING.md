@@ -111,7 +111,7 @@ Override these assignments in menuconfig to match the carrier, or set both GPIOs
 
 GPIO mapping is included in the firmware identity, so an update for a different profile or mapping is rejected. Use a separate build directory for each carrier mapping and qualify its electrical behavior and simultaneous CEC timing before use.
 
-`sdkconfig.development-4t` selects the development carrier with these four default adapter pairs and the setup/reset button on GPIO4, as used by the functional test bench. CI builds it alongside the default profile. To build it locally:
+`sdkconfig.development-4t` selects the development carrier with these four default adapter pairs and the setup/reset button on GPIO4, as used by the functional test bench. CI builds it alongside the default profile, and each release attaches its firmware as the `amity-development-4t…` assets. To build it locally:
 
 ```sh
 idf.py -B build-4t -D SDKCONFIG=build-4t/sdkconfig \
