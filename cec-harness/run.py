@@ -11,6 +11,7 @@ from functional_tests.activity import (test_activity, test_activity_without_stat
                                        test_activity_same_osd_locations,
                                        test_activity_unselected_equipment_announcement,
                                        test_activity_keys, test_activity_keys_secondary)
+from functional_tests.activity_start import test_activity_start_traffic
 from functional_tests.qualified_names import test_qualified_names
 from functional_tests.missing_equipment import test_missing_equipment
 from functional_tests.removal_cascade import test_removal_cascade, test_removal_replacement
@@ -39,6 +40,7 @@ from functional_tests.firmware_upgrade import test_firmware_upgrade, test_firmwa
 from functional_tests.source_theft import (test_source_theft, test_source_theft_isolated,
                                            test_source_theft_isolated_local)
 from functional_tests.dual_display import test_dual_display, test_dual_display_local
+from functional_tests.shared_wire import test_shared_wire, test_shared_wire_consortium
 from functional_tests.split_theater import test_split_theater_main_source, test_split_theater_member_source
 from functional_tests.soak import test_soak
 from functional_tests.consortium import (
@@ -65,6 +67,7 @@ if __name__ == "__main__":
                                         test_activity_same_osd_locations,
                                         test_activity_unselected_equipment_announcement,
                                         test_activity_keys, test_activity_keys_secondary),
+                           "activity_start_traffic": test_activity_start_traffic,
                            "source_theft": test_source_theft, "add_amity": test_add_amity,
                            "consortium": test_consortium,
                            "consortium_three_duts": test_consortium_three_duts,
@@ -74,6 +77,7 @@ if __name__ == "__main__":
                            "split_theater": (test_split_theater_main_source, test_split_theater_member_source),
                            "source_theft_isolated": (test_source_theft_isolated,
                                                      test_source_theft_isolated_local),
+                           "shared_wire": (test_shared_wire, test_shared_wire_consortium),
                            "qualified_names": test_qualified_names,
                            "missing_equipment": test_missing_equipment,
                            "removal_cascade": test_removal_cascade,

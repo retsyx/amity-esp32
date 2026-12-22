@@ -106,6 +106,10 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   and system-audio reports. Setup must still power and route every device, with
   no gap between consecutive Amity frames longer than the CEC timeout, and the
   audio query must precede the next Standby.
+- `functional_tests/activity_start.py` (`--test activity_start_traffic`): during
+  a start, from standby and from another activity, the TV asks Amity questions,
+  the new source announces itself early, or another player announces itself.
+  Only equipment the new activity does not use may receive Standby.
 - `functional_tests/source_theft.py`: adds a second playback device on AVR
   input 2 and verifies that Amity restores the first player after source theft.
   Its isolated-source cases place the thief behind another tentacle, on a
@@ -120,6 +124,9 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   one headless member, and again on the main's own adapters, checking command
   completion order and preserving shared AVR/player power throughout both
   activity handoffs.
+- `functional_tests/shared_wire.py` (`--test shared_wire`): one TV and one
+  receiver, each reached through two adapters of one Amity, and again of two
+  Amities; see [Two adapters on one CEC wire](#two-adapters-on-one-cec-wire).
 - `functional_tests/qualified_names.py`: uses identical equipment names and
   addresses on two owners and requires control on only the selected owner.
 - `functional_tests/missing_equipment.py`: retains a missing source selection,
@@ -1016,6 +1023,31 @@ added member is removed with acknowledged scheduled reset, while responders
 remain available. `test_dual_display_local` runs the same checks with the
 equipment on the main's own tentacles 1 and 2 and no member. Select
 `--test dual_display` for both; they also run in `--test all`.
+
+## Two adapters on one CEC wire
+
+All HDMI ports of a real TV or receiver share one CEC wire, so two adapters
+plugged into it hear each other. On the bench each has its own wire.
+`amity_harness/shared_wire.py` joins two such wires at frame level:
+
+- `TvAttachment`, `AvrAttachment` and `PlaybackAttachment` give the equipment
+  one state behind both DUT pins.
+- An `AdapterStandIn` on each pin holds the other adapter's logical address and
+  sends only what that adapter really sent, unchanged. Requests to it are
+  answered by the real adapter. Relayed records carry `relayed: true`.
+
+On a real wire the two adapters hold different logical addresses. They claim
+them once, so `SharedWires.reserve()` must hold the first adapter's address
+before the second one claims: before a member is added, or while the main
+restarts (`restart_main`, which restarts it again at cleanup). `join()` polls
+both adapters and fails unless their addresses differ.
+
+A relayed frame completes about one frame time after its original. A test that
+depends on what one adapter does before it hears the other must allow for that,
+for example with ordinary equipment traffic placed by `theater.OnCommand`.
+
+`theater.TheaterWatch` judges one user action by every DUT command on all wires
+of the theater, so a Standby which a later power-on repaired still fails.
 
 ## Source theft before the AVR
 
