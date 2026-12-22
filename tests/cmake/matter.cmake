@@ -57,7 +57,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SOURCES "${T}/radio_sharing_remote.cpp" "${C}/ble_remote/hid_keyboard.cpp" "${C}/ble_remote/siri_remote.cpp"
             "${C}/ble_remote/remote_input.cpp" "${C}/ble_remote/gatt_layout.cpp"
         INCLUDES "${T}/core_fakes" "${T}" "${T}/fakes" "${T}/ble_transport_fakes" "${C}/ble_remote/include"
-        DEFINES CONFIG_BT_NIMBLE_ENABLED=1 CONFIG_BT_NIMBLE_ROLE_CENTRAL=1 CONFIG_AMITY_REMOTE_PAIRING_MIN_RSSI=-60)
+        DEFINES CONFIG_BT_NIMBLE_ENABLED=1 CONFIG_BT_NIMBLE_ROLE_CENTRAL=1 CONFIG_AMITY_REMOTE_PAIRING_MIN_RSSI=-60
+            ${ble_restart_pair})
     set_source_files_properties("${T}/radio_sharing_test.cpp"
         PROPERTIES COMPILE_OPTIONS $<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-return-type-c-linkage>)
     amity_test(radio_sharing_test PTHREAD

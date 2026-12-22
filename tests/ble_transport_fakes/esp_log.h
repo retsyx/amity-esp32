@@ -7,6 +7,9 @@
  */
 
 #pragma once
+typedef enum { ESP_LOG_NONE, ESP_LOG_ERROR, ESP_LOG_WARN, ESP_LOG_INFO } esp_log_level_t;
+void esp_log_level_set(const char *tag, esp_log_level_t level);
+esp_log_level_t esp_log_level_get(const char *tag);
 void test_ble_log(bool warning, const char *format, ...);
 #define ESP_LOGI(tag, ...) test_ble_log(false, __VA_ARGS__)
 #define ESP_LOGW(tag, ...) test_ble_log(true, __VA_ARGS__)

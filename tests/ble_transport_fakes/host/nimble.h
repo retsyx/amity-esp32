@@ -11,6 +11,10 @@
 #ifndef MYNEWT_VAL_BLE_HS_PVCY
 #define MYNEWT_VAL_BLE_HS_PVCY 1
 #endif
+// The SDK's default. The firmware and the tests turn it off.
+#ifndef MYNEWT_VAL_BLE_RESTART_PAIR
+#define MYNEWT_VAL_BLE_RESTART_PAIR 1
+#endif
 #define MYNEWT_VAL(name) MYNEWT_VAL_ ## name
 #include <stdint.h>
 #include <stddef.h>
@@ -39,6 +43,7 @@
 #define BLE_ADDR_PUBLIC 0
 #define BLE_OWN_ADDR_PUBLIC 0
 #define BLE_ERR_AUTH_FAIL 5
+#define BLE_ERR_PINKEY_MISSING 6
 #define BLE_ERR_REM_USER_CONN_TERM 19
 #define BLE_ERR_UNK_CONN_ID 2
 #define BLE_ERR_CONN_SPVN_TMO 8

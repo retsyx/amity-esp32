@@ -538,6 +538,7 @@ vprintf_like_t esp_log_set_vprintf(vprintf_like_t func) {
     return previous;
 }
 void esp_log_level_set(const char *, esp_log_level_t) {}
+esp_log_level_t esp_log_level_get(const char *) { return ESP_LOG_INFO; }
 uint32_t esp_log_timestamp(void) { return uint32_t(clock_us.load() / 1000); }
 void esp_log_writev(esp_log_level_t level, const char *tag, const char *format, va_list arguments) {
     va_list measure;

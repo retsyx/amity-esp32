@@ -63,6 +63,20 @@ list(REMOVE_AT AMITY_MDNS_SOURCES ${AMITY_MDNS_INDEX})
 list(APPEND AMITY_MDNS_SOURCES "${AMITY_MDNS_FIXED}")
 set_property(TARGET ${AMITY_MDNS_LIB} PROPERTY SOURCES "${AMITY_MDNS_SOURCES}")
 
+# NimBLE pairs again on its own with a device that answers a saved remote's key
+# with "key missing", and replaces the stored bond. Turn that off; only a
+# compile definition reaches the option.
+idf_component_get_property(AMITY_BT_LIB bt COMPONENT_LIB)
+idf_component_get_property(AMITY_BT_DIR bt COMPONENT_DIR)
+file(STRINGS "${AMITY_BT_DIR}/host/nimble/nimble/nimble/host/src/ble_sm.c" AMITY_RESTART_PAIR_USE
+    REGEX "^#if MYNEWT_VAL\\(BLE_RESTART_PAIR\\)$")
+file(STRINGS "${AMITY_BT_DIR}/host/nimble/port/include/esp_nimble_cfg.h" AMITY_RESTART_PAIR_DEFAULT
+    REGEX "^#ifndef MYNEWT_VAL_BLE_RESTART_PAIR$")
+if(NOT AMITY_RESTART_PAIR_USE OR NOT AMITY_RESTART_PAIR_DEFAULT)
+    message(FATAL_ERROR "NimBLE's BLE_RESTART_PAIR option changed; review how a lost remote key is refused")
+endif()
+target_compile_definitions(${AMITY_BT_LIB} PUBLIC MYNEWT_VAL_BLE_RESTART_PAIR=0)
+
 # Check public record layouts only when the ELF or the checker changes.
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/firmware-layouts.json
     COMMAND ${PYTHON} ${CMAKE_SOURCE_DIR}/tools/check_firmware_layouts.py

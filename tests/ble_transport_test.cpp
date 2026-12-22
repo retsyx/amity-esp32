@@ -43,7 +43,7 @@ struct Connect {
 struct Device {
     ble_addr_t address;
     bool host_bond, controller_irk;
-    // The remote discarded its key and closes a link that offers it.
+    // The remote, or a device that took its address, does not have the host's key.
     bool forgot_bond;
 };
 Device devices[2] = {{{BLE_ADDR_PUBLIC, {1, 2, 3, 4, 5, 6}}, false, false, false},
@@ -59,6 +59,11 @@ int64_t now;
 int64_t clock_jump;
 unsigned steps, blocking_waits, cancellations, scans, security_calls, discovery_calls,
     persisted, removed_bonds, accept_list_sets;
+// Keys NimBLE stored. A new one replaces the peer's stored key.
+unsigned stored_keys;
+// NimBLE's own log level, and the calls that logged at it.
+esp_log_level_t host_log_level = ESP_LOG_INFO;
+unsigned host_log_calls;
 bool synced = true, connecting, scanning, immediate_connect,
     disconnect_after_connect, disconnect_during_discovery, stop_during_connect, stop_during_security;
 int connect_error, cancel_error, discovery_error, bond_delete_error, remotes_error;
@@ -78,6 +83,9 @@ bool remotes_ask_first, encryption_fails;
 int64_t encryption_us = 300000;
 struct { int64_t ends; bool pairs, reported; } encryption; // The running one; ends is 0 without.
 int64_t lose_link_at;
+// An encryption with a stale key ended just before the worker asked to pair.
+// Its event arrives after that request, and then the pairing fails.
+bool stale_result_late;
 // A connection needs this long to reach the advertising remote; an attempt
 // with a shorter duration ends with NimBLE's connect timeout.
 int connect_latency_ms;
@@ -132,6 +140,29 @@ std::array<uint8_t, 6> printed(const ble_addr_t &address) {
     return result;
 }
 
+// Ends the encryption the remote asked for, if it is due by then.
+void end_encryption(int64_t due) {
+    if (!encryption.ends || encryption.ends > due) return;
+    const auto ended = std::exchange(encryption, {});
+    now = std::max(now, ended.ends);
+    Conn &link = conns.front();
+    Device &device = devices[link.device];
+    // A device without the key that NimBLE offers refuses it, as below.
+    const bool refused = !ended.pairs && device.forgot_bond;
+    const bool pairs = ended.pairs || (refused && ended.reported && MYNEWT_VAL(BLE_RESTART_PAIR));
+    const int failure = refused && !pairs ? BLE_HS_HCI_ERR(BLE_ERR_PINKEY_MISSING) : encryption_fails ? BLE_HS_EAUTHEN : 0;
+    if (!failure) {
+        link.descriptor.sec_state.encrypted = true;
+        if (pairs) { ++stored_keys; device.host_bond = true; device.forgot_bond = false; }
+    }
+    if (!ended.reported) return;
+    ble_gap_event event{};
+    event.type = BLE_GAP_EVENT_ENC_CHANGE;
+    event.enc_change.conn_handle = link.handle;
+    event.enc_change.status = failure;
+    link.callback(&event, link.token);
+}
+
 void complete_connect(int status, const Connect &attempt, uint16_t handle, int device = 0) {
     connecting = false;
     if (!status) {
@@ -152,6 +183,7 @@ void complete_connect(int status, const Connect &attempt, uint16_t handle, int d
     event.connect.status = status;
     event.connect.conn_handle = handle;
     attempt.callback(&event, attempt.token);
+    end_encryption(now); // It can end before the worker makes its own request.
 }
 
 void complete_connect(int status = 0, int device = 0) {
@@ -171,24 +203,6 @@ void disconnect(int reason = BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM), int dev
     event.disconnect.reason = reason;
     event.disconnect.conn = gone.descriptor;
     gone.callback(&event, gone.token);
-}
-
-// Ends the encryption the remote asked for, if it is due by then.
-void end_encryption(int64_t due) {
-    if (!encryption.ends || encryption.ends > due) return;
-    const auto ended = std::exchange(encryption, {});
-    now = std::max(now, ended.ends);
-    Conn &link = conns.front();
-    if (!encryption_fails) {
-        link.descriptor.sec_state.encrypted = true;
-        if (ended.pairs) devices[link.device].host_bond = true;
-    }
-    if (!ended.reported) return;
-    ble_gap_event event{};
-    event.type = BLE_GAP_EVENT_ENC_CHANGE;
-    event.enc_change.conn_handle = link.handle;
-    event.enc_change.status = encryption_fails ? BLE_HS_EAUTHEN : 0;
-    link.callback(&event, link.token);
 }
 
 // NimBLE reports a central link only after reading the remote's features and
@@ -296,6 +310,20 @@ bool is(const ble_remote_paired_t &remote, int device) {
 }
 esp_err_t unpair(int device = 0) { return ble_remote_unpair(printed(devices[device].address).data()); }
 
+// A device that advertises the first remote's address answers the listening
+// host, whose worker then has a turn. Its link ends when the worker closes it.
+void refused_link() {
+    complete_connect();
+    run_steps(1);
+    const auto refused = remote();
+    assert(!refused.connected && refused.connecting && terminations.back() == handle_of(0));
+    disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL));
+}
+size_t log_lines() { return warnings.size() + infos.size() + host_log_calls; }
+
+// NimBLE logs each of its GAP procedures at INFO.
+void host_log() { if (host_log_level >= ESP_LOG_INFO) ++host_log_calls; }
+
 // The retries a pairing search started, from their log lines.
 long retries_logged() {
     return std::count_if(infos.begin(), infos.end(), [](const std::string &line) {
@@ -339,6 +367,8 @@ void test_ble_log(bool warning, const char *format, ...) {
     va_end(args);
     (warning ? fake::warnings : fake::infos).emplace_back(text);
 }
+void esp_log_level_set(const char *tag, esp_log_level_t level) { assert(!strcmp(tag, "NimBLE")); fake::host_log_level = level; }
+esp_log_level_t esp_log_level_get(const char *tag) { assert(!strcmp(tag, "NimBLE")); return fake::host_log_level; }
 int64_t esp_timer_get_time() {
     const int64_t time = fake::now;
     fake::now += std::exchange(fake::clock_jump, int64_t(0));
@@ -464,6 +494,7 @@ int ble_gap_wl_set(const ble_addr_t *addresses, uint8_t count) {
     fake::accept_list.assign(addresses, addresses + count);
     for (const auto &address : fake::accept_list) assert(address.type <= 1 && fake::device_of(address) >= 0);
     ++fake::accept_list_sets;
+    fake::host_log();
     return 0;
 }
 int ble_gap_connect(uint8_t own, const ble_addr_t *peer, int32_t duration,
@@ -474,6 +505,7 @@ int ble_gap_connect(uint8_t own, const ble_addr_t *peer, int32_t duration,
                           fake::now, !peer, {}, peer ? *peer : ble_addr_t{}};
     if (!peer) attempt.listed = fake::accept_list;
     fake::connects.push_back(attempt);
+    fake::host_log();
     if (fake::connect_error) return fake::connect_error;
     fake::connecting = true;
     if (!fake::lost_links.empty()) {
@@ -513,6 +545,7 @@ int ble_gap_conn_active() { return fake::connecting; }
 int ble_gap_conn_cancel() {
     if (!fake::connecting) return BLE_HS_EALREADY;
     ++fake::cancellations;
+    fake::host_log();
     if (fake::cancel_error) return fake::cancel_error;
     // The controller remains busy until its connection-completion event arrives.
     return 0;
@@ -529,6 +562,7 @@ int ble_gap_conn_rssi(uint16_t handle, int8_t *rssi) {
 }
 int ble_gap_terminate(uint16_t handle, uint8_t) {
     assert(handle != BLE_HS_CONN_HANDLE_NONE);
+    fake::host_log();
     fake::terminations.push_back(handle); return 0;
 }
 int ble_gap_disc(uint8_t own, int32_t duration, const ble_gap_disc_params *params, ble_gap_event_fn *callback, void *token) {
@@ -549,12 +583,21 @@ int ble_gap_security_initiate(uint16_t handle) {
         if (device.host_bond) fake::encryption.reported = false;
         return BLE_HS_EALREADY;
     }
-    // A remote that discarded its key closes a link offering the old one.
-    const int refused = device.host_bond && device.forgot_bond ? BLE_HS_HCI_ERR(BLE_ERR_AUTH_FAIL) : 0;
-    if (fake::security_loss || fake::security_error || refused) {
+    if (std::exchange(fake::stale_result_late, false)) {
+        entry->descriptor.sec_state.encrypted = true; // The failed pairing leaves the link as it is.
+        for (const int status : {0, BLE_HS_EAUTHEN}) {
+            ble_gap_event event{};
+            event.type = BLE_GAP_EVENT_ENC_CHANGE;
+            event.enc_change.conn_handle = handle;
+            event.enc_change.status = status;
+            entry->callback(&event, entry->token);
+        }
+        return 0;
+    }
+    if (fake::security_loss || fake::security_error) {
         // Neither a lost link nor a refusal leaves a bond. NimBLE ends the
         // pairing of a lost link before it reports the disconnect.
-        const int loss = refused ? refused : fake::security_loss;
+        const int loss = fake::security_loss;
         ble_gap_event event{};
         event.type = BLE_GAP_EVENT_ENC_CHANGE;
         event.enc_change.conn_handle = handle;
@@ -563,6 +606,19 @@ int ble_gap_security_initiate(uint16_t handle) {
         if (loss) { fake::security_loss = 0; fake::disconnect(loss, entry->device); }
         return 0;
     }
+    // NimBLE encrypts with a stored key and pairs without one. A device that
+    // does not have the key answers "PIN or Key Missing", and the link stays
+    // up. ble_sm_process_result() then either pairs at once and replaces the
+    // key, or reports the answer. tests/nimble_lost_key_test.py runs it.
+    if (device.host_bond && device.forgot_bond && !MYNEWT_VAL(BLE_RESTART_PAIR)) {
+        ble_gap_event event{};
+        event.type = BLE_GAP_EVENT_ENC_CHANGE;
+        event.enc_change.conn_handle = handle;
+        event.enc_change.status = BLE_HS_HCI_ERR(BLE_ERR_PINKEY_MISSING);
+        entry->callback(&event, entry->token);
+        return 0;
+    }
+    if (!device.host_bond || device.forgot_bond) ++fake::stored_keys;
     device.host_bond = true;
     device.controller_irk = MYNEWT_VAL(BLE_HS_PVCY);
     device.forgot_bond = false;
@@ -599,6 +655,7 @@ int ble_store_util_delete_peer(const ble_addr_t *peer) {
     return fake::bond_delete_error;
 }
 int ble_store_read_peer_sec(const ble_store_key_sec *key, ble_store_value_sec *value) {
+    assert(key->peer_addr.type <= 1); // As the SDK asserts.
     const int device = fake::device_of(key->peer_addr);
     if (device < 0 || !fake::devices[device].host_bond) return BLE_HS_ENOENT;
     *value = {};
@@ -687,10 +744,13 @@ int main(int argc, char **argv) {
         scenario == "pairing-disconnected-before-security" || scenario == "pairing-resolved-identity-error" ||
         scenario == "pairing-resolved-random-error" || scenario == "pairing-cleanup-retry" ||
         scenario.rfind("pairing-retry", 0) == 0 || scenario.rfind("stop-pairing", 0) == 0 ||
-        scenario.rfind("pairing-remote-asks-first", 0) == 0 || scenario == "earlier-firmware-bond";
+        scenario.rfind("pairing-remote-asks-first", 0) == 0 || scenario.rfind("pairing-key-refused", 0) == 0 ||
+        scenario == "pairing-stale-result-late" ||
+        scenario == "earlier-firmware-bond";
     const bool two = scenario == "two-remotes" || scenario == "unpair-one-keeps-other" ||
         scenario == "unpair-first-order" || scenario == "unpair-beside-sleeping" || scenario == "pairing-full" ||
-        scenario == "remote-backoff";
+        scenario == "remote-backoff" || scenario.rfind("key-refused-beside-other", 0) == 0 ||
+        scenario == "key-gone";
     if (scenario == "pairing-resolved-random-error") fake::peer.type = 1;
     if (two) fake::save({{0, "First remote"}, {1, "Second remote"}});
     else if (scenario == "restart-order") fake::save({{1, "Second remote"}, {0, "First remote"}});
@@ -1592,6 +1652,258 @@ int main(int argc, char **argv) {
         assert(!status.count && !fake::saved_device(0) && fake::privacy_removals.size() == 1 && !fake::host_bond);
         assert(status.last_error == BLE_HS_ETIMEOUT && fake::disconnects == 1); // The search's result stands.
         assert(fake::connects.size() == 1);
+    } else if (scenario == "key-refused") {
+        // A device with the sleeping remote's address says it has no key.
+        // Nothing pairs again, and the stored key stays as it was.
+        fake::record_keys();
+        fake::run_steps(1);
+        fake::devices[0].forgot_bond = true;
+        fake::complete_connect();
+        fake::run_steps(1);
+        auto remote = fake::remote();
+        assert(fake::security_calls == 1 && !fake::discovery_calls && !remote.connected);
+        assert(remote.last_error == BLE_REMOTE_KEY_MISSING && !remote.link_failed);
+        assert(!fake::stored_keys && !fake::removed_bonds && fake::privacy_removals.empty() && fake::host_bond);
+        assert(fake::saved_device(0) && !fake::persisted && fake::terminations.size() == 1);
+        fake::notify(5, {0x01}); // Its input counts for nothing.
+        assert(!fake::positive_keys);
+        assert(fake::warnings.size() == 1 && fake::warnings[0].find("setup failed: 518 (pairing key missing)") != std::string::npos);
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL));
+        fake::run_steps(1);
+        // The remote is listened for again, and the page keeps the reason.
+        assert(fake::remote().waiting && fake::remote().last_error == BLE_REMOTE_KEY_MISSING);
+        // It stays in range for ten minutes. Its attempts soon come at most
+        // every five seconds and add nothing to the log.
+        const auto lines = fake::log_lines();
+        const auto began = fake::now;
+        const auto attempts = fake::connects.size();
+        while (fake::now < began + 600000000) {
+            if (fake::connecting) fake::refused_link();
+            else fake::run_steps(1);
+        }
+        assert(fake::connects.size() - attempts > 100 && fake::connects.size() - attempts < 130);
+        assert(fake::log_lines() == lines && fake::host_log_level == ESP_LOG_INFO);
+        assert(!fake::stored_keys && !fake::removed_bonds && fake::host_bond && !fake::positive_keys);
+        // The real remote connects at its first press after that, with its old key.
+        while (!fake::connecting) fake::run_steps(1);
+        fake::devices[0].forgot_bond = false;
+        fake::complete_connect();
+        fake::run_steps(1);
+        remote = fake::remote();
+        assert(remote.connected && !remote.last_error && !fake::stored_keys && !fake::removed_bonds);
+        fake::notify(5, {0x01});
+        assert(fake::positive_keys == 1);
+        // It is a healthy remote again: its next link loss is logged, and it
+        // is listened for at once.
+        const auto warned = fake::warnings.size();
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_SPVN_TMO));
+        const auto lost = fake::now;
+        const auto host_lines = fake::host_log_calls;
+        fake::run_steps(1);
+        assert(fake::warnings.size() == warned + 1 && fake::host_log_calls > host_lines);
+        assert(fake::connects.back().at == lost && fake::remote().waiting && !fake::remote().last_error);
+    } else if (scenario == "key-refused-then-other-error") {
+        // Other failures of a remote whose key was refused still reach the log.
+        fake::run_steps(1);
+        fake::devices[0].forgot_bond = true;
+        fake::refused_link();
+        fake::run_steps(1);
+        assert(fake::warnings.size() == 1 && fake::remote().waiting);
+        fake::devices[0].forgot_bond = false;
+        fake::discovery_error = BLE_HS_ENOTSUP;
+        fake::complete_connect();
+        fake::run_steps(1);
+        assert(fake::warnings.size() == 2 && fake::warnings[1].find("setup failed: 8") != std::string::npos);
+        assert(!fake::remote().connected && fake::remote().last_error == BLE_REMOTE_KEY_MISSING);
+    } else if (scenario == "key-refused-beside-other") {
+        // While one remote's address is refused again and again, the other
+        // remote is still listened for, connects and works.
+        fake::record_keys();
+        fake::run_steps(1);
+        fake::devices[0].forgot_bond = true;
+        for (int i = 0; i < 6; ++i) {
+            while (!fake::connecting || !fake::remote(0).waiting) {
+                // The list changes when its wait ends: the cancellation completes.
+                if (fake::connecting && !background_pending) fake::complete_connect(BLE_HS_EAPP);
+                fake::run_steps(1);
+            }
+            fake::refused_link();
+        }
+        fake::run_steps(1);
+        assert(fake::connecting && fake::connects.back().listed.size() == 1);
+        assert(fake::same(fake::connects.back().listed[0], fake::devices[1].address) && fake::remote(1).waiting);
+        fake::complete_connect(0, 1);
+        fake::run_steps(1);
+        assert(fake::remote(1).connected && !fake::remote(1).last_error);
+        assert(fake::remote(0).last_error == BLE_REMOTE_KEY_MISSING && !fake::stored_keys && !fake::removed_bonds);
+        fake::notify(5, {0x01}, 1);
+        assert(fake::positive_keys == 1);
+    } else if (scenario == "key-refused-asks-first") {
+        // The device asks for security itself and then says it has no key. The
+        // worker's request hides that answer, so it waits and asks again.
+        fake::remotes_ask_first = true;
+        fake::run_steps(1);
+        fake::devices[0].forgot_bond = true;
+        fake::complete_connect();
+        auto connected = fake::now;
+        fake::run_steps(1);
+        assert(fake::security_calls == 2 && fake::now >= connected + 5000000 && fake::now < connected + 5100000);
+        assert(!fake::remote().connected && fake::remote().last_error == BLE_REMOTE_KEY_MISSING && !fake::remote().link_failed);
+        assert(fake::warnings.size() == 1 && fake::warnings[0].find("setup failed: 518 (pairing key missing)") != std::string::npos);
+        assert(!fake::stored_keys && !fake::removed_bonds && fake::host_bond && fake::terminations.size() == 1);
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL));
+        fake::run_steps(1);
+        // An answer from before the worker's request costs no wait.
+        fake::encryption_us = 0;
+        fake::complete_connect();
+        connected = fake::now;
+        fake::run_steps(1);
+        assert(fake::security_calls == 3 && fake::now == connected && fake::terminations.size() == 2);
+        assert(!fake::remote().connected && fake::remote().last_error == BLE_REMOTE_KEY_MISSING);
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL));
+        // Its later attempts add nothing to the log.
+        fake::encryption_us = 300000;
+        const auto lines = fake::log_lines();
+        for (int i = 0; i < 20; ++i) {
+            while (!fake::connecting) fake::run_steps(1);
+            fake::refused_link();
+        }
+        assert(fake::log_lines() == lines && fake::host_log_level == ESP_LOG_INFO);
+        // The real remote asks first as well, and connects with its old key.
+        while (!fake::connecting) fake::run_steps(1);
+        fake::devices[0].forgot_bond = false;
+        fake::complete_connect();
+        fake::run_steps(1);
+        assert(fake::remote().connected && !fake::remote().last_error && !fake::stored_keys && !fake::removed_bonds);
+    } else if (scenario == "key-refused-beside-other-asks-first") {
+        // Each attempt of a refused device that asks first keeps the worker
+        // for five seconds. The other remote is listened for right after it.
+        fake::remotes_ask_first = true;
+        fake::run_steps(1);
+        fake::devices[0].forgot_bond = true;
+        for (int i = 0; i < 20; ++i) {
+            while (!fake::connecting || !fake::remote(0).waiting) {
+                if (fake::connecting && !background_pending) fake::complete_connect(BLE_HS_EAPP);
+                fake::run_steps(1);
+            }
+            const auto connected = fake::now;
+            fake::complete_connect();
+            fake::run_steps(1);
+            assert(fake::now >= connected + 5000000 && fake::now < connected + 5100000);
+            assert(fake::remote(0).last_error == BLE_REMOTE_KEY_MISSING && fake::connecting && fake::remote(1).waiting);
+            fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL));
+        }
+        // A link that Unpair closes ends the wait at once.
+        while (!fake::remote(0).waiting) {
+            if (fake::connecting && !background_pending) fake::complete_connect(BLE_HS_EAPP);
+            fake::run_steps(1);
+        }
+        fake::complete_connect();
+        const auto unpaired = fake::lose_link_at = fake::now + 100000;
+        fake::run_steps(1);
+        assert(fake::now >= unpaired && fake::now < unpaired + 100000);
+        assert(fake::remote(0).last_error == BLE_REMOTE_KEY_MISSING && !fake::stored_keys && !fake::removed_bonds);
+    } else if (scenario == "pairing-key-refused-early" || scenario == "pairing-key-refused-late") {
+        // The remote being paired asks for security itself, and NimBLE offers
+        // it a stale key that it no longer has.
+        const bool early = scenario == "pairing-key-refused-early";
+        fake::now = 1000000;
+        fake::remotes_ask_first = fake::immediate_connect = fake::host_bond = fake::controller_irk = true;
+        fake::devices[0].forgot_bond = true;
+        if (early) fake::encryption_us = 0;
+        open_peer(fake::peer);
+        if (!early) {
+            // The worker cannot pair while NimBLE awaits that answer.
+            assert(!fake::status().count && !fake::saved_device(0) && !fake::stored_keys && !fake::host_bond);
+            assert(fake::status().last_error == BLE_HS_EALREADY && fake::terminations.size() == 1);
+            fake::end_encryption(fake::now + fake::encryption_us); // It means nothing by now.
+            assert(!fake::stored_keys && !fake::status().count);
+            fake::disconnect();
+            open_peer(fake::peer);
+        }
+        // Without the stale bond, the remote pairs afresh.
+        assert(fake::remote().connected && fake::saved_device(0) && fake::host_bond && !fake::status().last_error);
+        assert(fake::stored_keys == 1 && !fake::remote().last_error);
+    } else if (scenario == "pairing-stale-result-late") {
+        // The end of an encryption with the stale key is taken for the pairing
+        // that fails. The remote has no stored key, so it is not saved.
+        fake::stale_result_late = fake::immediate_connect = fake::host_bond = fake::controller_irk = true;
+        open_peer(fake::peer);
+        assert(!fake::status().count && !fake::saved_device(0) && !fake::persisted && !fake::host_bond);
+        assert(fake::status().last_error == BLE_HS_EAUTHEN && fake::terminations.size() == 1);
+        fake::disconnect();
+        open_peer(fake::peer);
+        assert(fake::remote().connected && fake::saved_device(0) && fake::stored_keys == 1 && !fake::status().last_error);
+    } else if (scenario == "key-refused-unpair-pair") {
+        // A remote that was reset: only Unpair and Pair bring it back.
+        fake::run_steps(1);
+        fake::devices[0].forgot_bond = true;
+        fake::refused_link();
+        fake::run_steps(1);
+        // Pair alone never takes over a remote that is still in the list.
+        assert(ble_remote_start_pairing(20) == ESP_OK);
+        fake::run_steps(1);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        fake::immediate_connect = true;
+        const auto attempts = fake::connects.size();
+        fake::advertise();
+        fake::run_steps(1);
+        assert(fake::scanning && fake::connects.size() == attempts && !fake::stored_keys);
+        assert(fake::remote().last_error == BLE_REMOTE_KEY_MISSING);
+        assert(ble_remote_stop_pairing() == ESP_OK);
+        assert(fake::unpair() == ESP_OK);
+        fake::run_steps(1);
+        assert(!fake::status().count && !fake::host_bond && !fake::saved_device(0) && fake::removed_bonds == 1);
+        fake::start_search();
+        fake::advertise();
+        fake::run_steps(1);
+        const auto remote = fake::remote();
+        assert(remote.connected && !remote.last_error && fake::stored_keys == 1 && fake::saved_device(0));
+        // It then sleeps and reconnects with the new key.
+        fake::disconnect();
+        fake::run_steps(1);
+        assert(fake::remote().waiting && !fake::remote().last_error);
+        fake::complete_connect();
+        fake::run_steps(1);
+        assert(fake::remote().connected && fake::stored_keys == 1);
+    } else if (scenario == "key-gone") {
+        // The host has no key for the first saved remote. NimBLE would pair
+        // with any device that connected as that remote, so it is not listened for.
+        fake::host_bond = fake::controller_irk = false;
+        fake::run_steps(1);
+        assert(fake::connects.size() == 1 && fake::connects[0].listed.size() == 1);
+        assert(fake::same(fake::connects[0].listed[0], fake::devices[1].address));
+        assert(fake::remote(0).last_error == BLE_REMOTE_KEY_MISSING && !fake::remote(0).waiting);
+        assert(fake::remote(1).waiting && !fake::remote(1).last_error);
+        assert(fake::unpair(1) == ESP_OK);
+        fake::run_steps(1);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1200);
+        // Alone, it costs no radio time and one log line in ten minutes.
+        assert(fake::status().count == 1 && fake::connects.size() == 1 && !fake::security_calls && !fake::stored_keys);
+        assert(fake::warnings.size() == 1 && fake::warnings[0].find("has no stored pairing key") != std::string::npos);
+        assert(fake::saved_device(0) && fake::remote().last_error == BLE_REMOTE_KEY_MISSING);
+        // Unpair and Pair bring it back.
+        assert(fake::unpair() == ESP_OK);
+        fake::run_steps(1);
+        assert(!fake::status().count && !fake::status().last_error);
+        fake::immediate_connect = true;
+        fake::start_search();
+        fake::advertise();
+        fake::run_steps(1);
+        assert(fake::remote().connected && !fake::remote().last_error && fake::stored_keys == 1);
+    } else if (scenario == "key-gone-while-listening") {
+        // The key goes while the remote is already listened for.
+        fake::run_steps(1);
+        fake::host_bond = false;
+        fake::complete_connect();
+        fake::run_steps(1);
+        assert(!fake::security_calls && !fake::stored_keys && !fake::host_bond && fake::terminations.size() == 1);
+        assert(!fake::remote().connected && fake::remote().last_error == BLE_REMOTE_KEY_MISSING);
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL));
+        fake::run_steps(60);
+        assert(fake::connects.size() == 1 && !fake::remote().waiting);
     } else if (scenario == "reconnect-setup-loss") {
         // A paired remote's link lost during setup counts as a failure, like
         // a ready link lost with an error, and reports why it ended.
@@ -1612,9 +1924,8 @@ int main(int argc, char **argv) {
         fake::run_steps(2); // The second waits a tenth of a second.
         assert(fake::connects.size() == 3 && fake::connects[2].at == lost + 100000);
         fake::disconnect_during_discovery = false;
-        // A remote that discarded its key closes the link offering it; its
-        // disconnect reason is the error.
-        fake::devices[0].forgot_bond = true;
+        // A remote that closes the link itself: its disconnect reason is the error.
+        fake::security_loss = BLE_HS_HCI_ERR(BLE_ERR_AUTH_FAIL);
         fake::complete_connect();
         fake::run_steps(1);
         assert(fake::security_calls == 3 && fake::remote().last_error == BLE_HS_HCI_ERR(BLE_ERR_AUTH_FAIL));

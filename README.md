@@ -205,7 +205,7 @@ This functionality depends on the receiver supporting the feature, and on knowin
 
 Amity can pair up to two remotes, in any mix of the supported models. Every paired remote controls Amity.
 
-Charge the remote, and unpair it from any other device before pairing it with Amity.
+Charge the remote, and unpair it from any other device before pairing it with Amity. If the 'Remotes' tab still lists the remote, first press 'Unpair' next to its name.
 
 1. Select the 'Remotes' tab, and press 'Pair remote', or 'Pair another remote' if a remote is already paired.
 2. Hold the remote close to Amity.
@@ -213,12 +213,14 @@ Charge the remote, and unpair it from any other device before pairing it with Am
 
    | Remote | Pairing buttons |
    |---|---|
-   | Couch Clicker Atomic | Hold **Power + Volume Up** for six seconds to clear the previous bond and pair again. [Remote guide](https://github.com/retsyx/CouchClickerAtomic) |
+   | Couch Clicker Atomic | Hold **Power + Volume Up** for six seconds to clear its previous pairing and pair again. [Remote guide](https://github.com/retsyx/CouchClickerAtomic) |
    | Siri Remote, generation 2 or 3 | Hold **Back + Volume Up** for five seconds. [Apple's pairing instructions](https://support.apple.com/en-us/102569) |
 
 4. Wait for the remote to appear in the list of paired remotes.
 
 Amity selects a nearby supported remote automatically. Remotes that are already paired keep working while it looks for another. If pairing times out, move the remote closer and try again. To unpair a remote, press 'Unpair' next to its name. With two remotes paired, unpair one before pairing another.
+
+A remote whose own pairing was cleared, for example with **Power + Volume Up** on a Couch Clicker Atomic, stops controlling Amity. Unpair it in the 'Remotes' tab, then pair it again.
 
 ### Matter
 

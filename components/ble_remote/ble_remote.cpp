@@ -46,6 +46,9 @@ int ble_hs_pvcy_remove_entry(uint8_t addr_type, const uint8_t *addr);
 #endif
 static_assert(ble::not_connected == BLE_HS_ENOTCONN && ble::hci_error_base == BLE_HS_ERR_HCI_BASE,
               "The pairing policy reads NimBLE host results");
+// The top CMakeLists.txt sets this option for NimBLE.
+static_assert(!MYNEWT_VAL(BLE_RESTART_PAIR), "NimBLE must not replace a saved remote's bond on its own");
+static_assert(BLE_REMOTE_KEY_MISSING == BLE_HS_HCI_ERR(BLE_ERR_PINKEY_MISSING), "The status names NimBLE's error");
 
 
 namespace {
@@ -139,6 +142,9 @@ struct Remote {
     // The error that ended its last link, and that error when the link failed
     // before it carried security.
     int last_error = 0, link_failure = 0;
+    // The key an earlier Pair stored is gone, here or on the remote. Set until
+    // the remote is ready again; its repeated refusals stay out of the log.
+    bool key_missing = false;
     // Failed links since the last ready one; sets the retry backoff.
     unsigned failures = 0;
     int64_t retry_at = 0;
@@ -234,6 +240,15 @@ Profile new_profile(int index) {
     return profile;
 }
 
+// Whether the key that Pair stored for this remote is still there.
+bool has_key(const ble_addr_t &identity) {
+    ble_store_key_sec key{};
+    key.peer_addr = identity;
+    key.peer_addr.type &= 1;
+    ble_store_value_sec value{};
+    return !ble_store_read_peer_sec(&key, &value) && value.ltk_present;
+}
+
 // Callers below hold the remote mutex unless they say otherwise.
 int find_link(uint16_t handle) {
     if (handle == kNoLink) return -1;
@@ -254,6 +269,10 @@ Remote *find_remote(const ble_addr_t &address) {
 Remote *remote_of(int link) {
     for (auto &remote : remotes) if (remote.link == link) return &remote;
     return nullptr;
+}
+bool key_refused(int link) {
+    const Remote *remote = remote_of(link);
+    return remote && remote->key_missing;
 }
 void reset_link(int index) {
     links[index] = Link{};
@@ -545,12 +564,27 @@ void log_link_up(int index, uint32_t serial) {
     sample_rssi(index, serial);
     Guard lock;
     const Link *link = live(index, serial);
-    if (!link || !link->link_up_us) return;
+    if (!link || !link->link_up_us || key_refused(index)) return;
     char rssi[16] = "unknown";
     if (link->have_rssi) snprintf(rssi, sizeof(rssi), "%d dBm", link->last_rssi);
     ESP_LOGI(kTag, "%s link up after %lld ms, RSSI %s", describe(index).c_str(),
              static_cast<long long>((link->link_up_us - link->connect_started_us) / 1000), rssi);
 }
+
+// NimBLE logs several lines for every attempt to connect. The log is small, so
+// attempts repeated after a refused key are kept out of it.
+class QuietHost {
+public:
+    explicit QuietHost(bool repeated) : quiet(repeated) {
+        if (!quiet) return;
+        level = esp_log_level_get("NimBLE");
+        esp_log_level_set("NimBLE", ESP_LOG_WARN);
+    }
+    ~QuietHost() { if (quiet) esp_log_level_set("NimBLE", level); }
+private:
+    const bool quiet;
+    esp_log_level_t level = ESP_LOG_NONE;
+};
 
 // The first retry after a failure starts at once; later ones wait 0.1 s,
 // doubling to at most 5 s.
@@ -622,7 +656,8 @@ void accept_background_link(uint16_t handle) {
     ble_gap_conn_desc desc{};
     Remote *remote = ble_gap_conn_find(handle, &desc) ? nullptr : find_remote(desc.peer_id_addr);
     const int index = open_slot();
-    if (!remote || remote->unpair != Unpair::None || remote->link >= 0 || index < 0) {
+    // Without a stored key, starting security would pair with whatever device this is.
+    if (!remote || remote->unpair != Unpair::None || remote->link >= 0 || index < 0 || !has_key(remote->address)) {
         ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
         return;
     }
@@ -714,7 +749,7 @@ int on_gap_event(ble_gap_event *event, void *arg) {
             break;
         }
         Link &link = links[index];
-        log_link_down(describe(index), reason, &link);
+        if (!key_refused(index)) log_link_down(describe(index), reason, &link);
         if (link.setup) {
             setup_peer = event->disconnect.conn.peer_id_addr;
             // Preserve a failed pairing's Security Manager error when its
@@ -1124,15 +1159,22 @@ void set_up_remote(int index) {
             link->profile = std::move(profile);
             link->ready = true;
             remote->last_error = remote->link_failure = 0;
+            remote->key_missing = false;
             remote->failures = 0;
             ESP_LOGI(kTag, "%s ready: %u HID report characteristics, %s layout", describe(index).c_str(),
                      static_cast<unsigned>(link->profile.input_reports.size()), reused ? "saved" : "discovered");
         } else {
-            ESP_LOGW(kTag, "%s setup failed: %d", describe(index, identity, remote ? remote->name : nullptr).c_str(), err);
+            const bool key_missing = err == BLE_REMOTE_KEY_MISSING;
+            const bool repeated = key_missing && remote && remote->key_missing;
+            const QuietHost quiet(repeated);
+            if (!repeated)
+                ESP_LOGW(kTag, "%s setup failed: %d%s", describe(index, identity, remote ? remote->name : nullptr).c_str(),
+                         err, key_missing ? " (pairing key missing)" : "");
             if (remote && remote->unpair == Unpair::None) {
                 // The disconnect reason of a lost link says more than its loss.
                 if (link || err != BLE_HS_ENOTCONN || !remote->last_error) remote->last_error = err;
                 remote->link_failure = ble::pairing_link_failure(stage, err) ? remote->last_error : 0;
+                if (key_missing) remote->key_missing = true;
                 count_failure(remote->failures);
                 remote->retry_at = esp_timer_get_time() + backoff_us(remote->failures);
             }
@@ -1230,7 +1272,10 @@ void finish_setup(int err, ble::SiriGeneration advertised) {
         Link *link = live(index, serial);
         ble_gap_conn_desc desc{};
         err = link ? ble_gap_conn_find(handle, &desc) : BLE_HS_ENOTCONN;
-        if (!err && (!desc.sec_state.bonded || !desc.sec_state.encrypted)) err = BLE_HS_EAUTHEN;
+        // The end of an earlier encryption with a stale key can pass for the
+        // result of pairing. Only the stored key shows that the remote paired.
+        if (!err && (!desc.sec_state.bonded || !desc.sec_state.encrypted || !has_key(desc.peer_id_addr)))
+            err = BLE_HS_EAUTHEN;
         if (!err && (setup_cancelled.load() || pairing_stopped.load())) err = BLE_HS_EAPP;
         // A saved remote is never a candidate; never take over its bond.
         if (!err && find_remote(desc.peer_id_addr)) err = BLE_HS_EALREADY;
@@ -1474,8 +1519,20 @@ void update_background() {
     Guard lock;
     const int64_t now = esp_timer_get_time();
     std::vector<ble_addr_t> wanted;
-    if (background_allowed())
-        for (const auto &remote : remotes) if (sleeping(remote) && now >= remote.retry_at) wanted.push_back(remote.address);
+    if (background_allowed()) for (auto &remote : remotes) {
+        if (!sleeping(remote) || now < remote.retry_at) continue;
+        if (has_key(remote.address)) {
+            wanted.push_back(remote.address);
+            continue;
+        }
+        // NimBLE pairs with a device it has no key for as soon as that device
+        // asks for security, even before it reports the link. A remote whose
+        // key is gone is not listened for; only Unpair and Pair bring it back.
+        if (!remote.key_missing)
+            ESP_LOGW(kTag, "%s has no stored pairing key", describe(-1, remote.address, remote.name).c_str());
+        remote.key_missing = true;
+    }
+    const QuietHost quiet(std::any_of(remotes.begin(), remotes.end(), [](const Remote &remote) { return remote.key_missing; }));
     if (background_pending) {
         const bool same = wanted.size() == background_set.size() &&
             std::equal(wanted.begin(), wanted.end(), background_set.begin(), same_address);
@@ -1511,9 +1568,9 @@ void update_background() {
         background_failed(err);
         return;
     }
-    for (auto &remote : remotes) if (sleeping(remote) && now >= remote.retry_at) {
-        remote.waiting = true;
-        remote.last_error = remote.link_failure = 0;
+    for (const auto &address : background_set) if (Remote *remote = find_remote(address)) {
+        remote->waiting = true;
+        remote->last_error = remote->link_failure = 0;
     }
 }
 
@@ -1843,8 +1900,9 @@ extern "C" void ble_remote_get_status(ble_remote_status_t *out) {
         paired_remote.battery_percent = battery.percent;
         paired_remote.charging = battery.charging;
         paired_remote.rssi = paired_remote.connected && link->have_rssi ? link->last_rssi : 127;
-        paired_remote.last_error = remote.last_error;
-        paired_remote.link_failed = remote.last_error && remote.last_error == remote.link_failure;
+        // A lost key outlives the next attempt: the user must act on it.
+        paired_remote.last_error = remote.key_missing ? BLE_REMOTE_KEY_MISSING : remote.last_error;
+        paired_remote.link_failed = paired_remote.last_error && paired_remote.last_error == remote.link_failure;
     }
 }
 

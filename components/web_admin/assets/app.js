@@ -437,7 +437,7 @@ function renderDiagnostics(){
  const fields=(name,rssi,...details)=>{const cells=[name||'',rssi==null?'':'RSSI '+rssi+' dBm',details.filter(Boolean).join(' · ')];return cells.flatMap((cell,index)=>index<cells.length-1?[cell,cell&&cells.slice(index+1).some(Boolean)?' · ':'']:[cell]);};
  // A connected remote shows its signal and battery; any other follows its name with its connection state
  // and, unless it is being unpaired, its last reported battery.
- const remote=(r,label)=>r.connected&&!r.unpairing?fields(label,r.rssi,r.battery>=0&&r.battery+'% battery',r.charging===true&&'Charging'):label+' · '+(r.unpairing?'Unpairing':(r.connecting?'Connecting':r.last_error?`Connection failed (error ${r.last_error})`:r.waiting?'Waiting for remote':'Disconnected')+(r.battery>=0?' · '+r.battery+'% battery':''));
+ const remote=(r,label)=>r.connected&&!r.unpairing?fields(label,r.rssi,r.battery>=0&&r.battery+'% battery',r.charging===true&&'Charging'):label+' · '+(r.unpairing?'Unpairing':(r.connecting?'Connecting':pairingLost(r)?'Pairing lost. Unpair it, then pair it again':r.last_error?`Connection failed (error ${r.last_error})`:r.waiting?'Waiting for remote':'Disconnected')+(r.battery>=0?' · '+r.battery+'% battery':''));
  const signal=(rssi,channel,network)=>fields(network,rssi,'channel '+channel);
  const peers=peerSignals.map(peer=>[peer.name+' Wi-Fi ',peer.rssi===undefined?'unavailable':signal(peer.rssi,peer.channel)]);
  const rows=[['Firmware ',String(state.version)],...(state.wifi_connected===undefined?[]:[['Wi-Fi ',state.wifi_connected?signal(state.wifi_rssi,state.wifi_channel,state.wifi_ssid):'disconnected']]),...peers,...(remotes.length?remotes.map((r,index)=>['Remote ',remote(r,labels[index])]):[['Remote ','Not paired']])],diagnostics=$('diagnostics');
@@ -458,14 +458,17 @@ function remoteLabels(remotes){
  const names=remotes.map(r=>String(r.name??'').trim()||'Unnamed remote'),seen=new Map();
  return names.map(name=>{if(names.filter(other=>other===name).length<2)return name;seen.set(name,(seen.get(name)||0)+1);return `${name} (${seen.get(name)})`;});
 }
+// BLE_REMOTE_KEY_MISSING: the remote, or Amity, no longer has their pairing key.
+const pairingLost=remote=>remote.last_error===518;
 // remotePending: true while Pair is requested, 'stop' for Stop pairing,
 // 'unpair' while an Unpair is reviewed and {address} while it is requested.
 function renderRemotes(r){
  remoteState=r;const remotes=r.remotes||[],labels=remoteLabels(remotes),full=remotes.length>=r.max_remotes;
+ const lost=remotes.findIndex(pairingLost);
  const unpairing=!!remotePending?.address||remotes.some(remote=>remote.unpairing),searching=!!r.pairing||!!r.connecting||!!r.scanning,busy=!!remotePending||unpairing||searching;
  // The list shows what is paired; live connection state belongs in Diagnostics.
  // Keep this tab text-only: do not add a connection or pairing progress indicator.
- setText($('remoteStatus'),unpairing?'':r.connecting?'Pairing with remote…':r.pairing&&r.too_far?'Remote detected. Bring it closer to Amity.':r.pairing||r.scanning||remotePending===true?'Looking for a nearby remote… Bring it close and put it in pairing mode.':r.last_error===13?'No nearby remote found. Bring it closer and try again.':r.link_failed?'Couldn’t connect to the remote. Try again.':r.last_error?'Pairing failed. Reset the remote’s pairing and try again.':!remotes.length?'Not paired':full?`Amity can pair up to ${['one','two','three','four'][r.max_remotes-1]||r.max_remotes} remotes. Unpair one to pair another.`:'');renderDiagnostics();
+ setText($('remoteStatus'),unpairing?'':r.connecting?'Pairing with remote…':r.pairing&&r.too_far?'Remote detected. Bring it closer to Amity.':r.pairing||r.scanning||remotePending===true?'Looking for a nearby remote… Bring it close and put it in pairing mode.':lost>=0?`${labels[lost]} has lost its pairing with Amity. If it no longer works, unpair it, then pair it again.`:r.last_error===13?'No nearby remote found. Bring it closer and try again.':r.link_failed?'Couldn’t connect to the remote. Try again.':r.last_error?'Pairing failed. Reset the remote’s pairing and try again.':!remotes.length?'Not paired':full?`Amity can pair up to ${['one','two','three','four'][r.max_remotes-1]||r.max_remotes} remotes. Unpair one to pair another.`:'');renderDiagnostics();
  replaceChanged($('remoteList'),...remotes.map((remote,index)=>{
   const row=document.createElement('li'),name=document.createElement('span'),unpair=button('Unpair',()=>unpairRemote(remote.address)),removing=remotePending?.address===remote.address||!!remote.unpairing;
   row.className='remote';row.dataset.address=remote.address;name.className='remote-name';name.textContent=labels[index];

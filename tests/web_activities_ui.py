@@ -746,6 +746,7 @@ def main():
                                            ({'connecting': True, 'waiting': True}, 'Connecting'),
                                            ({'last_error': 8, 'waiting': True}, 'Connection failed (error 8)'),
                                            ({'last_error': 574, 'link_failed': True}, 'Connection failed (error 574)'),
+                                           ({'last_error': 518, 'waiting': True}, 'Pairing lost. Unpair it, then pair it again'),
                                            ({'unpairing': True, 'connected': True, 'rssi': -58, 'battery': 85}, 'Unpairing')]:
                     fixture['remotes'] = remote_state(paired_remote(*ATOMIC, **fields))
                     page.evaluate('() => refresh()')
@@ -869,6 +870,21 @@ def main():
                 expect(page.locator('#toggleRemote')).to_have_text('Stop pairing')
                 expect(page.locator('#toggleRemote')).to_be_enabled()
                 passed('a search still retrying a failed link keeps looking and offers Stop pairing')
+                # A remote whose key is gone asks for Unpair, over the result of a search that could not find it.
+                lost = 'Couch Clicker Atomic has lost its pairing with Amity. If it no longer works, unpair it, then pair it again.'
+                for setup in ({}, {'last_error': 13}):
+                    fixture['remotes'] = remote_state(paired_remote(*SIRI, connected=True, rssi=-61),
+                                                      paired_remote(*ATOMIC, last_error=518, waiting=True), **setup)
+                    page.evaluate('() => refresh()')
+                    expect(page.locator('#remoteStatus')).to_have_text(lost)
+                    expect(page.get_by_role('button', name='Unpair Couch Clicker Atomic')).to_be_enabled()
+                fixture['remotes'].update(pairing=True, scanning=True)
+                page.evaluate('() => refresh()')
+                expect(page.locator('#remoteStatus')).to_contain_text('Looking for a nearby remote')
+                fixture['remotes'] = remote_state(paired_remote(*ATOMIC, connected=True, rssi=-61))
+                page.evaluate('() => refresh()')
+                expect(page.locator('#remoteStatus')).to_have_text('')
+                passed('a remote that lost its pairing asks to be unpaired and paired again until it connects')
                 for searching in ({'scanning': True}, {'connecting': True}):
                     fixture['remotes'] = remote_state(pairing=True, **searching)
                     page.evaluate('() => refresh()')

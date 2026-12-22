@@ -39,6 +39,11 @@ typedef struct {
     char name[48];
 } ble_remote_peer_t;
 
+// last_error of a paired remote whose pairing key is gone, here or on the remote.
+// It stays until the remote connects. The remote is never paired again on its
+// own: if it really lost its key, Unpair it and Pair it again.
+#define BLE_REMOTE_KEY_MISSING 518
+
 // One paired (bonded and saved) remote.
 typedef struct {
     ble_remote_peer_t peer; // Identity address and name.

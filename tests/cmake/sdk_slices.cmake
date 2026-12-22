@@ -11,6 +11,7 @@ if(AMITY_TEST_TIER STREQUAL sdk)
         lwip_tcp_timer_test.py
         mdns_delegate_remove_test.py
         network_diagnostics_test.py
+        nimble_lost_key_test.py
         protocol_memory_policy_test.py
     )
 endif()
