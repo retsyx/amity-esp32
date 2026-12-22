@@ -40,10 +40,11 @@ bool restore_main_configuration(const Configuration& backup,const Configuration&
     if(!backup.controller_octopus_id||!current.controller_octopus_id)return fail("Restore requires a backup identifying its original main Amity and a newly set up main Amity");
     const auto old=*backup.controller_octopus_id,replacement=*current.controller_octopus_id;
     if(old==replacement&&backup.consortium_id==current.consortium_id){out=backup;out.config_revision=current.config_revision;out.presentation_revision=current.presentation_revision;return true;}
-    if(!current.components.empty()||!current.activities.empty()||!current.external_slots.empty()||current.octopuses.size()!=1)return fail("Restore another main Amity's backup onto a freshly set up empty main Amity");
+    if(!current.components.empty()||!current.activities.empty()||!current.external_slots.empty()||current.octopuses.size()!=1)return fail("Restore this backup onto a freshly set up main Amity, before adding activities, equipment or other Amity devices");
     const auto hardware=std::find_if(current.octopuses.begin(),current.octopuses.end(),[&](const auto& b){return b.octopus_id==replacement;});
     if(hardware==current.octopuses.end())return fail("The replacement main Amity hardware profile is missing");
-    if(std::any_of(backup.octopuses.begin(),backup.octopuses.end(),[&](const auto& b){return b.octopus_id==replacement;}))return fail("The replacement identity already names a different device in this backup");
+    // A factory reset main keeps its own identity in a new system.
+    if(old!=replacement&&std::any_of(backup.octopuses.begin(),backup.octopuses.end(),[&](const auto& b){return b.octopus_id==replacement;}))return fail("The replacement identity already names a different device in this backup");
     auto candidate=backup;candidate.consortium_id=current.consortium_id;candidate.controller_octopus_id=replacement;candidate.config_revision=current.config_revision;candidate.presentation_revision=current.presentation_revision;
     for(auto& b:candidate.octopuses)if(b.octopus_id==old){b.octopus_id=replacement;b.supported_tentacles=hardware->supported_tentacles;}
     for(auto& c:candidate.components)if(c.record.qualified_name){auto& selector=*c.record.qualified_name;selector.port.consortium_id=current.consortium_id;if(selector.port.octopus_id==old){if(selector.port.tentacle_id>=hardware->supported_tentacles)return fail("The replacement main does not support an HDMI adapter used by this backup");selector.port.octopus_id=replacement;}}
