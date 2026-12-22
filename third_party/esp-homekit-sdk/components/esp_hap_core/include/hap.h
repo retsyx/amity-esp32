@@ -297,11 +297,6 @@ typedef struct {
     uint32_t task_stack_size;
     /** Internal HomeKit Task's priority */
     uint8_t task_priority;
-    /** Maximum characteristics to which event notifications can be sent simultaneously.
-     * Default value is enough for standalone accessories. Change may be required only
-     * for bridges.
-     */
-    uint8_t max_event_notif_chars;
     /** Indicates what parameters will be made unique by the HAP Core */
     hap_unique_param_t unique_param;
     /** Timeout (in seconds) after which a socket data receive call will return for a pair verified

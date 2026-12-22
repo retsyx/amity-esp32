@@ -29,8 +29,6 @@ struct State {
     std::deque<std::unique_ptr<Characteristic>> characteristics;
     std::map<std::string, unsigned> failures;
     SetupCalls calls;
-    // The SDK's defaults, from esp_hap_database.c.
-    hap_cfg_t configuration{4 * 1024, 7, 8, UNIQUE_SSID, 10, 10, 1200, false};
     hap_transport_t transport{};
     bool initialized = false, started = false;
     std::string setup_id;
@@ -174,10 +172,6 @@ SetupCalls setup_calls() {
     std::lock_guard<std::recursive_mutex> lock(state().mutex);
     return state().calls;
 }
-hap_cfg_t configuration() {
-    std::lock_guard<std::recursive_mutex> lock(state().mutex);
-    return state().configuration;
-}
 hap_transport_t transport() {
     std::lock_guard<std::recursive_mutex> lock(state().mutex);
     return state().transport;
@@ -281,7 +275,7 @@ int hap_char_update_val(hap_char_t *hc, hap_val_t *val) {
         changed = true;
         break;
     }
-    if (changed) ++characteristic.notifications;
+    if (changed && (characteristic.permissions & HAP_CHAR_PERM_EV)) ++characteristic.notifications;
     return HAP_SUCCESS;
 }
 
@@ -364,21 +358,6 @@ void hap_add_accessory(hap_acc_t *ha) {
     accessory->added = true;
 }
 
-int hap_get_config(hap_cfg_t *cfg) {
-    std::lock_guard<std::recursive_mutex> lock(state().mutex);
-    ++state().calls.get_config;
-    if (!cfg) return HAP_FAIL;
-    *cfg = state().configuration;
-    return HAP_SUCCESS;
-}
-int hap_set_config(const hap_cfg_t *cfg) {
-    std::lock_guard<std::recursive_mutex> lock(state().mutex);
-    ++state().calls.set_config;
-    if (!cfg || failing("hap_set_config")) return HAP_FAIL;
-    if (state().initialized) fail_scenario("hap_set_config after hap_init");
-    state().configuration = *cfg;
-    return HAP_SUCCESS;
-}
 int hap_init(hap_transport_t transport) {
     std::lock_guard<std::recursive_mutex> lock(state().mutex);
     ++state().calls.init;

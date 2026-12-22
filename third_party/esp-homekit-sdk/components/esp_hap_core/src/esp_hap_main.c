@@ -365,12 +365,6 @@ int hap_start(void)
          return ret;
     }
 
-    ret = hap_event_queue_init();
-    if (ret != HAP_SUCCESS) {
-        ESP_MFI_DEBUG(ESP_MFI_DEBUG_ERR, "Queue Initialisation for Event Notifications Failed");
-        return ret;
-    }
-
     ret = hap_loop_start();
     if (ret != 0) {
         ESP_MFI_DEBUG(ESP_MFI_DEBUG_ERR, "HAP Loop Failed: [%d]", ret);
@@ -402,7 +396,6 @@ int hap_stop(void)
     hap_ip_services_stop();
     hap_mdns_deinit();
     hap_loop_stop();
-    hap_event_queue_deinit();
     hap_httpd_stop();
     hap_started = false;
     ESP_MFI_DEBUG(ESP_MFI_DEBUG_INFO, "HAP Stopped");

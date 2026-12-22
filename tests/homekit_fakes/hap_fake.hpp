@@ -13,8 +13,8 @@
 // publish and call the read and write callbacks HomeKit would call.
 // hap_char_update_val follows the SDK: a numeric value outside the
 // characteristic's constraints is refused, a string is copied, a TLV8 value
-// keeps the caller's buffer, and controllers are notified when the value
-// changes, or on every TLV8 update.
+// keeps the caller's buffer, and controllers are notified of a characteristic
+// that supports it when the value changes, or on every TLV8 update.
 #include "hap.h"
 #include <cstdint>
 #include <string>
@@ -81,20 +81,17 @@ hap_status_t read(const Characteristic &characteristic);
 hap_status_t write(const Characteristic &characteristic, hap_val_t value);
 
 struct SetupCalls {
-    unsigned get_config = 0, set_config = 0, init = 0, start = 0, set_setup_id = 0, set_setup_info = 0, payloads = 0;
+    unsigned init = 0, start = 0, set_setup_id = 0, set_setup_info = 0, payloads = 0;
 };
 SetupCalls setup_calls();
-// The configuration hap_get_config reports, which hap_set_config replaces.
-hap_cfg_t configuration();
 hap_transport_t transport();
 std::string setup_id();
 hap_setup_info_t setup_info();
 
-// The next count calls of the named setup function fail: hap_set_config,
-// hap_init, hap_start, hap_set_setup_id or hap_set_setup_info return HAP_FAIL;
-// the named creation function (hap_acc_create, hap_serv_create,
-// hap_char_<format>_create), hap_serv_add_char or esp_hap_get_setup_payload
-// fails its way.
+// The next count calls of the named setup function fail: hap_init, hap_start,
+// hap_set_setup_id or hap_set_setup_info return HAP_FAIL; the named creation
+// function (hap_acc_create, hap_serv_create, hap_char_<format>_create),
+// hap_serv_add_char or esp_hap_get_setup_payload fails its way.
 void fail(const std::string &function, unsigned count = 1);
 
 void set_paired_controllers(int count);

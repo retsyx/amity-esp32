@@ -1451,15 +1451,8 @@ static bool hap_notif_send_large(int fd, hap_char_t *hc, size_t encoded_size,
 static void hap_send_notification_unlocked(void *arg)
 {
     (void)arg;
-    /* Fixed pointer scratch, not another outgoing queue or heap allocation. */
-    hap_char_t *characters[16];
-    size_t count = 0;
-    while (count < sizeof(characters) / sizeof(characters[0])) {
-        hap_char_t *hc = hap_get_pending_notif_char();
-        if (!hc) break;
-        characters[count++] = hc;
-    }
-    if (!count) return;
+    hap_char_t *first = hap_get_pending_notif_char(NULL);
+    if (!first) return;
 
     bool ctrl_connected = false;
     char buffer[1024];
@@ -1472,9 +1465,11 @@ static void hap_send_notification_unlocked(void *arg)
         bool ok = true, have_entries = false, sent = false;
         size_t used = prefix_size;
         memcpy(buffer, hap_notif_prefix, prefix_size);
-        for (size_t j = 0; j < count; ++j) {
-            hap_char_t *hc = characters[j];
-            if (hap_char_is_ctrl_owner(hc, i) || !hap_char_is_ctrl_subscribed(hc, i)) continue;
+        hap_char_t *next = first;
+        while (next) {
+            hap_char_t *hc = next;
+            next = hap_get_pending_notif_char(hc);
+            if (!hap_char_is_ctrl_pending(hc, i) || !hap_char_is_ctrl_subscribed(hc, i)) continue;
             const size_t entry = used + (have_entries ? 1 : 0);
             const size_t capacity = sizeof(buffer) - entry - 2; /* Closing ]}. */
             const int encoded = capacity ? hap_notif_encode_char(hc, buffer + entry, capacity, NULL, NULL) : 0;
@@ -1487,7 +1482,7 @@ static void hap_send_notification_unlocked(void *arg)
                     used = prefix_size;
                     have_entries = false;
                     memcpy(buffer, hap_notif_prefix, prefix_size);
-                    --j; /* This characteristic has not been sent yet. */
+                    next = hc; /* This characteristic has not been sent yet. */
                     continue;
                 }
                 ok = hap_notif_send_large(fd, hc, encoded, buffer, sizeof(buffer));
@@ -1509,7 +1504,7 @@ static void hap_send_notification_unlocked(void *arg)
             httpd_sess_update_lru_counter(hap_priv.server, fd);
         }
     }
-    for (size_t j = 0; j < count; ++j) ((__hap_char_t *)characters[j])->owner_ctrl = 0;
+    for (hap_char_t *hc = first; hc; hc = hap_get_pending_notif_char(hc)) ((__hap_char_t *)hc)->pending_ctrls = 0;
     if (!ctrl_connected && !hap_priv.disconnected_event_sent) {
         hap_mdns_announce(false);
         hap_priv.disconnected_event_sent = true;

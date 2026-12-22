@@ -266,8 +266,7 @@ esp_err_t initialize(const std::string &record){
     if(disabled.load())return ESP_ERR_INVALID_STATE;
     if(record.size()!=404)return ESP_ERR_INVALID_SIZE;
     if(!initialized){
-        hap_cfg_t config;hap_get_config(&config);config.max_event_notif_chars=16;
-        if(hap_set_config(&config)!=HAP_SUCCESS||hap_init(HAP_TRANSPORT_WIFI)!=HAP_SUCCESS)return ESP_FAIL;
+        if(hap_init(HAP_TRANSPORT_WIFI)!=HAP_SUCCESS)return ESP_FAIL;
         const auto error=create_accessory();if(error!=ESP_OK)return error;
         initialized=true;
     }

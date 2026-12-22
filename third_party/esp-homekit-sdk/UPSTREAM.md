@@ -25,5 +25,7 @@ Local adaptations:
 - Removing HomeKit pairings targets only hap_ctrl; whole-partition erase disabled.
 - HomeKit messages use ESP-IDF logging; the printf debug levels and raw HTTP
   tracing are removed.
+- Changed characteristics are marked and sent together with their last values;
+  there is no bounded notification queue that could drop one.
 
 The surrounding installed ESP-IDF and ESP-Matter trees are not modified.

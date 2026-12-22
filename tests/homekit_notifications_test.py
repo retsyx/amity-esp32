@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production bounded HomeKit event queue and JSON/socket writer."""
+"""Exercise the production HomeKit change notifications and JSON/socket writer."""
 from pathlib import Path
 import re
 import subprocess
@@ -13,16 +13,13 @@ def main() -> None:
     core = root / "third_party/esp-homekit-sdk/components/esp_hap_core/src"
     http = (core / "esp_hap_ip_services.c").read_text()
     chars = (core / "esp_hap_char.c").read_text()
-    app = (root / "components/amity_homekit/homekit.cpp").read_text()
-    capacity = re.search(r"config.max_event_notif_chars=(\d+);", app)
-    assert capacity and int(capacity[1]) == 16
     prefix = re.search(r"static const char hap_notif_prefix\[\] = .*?;", http)
     stream = re.search(r"typedef struct \{\s*int fd;\s*bool ok;\s*\} hap_notif_stream_t;", http)
     assert prefix and stream
-    extracted = [f"#define TEST_NOTIF_CAPACITY {capacity[1]}", prefix.group(), stream.group()]
+    extracted = [prefix.group(), stream.group()]
     extracted += [function(chars, name) for name in (
-        "hap_event_queue_init", "hap_event_queue_deinit", "hap_get_pending_notif_char",
-        "hap_queue_event", "hap_char_is_ctrl_subscribed", "hap_char_is_ctrl_owner")]
+        "hap_queue_event", "hap_get_pending_notif_char", "hap_char_update_val", "hap_char_is_ctrl_subscribed",
+        "hap_char_set_owner_ctrl", "hap_char_is_ctrl_pending")]
     extracted += [function(http, name) for name in (
         "hap_add_char_val_json", "hap_notif_send_all", "hap_notif_header", "hap_notif_flush",
         "hap_notif_encode_char", "hap_notif_send_batch", "hap_notif_send_large",

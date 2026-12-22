@@ -33,8 +33,6 @@
 #include <esp_hap_ip_services.h>
 #include <esp_hap_database.h>
 
-static QueueHandle_t hap_event_queue;
-
 /**
  * @brief get characteristics's value
  */
@@ -67,61 +65,49 @@ static double esp_mfi_fmod(double a, double b)
     return fmod(a, b);
 }
 
-int hap_event_queue_init()
+/* Mark a change for the next notification. The value is read when it is sent,
+ * so a later change only updates the mark: any number of characteristics can
+ * wait, and each one is sent once, with its last value. */
+static int hap_queue_event(hap_char_t *hc)
 {
-    hap_event_queue = xQueueCreate( hap_priv.cfg.max_event_notif_chars,
-                    sizeof(hap_char_t *) );
-    if (hap_event_queue) {
-        return HAP_SUCCESS;
-    } else {
+    __hap_char_t *_hc = (__hap_char_t *)hc;
+    if (!is_hap_loop_started()) {
         return HAP_FAIL;
     }
-}
-
-int hap_event_queue_deinit()
-{
-    if (hap_event_queue) {
-        vQueueDelete(hap_event_queue);
-        hap_event_queue = NULL;
-    }
+    _hc->pending_ctrls = ~_hc->owner_ctrl;
+    _hc->owner_ctrl = 0;
+    hap_send_event(HAP_INTERNAL_EVENT_TRIGGER_NOTIF);
     return HAP_SUCCESS;
 }
 
-hap_char_t * hap_get_pending_notif_char()
+/* The next characteristic with a change to send after hc, or the first one
+ * when hc is NULL. */
+hap_char_t *hap_get_pending_notif_char(hap_char_t *hc)
 {
-    hap_char_t *hc;
-    if (xQueueReceive(hap_event_queue, &hc, 0) != pdTRUE) {
-        return NULL;
+    hap_serv_t *hs = NULL;
+    hap_acc_t *ha = NULL;
+    if (hc) {
+        hs = hap_char_get_parent(hc);
+        ha = hap_serv_get_parent(hs);
+        hc = hap_char_get_next(hc);
     }
-    return hc;
-}
-
-static int hap_queue_event(hap_char_t *hc)
-{
-    int ret;
-    if (!hap_event_queue) {
-        return HAP_FAIL;
-    }
-    const bool from_isr = xPortInIsrContext() == pdTRUE;
-    do {
-        ret = from_isr ? xQueueSendFromISR(hap_event_queue, &hc, NULL) :
-                         xQueueSend(hap_event_queue, &hc, 0);
-        if (ret != pdTRUE) {
-            /* Keep the newest bounded window, in admission order. These are
-             * state notifications; an old pending update yields to a new one. */
-            hap_char_t *old = NULL;
-            if (from_isr) xQueueReceiveFromISR(hap_event_queue, &old, NULL);
-            else xQueueReceive(hap_event_queue, &old, 0);
-            if (old && old != hc) ((__hap_char_t *)old)->owner_ctrl = 0;
+    for (;;) {
+        for (; hc; hc = hap_char_get_next(hc)) {
+            if (((__hap_char_t *)hc)->pending_ctrls) {
+                return hc;
+            }
         }
-    } while (ret != pdTRUE);
-    if (ret == pdTRUE) {
-        hap_send_event(HAP_INTERNAL_EVENT_TRIGGER_NOTIF);
-        return HAP_SUCCESS;
+        hs = hap_serv_get_next(hs);
+        while (!hs) {
+            ha = ha ? hap_acc_get_next(ha) : hap_get_first_acc();
+            if (!ha) {
+                return NULL;
+            }
+            hs = hap_acc_get_first_serv(ha);
+        }
+        hc = hap_serv_get_first_char(hs);
     }
-    return HAP_FAIL;
 }
-
 
 /**
  * @brief check if characteristics value is at the range
@@ -264,11 +250,12 @@ int hap_char_update_val(hap_char_t *hc, hap_val_t *val)
 		default:
 			break;
 	}
-	if (value_changed || (_hc->permission & HAP_CHAR_PERM_SPECIAL_READ)) {
+	if ((_hc->permission & HAP_CHAR_PERM_EV) &&
+            (value_changed || (_hc->permission & HAP_CHAR_PERM_SPECIAL_READ))) {
 		ESP_LOGD("hap", "Value changed");
         hap_queue_event(hc);
 	} else {
-        /* If there is no value change, reset the owner flag here itself, as no notification
+        /* If there is nothing to notify, reset the owner flag here itself, as no notification
          * is being sent anyways. In the absence of this, if there is a GET /characteristics
          * followed by some value change from hardware, the owner_ctrl stays assigned to a
          * stale value, and so the controller misses a notification.
@@ -564,10 +551,10 @@ void hap_char_set_owner_ctrl(hap_char_t *hc, int index)
     set_bit(_hc->owner_ctrl, index);
 }
 
-bool hap_char_is_ctrl_owner(hap_char_t *hc, int index)
+bool hap_char_is_ctrl_pending(hap_char_t *hc, int index)
 {
 	__hap_char_t *_hc = (__hap_char_t *)hc;
-	return (_hc->owner_ctrl & (1 << index)) ? true : false;
+	return (_hc->pending_ctrls & (1 << index)) ? true : false;
 }
 
 void hap_char_set_iid(hap_char_t *hc, int32_t iid)

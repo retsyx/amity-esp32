@@ -223,9 +223,8 @@ void stop_during_start() {
     CHECK(esp_timer_delete(timer) == ESP_OK);
 }
 
-// A saved setup is restored at startup: HomeKit is configured for 16
-// notifying characteristics, started on Wi-Fi with the saved setup ID and
-// verifier, and its status published before start() returns.
+// A saved setup is restored at startup: HomeKit is started on Wi-Fi with the
+// saved setup ID and verifier, and its status published before start() returns.
 void restore_saved_setup() {
     install_defaults();
     amity::SystemControl hub;
@@ -233,12 +232,8 @@ void restore_saved_setup() {
     state().saved["hap_setup"] = setup_record("SAVE", 9);
     CHECK(start(hub, callbacks()) == ESP_OK);
     const auto calls = hap::setup_calls();
-    CHECK(calls.get_config == 1 && calls.set_config == 1 && calls.init == 1 && calls.start == 1);
+    CHECK(calls.init == 1 && calls.start == 1);
     CHECK(calls.set_setup_id == 1 && calls.set_setup_info == 1);
-    const auto configuration = hap::configuration();
-    CHECK(configuration.max_event_notif_chars == 16);
-    CHECK(configuration.task_stack_size == 4096 && configuration.task_priority == 7 &&
-          configuration.unique_param == UNIQUE_SSID && configuration.sw_token_max_len == 1200);
     CHECK(hap::transport() == HAP_TRANSPORT_WIFI && hap::setup_id() == "SAVE");
     const auto info = hap::setup_info();
     const auto saved = setup_info(9);

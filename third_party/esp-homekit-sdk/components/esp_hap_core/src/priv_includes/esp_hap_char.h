@@ -68,8 +68,8 @@ typedef struct  {
      */
 	uint16_t ev_ctrls;
 
-    /* Bitmap indicating the last controller that modified the value.
-     * No notification should be sent to the owner
+    /* Bitmap indicating the controller that is modifying or reading the value.
+     * No notification of that change should be sent to the owner
      */
     uint16_t owner_ctrl;
 
@@ -81,17 +81,19 @@ typedef struct  {
     uint8_t *valid_vals;
     size_t valid_vals_cnt;
     bool update_called;
+    /* Bitmap of the controllers to notify of the latest change: all but the
+     * one that made it. Zero once the change has been sent.
+     */
+    uint16_t pending_ctrls;
 } __hap_char_t;
 
 void hap_char_manage_notification(hap_char_t *hc, int index, bool ev);
 bool hap_char_is_ctrl_subscribed(hap_char_t *hc, int index);
 void hap_char_set_owner_ctrl(hap_char_t *hc, int index);
-bool hap_char_is_ctrl_owner(hap_char_t *hc, int index);
+bool hap_char_is_ctrl_pending(hap_char_t *hc, int index);
 void hap_disable_all_char_notif(int index);
 int hap_char_check_val_constraints(__hap_char_t *_hc, hap_val_t *val);
-int hap_event_queue_init();
-int hap_event_queue_deinit();
-hap_char_t * hap_get_pending_notif_char();
+hap_char_t *hap_get_pending_notif_char(hap_char_t *hc);
 #ifdef __cplusplus
 }
 #endif

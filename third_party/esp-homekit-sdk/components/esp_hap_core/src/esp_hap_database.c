@@ -53,7 +53,6 @@
 
 #define HAP_LOOP_STACK              (4 * 1024)
 #define HAP_MAIN_THREAD_PRIORITY    7
-#define HAP_MAX_NOTIF_CHARS         8
 #define HAP_SOCK_RECV_TIMEOUT       10
 #define HAP_SOCK_SEND_TIMEOUT       10
 
@@ -61,7 +60,6 @@ hap_priv_t hap_priv = {
     .cfg = {
         .task_stack_size = HAP_LOOP_STACK,
         .task_priority = HAP_MAIN_THREAD_PRIORITY,
-        .max_event_notif_chars = HAP_MAX_NOTIF_CHARS,
         .unique_param = UNIQUE_SSID,
         .recv_timeout = HAP_SOCK_RECV_TIMEOUT,
         .send_timeout = HAP_SOCK_SEND_TIMEOUT,

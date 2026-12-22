@@ -785,13 +785,6 @@
       "replace": ""
     },
     {
-      "id": "initialize-notifications-15",
-      "check": "HomeKit can notify 16 characteristics at once",
-      "file": "components/amity_homekit/homekit.cpp",
-      "find": "config.max_event_notif_chars=16;",
-      "replace": "config.max_event_notif_chars=15;"
-    },
-    {
       "id": "initialize-ethernet",
       "check": "HomeKit runs on Wi-Fi",
       "file": "components/amity_homekit/homekit.cpp",

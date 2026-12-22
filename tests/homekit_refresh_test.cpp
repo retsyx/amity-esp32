@@ -400,6 +400,25 @@ void slot_reuse() {
     state().playback.activity_id = activity(40);
     refresh();
     CHECK(active.number() == 0);
+    // One save can replace all 16. Every input then notifies controllers of its
+    // own new name, and none keeps a deleted activity's.
+    std::vector<unsigned> notified;
+    for (unsigned slot = 0; slot < 16; ++slot) notified.push_back(name(slot).notifications);
+    save([&](Configuration &c) {
+        while (!c.activities.empty()) {
+            const auto last = c.activities.back().activity_id;
+            c.activities.pop_back();
+            for (auto &slot : c.external_slots)
+                if (slot.activity_id == last) slot.tombstone = true;
+        }
+        for (unsigned n = 0; n < 16; ++n) insert(c, 60 + n);
+    });
+    for (unsigned slot = 0; slot < 16; ++slot) {
+        const auto current = s.hub.external_activity(slot);
+        CHECK(current && name(slot).text == "New " + std::to_string(60 + slot) && name(slot).text == current->label);
+        CHECK(configured(slot).number() == 1 && visible(slot).number() == 0);
+        CHECK(name(slot).notifications == notified[slot] + 1);
+    }
 }
 
 }  // namespace
