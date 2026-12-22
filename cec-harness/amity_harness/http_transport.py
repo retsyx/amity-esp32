@@ -5,6 +5,7 @@ import io
 import logging
 import math
 import select
+import socket
 import threading
 import time
 from urllib.error import HTTPError
@@ -81,6 +82,23 @@ class _DeadlineSocket:
         # its socket before reading a Connection: close response body.
         raw = self._socket.makefile(mode, buffering=0)
         return io.BufferedReader(_DeadlineReader(raw, self))
+
+
+class AddressConnection(http.client.HTTPSConnection):
+    """Connect to a known address; the origin still names and verifies the host."""
+
+    def __init__(self, host, port, *, address, timeout, context):
+        super().__init__(host, port, timeout=timeout, context=context)
+        self._address, self._tls = address, context
+
+    def connect(self):
+        connection = socket.create_connection((self._address, self.port), self.timeout)
+        try:
+            connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.sock = self._tls.wrap_socket(connection, server_hostname=self.host)
+        except BaseException:
+            connection.close()
+            raise
 
 
 class HTTPSOpener:

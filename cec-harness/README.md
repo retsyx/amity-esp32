@@ -81,6 +81,9 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   the main during playback whose AVR and source a member controls. The member
   must send nothing and every member adapter must then act on no current
   activity; see [Main reboot during playback](#main-reboot-during-playback).
+- `functional_tests/main_absence.py` (`--test main_absence`): keeps the main off
+  the network until its running member searches for it, then uses the member's
+  equipment; see [Finding the main again](#finding-the-main-again).
 - `functional_tests/activity.py`: creates an activity from that scan, starts it,
   repairs the same activity after a power/input disturbance, then verifies
   standby using physical component power commands. It checks that the selected
@@ -947,6 +950,22 @@ adapter. Selecting the movie again must complete the console's Standby before
 the player's power-on and routing, with no power command to the shared AVR or
 TV. Select `--test activity_main_reboot`; it also runs in `--test all`.
 
+## Finding the main again
+
+A member remembers its main's address and must search for the main with
+multicast DNS when that address stops answering. `functional_tests/main_absence.py`
+adds `amity-dut-2`, which controls all of the equipment, restarts it once as a
+member and requires a complete activity. `MainAbsence` then restarts the main
+over USB every few seconds, so that it never joins Wi-Fi, until the running
+member searches for it. The main then returns at the address the member saved;
+the member must reconnect and the same activity must work again. Without a
+search, the failure blames the member only if the Pi heard that member's
+broadcasts and the returned main's multicast DNS.
+
+`lan_watch.py` hears the boards by their documented MAC addresses. It runs with
+`.harness-python/bin/python-hci`, the `CAP_NET_RAW` interpreter of the
+[BLE link drops](#ble-keyboard-input), and exits with the harness.
+
 ## Dual-display activity scenario
 
 `functional_tests/dual_display.py` uses `amity-dut` as the original main and
@@ -1416,7 +1435,8 @@ From the checkout root **on the Pi**:
 The default remains `hdmi_scan`. Select `--test usb_reboot` for a quick main-board
 USB reboot and persistence check, `--test activity_member_reboot` for playback
 continuity through a member reboot, `--test activity_main_reboot` for members
-adopting no activity when only the main reboots, or `--test activity` for the activity
+adopting no activity when only the main reboots, `--test main_absence` for a
+member that must look for its main, or `--test activity` for the activity
 power-cycle/repair, receiver-free TV audio, nondefault HDMI inputs, passive standby
 discovery, explicit switch-input, two manual-component,
 same-name devices across owners and adapters,

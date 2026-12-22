@@ -1036,6 +1036,42 @@ class MembershipTests(unittest.TestCase):
                 self.assertTrue(any(p["octopus_id"] == f.candidate.identity.device_id
                                     for p in f.system["membership"]["peers"]))
 
+    def test_offline_member_is_removed_and_reset_by_its_own_button_only_when_opted_in(self):
+        for opted in (False, True):
+            with self.subTest(opted=opted):
+                f = Fixture()
+                member = f.added().create()
+                if opted:
+                    self.assertIs(member.reset_if_offline(), member)
+                peer = next(p for p in f.system["membership"]["peers"] if p["octopus_id"] == member.device_id)
+                peer.update(boot_id=None, ready=False, management_ready=False)
+                f.reset_mode = "offline"
+                if not opted:
+                    with self.assertRaises(MembershipCleanupError):
+                        member.close()
+                    self.assertEqual((f.posts("remove"), f.presses), ([], [3.5]))
+                    continue
+                member.close()
+                self.assertTrue(member._closed)
+                self.assertEqual([data["expected_target_boot_id"] for data in f.posts("remove")], [None])
+                self.assertEqual(f.presses, [3.5, 10.5])
+                pin = f.candidate.wiring.reset_gpio(f.candidate.name)
+                self.assertEqual(f.gpio.calls[-2:], [("low", pin), ("release", pin)])
+
+    def test_opted_in_member_that_is_online_keeps_its_boot_fence_and_scheduled_reset(self):
+        f = Fixture()
+        member = f.added().create().reset_if_offline()
+        member.close()
+        self.assertEqual([data["expected_target_boot_id"] for data in f.posts("remove")], [f.member_boot])
+        self.assertEqual(f.presses, [3.5])
+        f = Fixture()
+        member = f.added().create().reset_if_offline()
+        peer = next(p for p in f.system["membership"]["peers"] if p["octopus_id"] == member.device_id)
+        peer["boot_id"] = "9" * 32
+        with self.assertRaises(MembershipCleanupError):
+            member.close()
+        self.assertEqual((f.posts("remove"), f.presses), ([], [3.5]))
+
 
 if __name__ == "__main__":
     unittest.main()

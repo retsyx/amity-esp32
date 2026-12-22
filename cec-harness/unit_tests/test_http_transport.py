@@ -13,7 +13,7 @@ from urllib.request import Request
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from amity_harness.http_transport import HTTPSOpener
+from amity_harness.http_transport import AddressConnection, HTTPSOpener
 from amity_harness.trace import stdio_logging
 from contextlib import redirect_stderr
 from unit_tests.virtual_time import use_virtual_time
@@ -302,6 +302,46 @@ class TransportTests(unittest.TestCase):
             opener._lock.release()
         self.assertAlmostEqual(self.clock.now - started, 0.001, places=6)
         self.assertFalse(factory.connections)
+
+    def test_known_address_is_dialled_while_the_origin_names_and_verifies_the_host(self):
+        dialled, wrapped = [], []
+
+        class Tcp:
+            closed = False
+
+            def setsockopt(self, *option):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class Context:
+            fail = False
+
+            def wrap_socket(self, connection, server_hostname):
+                wrapped.append((connection, server_hostname))
+                if self.fail:
+                    raise ssl.SSLError("certificate")
+                return connection
+
+        tcp, context = Tcp(), Context()
+
+        def dial(address, timeout):
+            dialled.append((address, timeout))
+            return tcp
+
+        with patch("amity_harness.http_transport.socket.create_connection", dial):
+            connection = AddressConnection("amity.local", 443, address="192.168.7.31", timeout=2,
+                                           context=ssl.create_default_context())
+            connection._tls = context
+            connection.connect()
+            self.assertEqual(dialled, [(("192.168.7.31", 443), 2)])
+            self.assertEqual(wrapped, [(tcp, "amity.local")])
+            self.assertFalse(tcp.closed)
+            context.fail = True
+            with self.assertRaises(ssl.SSLError):
+                connection.connect()
+            self.assertTrue(tcp.closed)
 
 
 if __name__ == "__main__":

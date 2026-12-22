@@ -16,6 +16,10 @@ from .dut import AmityHTTPError, _positive_seconds
 from .trace import event
 
 
+# Ten seconds on FW RESET is the factory reset; release after it has begun.
+FACTORY_RESET_SECONDS = 10.5
+
+
 class MembershipConflict(RuntimeError):
     pass
 
@@ -55,6 +59,7 @@ class AddedAmity:
         self._remove_id = None
         self._admission_phase = None
         self._cleanup_deferred = False
+        self._reset_if_offline = False
         self._record("prepare")
         bed.add_cleanup(self.close)
 
@@ -436,6 +441,16 @@ class AddedAmity:
         from .settings import FrontPhysicalAddress
         return FrontPhysicalAddress(self, tentacle, address, timeout=timeout).apply()
 
+    def reset_if_offline(self):
+        """Let cleanup remove this member even if the main can no longer reach it.
+
+        For scenarios whose failure leaves the member offline. The ordinary UI
+        removes an offline Amity but cannot reset it, and asks its owner to hold
+        FW RESET instead; cleanup then holds that button on this member only.
+        """
+        self._reset_if_offline = True
+        return self
+
     def review_removal(self, *activities, preserve=()):
         """Review an intentional cascade while these fixture activities exist."""
         from .removal import RemovalReview
@@ -485,9 +500,10 @@ class AddedAmity:
                     system = self._system(check_health=False)
                     active = self._preserved_members(system, added=True)
                     peer = active[self.device_id]
-                    if not _identifier(peer.get("boot_id")):
+                    offline = self._reset_if_offline and peer.get("boot_id") is None
+                    if not offline and not _identifier(peer.get("boot_id")):
                         raise MembershipConflict("The added Amity has no reviewed boot for removal")
-                    if self.member_boot is not None and peer["boot_id"] != self.member_boot:
+                    if not offline and self.member_boot is not None and peer["boot_id"] != self.member_boot:
                         raise MembershipConflict("The added Amity restarted before removal review")
                     config = self._config(deadline=deadline)
                     affected = self._affected_activities(config, {self.device_id})
@@ -537,9 +553,14 @@ class AddedAmity:
                         record.update(inventory_removed=True, retained_member=False)
                         break
                     time.sleep(min(0.25, self._remaining(deadline)))
-                if operation.get("reset") != "scheduled":
+                if operation.get("reset") == "scheduled":
+                    self._log("membership.remove.reset_scheduled", operation_id=self._remove_id)
+                elif self._reset_if_offline:
+                    self._log("membership.remove.reset_offline", operation_id=self._remove_id,
+                              reset=operation.get("reset"))
+                    self.candidate.press_fw_reset(FACTORY_RESET_SECONDS)
+                else:
                     raise MembershipConflict("The removed Amity did not acknowledge its scheduled factory reset")
-                self._log("membership.remove.reset_scheduled", operation_id=self._remove_id)
             elif self._scan_attempted:
                 state = self._admission(deadline=deadline)
                 if state.get("phase") in {"scanning", "found"}:
