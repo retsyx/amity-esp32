@@ -61,7 +61,8 @@ c::Json json(std::string_view text){c::Json value;c::JsonError error;if(!c::pars
 s::OwnedAdapterSnapshot report(s::OctopusId owner,s::BootId boot,uint8_t adapter=0){
     s::OwnedAdapterSnapshot value;value.owner=owner;value.boot=boot;value.adapter=adapter;
     value.ready=true;value.front_address=4;value.back_address=0;value.front_physical_address=0x1000;
-    value.discovery_generation=3;value.devices.push_back({s::Side::back,"Source",4,4,0x1000,0x123456,true});return value;
+    value.discovery_generation=3;value.devices.push_back({s::Side::back,"Source",4,4,0x1000,0x123456,true});
+    value.neighbors={{s::Side::front,8,0x2000,true}};return value;
 }
 c::RuntimePeerStatus remote(unsigned owner=9,unsigned boot=19,uint8_t capacity=4,uint8_t mask=0b1101){
     c::RuntimePeerStatus value;value.id=id<s::OctopusId>(owner);value.boot_id=id<s::BootId>(boot);
@@ -272,6 +273,8 @@ void reports_and_exact_disconnect(){
     assert(main.fences.back()==std::make_pair(owner,oldlink)&&sent.size()==sent_before);
     available=amity::discovered_equipment();assert(available.size()==1&&available[0].endpoint.logical_address==8);
     const auto& missing=main.updates.back();assert(missing.boot==oldboot&&missing.adapter==1&&!missing.ready&&!missing.discovering&&missing.devices.empty());
+    // Which wire the adapter is on does not depend on the link.
+    assert(missing.front_address==4&&missing.back_address==0&&missing.front_physical_address==0x1000&&missing.neighbors.size()==1&&missing.neighbors[0].amity);
     assert(hooks.disconnected(owner,newboot,id<s::LinkId>(71))&&amity::discovered_equipment().empty());
     main.update_result=true;value=report_envelope(fresh);assert(deliver(owner,value,100,id<s::LinkId>(2))==c::Error::none);
     main.fence_result=false;amity::set_owner_maintenance(owner,true);amity::forget_owner(owner);

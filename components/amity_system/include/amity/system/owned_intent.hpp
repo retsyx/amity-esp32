@@ -15,6 +15,19 @@ enum class OwnedIntentKind {
     context, standby_wire, discover, activity, key_edges
 };
 struct KeyEdge { uint8_t key=0; bool down=false; };
+// Another saved name for a piece of the selected equipment: the same device,
+// reached through another adapter on its CEC wire.
+enum class EquipmentRole : uint8_t { source, audio, display, switch_device };
+inline constexpr size_t equipment_roles = 4;
+struct EquipmentAlias {
+    QualifiedDeviceName name;
+    EquipmentRole role = EquipmentRole::source;
+    bool operator==(const EquipmentAlias& other)const{return name==other.name&&role==other.role;}
+};
+// At most seven Amity adapters have an address on one CEC wire. One adapter can
+// have a TV saved both by its name and as "TV", so this is a limit, not a proof:
+// names beyond it are switched off and on as if they were other devices.
+inline constexpr size_t max_equipment_aliases = 6 * equipment_roles;
 struct OwnedIntent {
     OwnedIntentKind kind = OwnedIntentKind::query_audio;
     // key_edges uses only owner/group as local delivery metadata; its wire
@@ -40,6 +53,8 @@ struct OwnedIntent {
     // for follower replies and play/pause state, without replaying its recipe.
     bool selected = false, source_changed = false;
     std::optional<QualifiedDeviceName> source, audio, display, switch_device;
+    // An owner that has one of its own names listed here on leaves it on.
+    std::vector<EquipmentAlias> aliases;
 };
 // Local owner-task completion, not a wire message or saved execution state.
 enum class OwnedContextResult {published,stale,failed};
@@ -69,6 +84,14 @@ struct OwnedDeviceObservation {
     uint32_t vendor_id = 0;
     bool resolved = false;
 };
+// An address on one of an adapter's wires that gave Amity's own OSD name, or
+// has given no name yet. Two adapters that hear each other share that wire.
+struct OwnedNeighborObservation {
+    Side side = Side::back;
+    uint8_t logical_address = 15;
+    uint16_t physical_address = 0xffff;
+    bool amity = false;
+};
 struct OwnedAdapterSnapshot {
     OctopusId owner;
     BootId boot;
@@ -79,5 +102,6 @@ struct OwnedAdapterSnapshot {
     bool audio_status_known = false, muted = false;
     uint8_t volume = 127;
     std::vector<OwnedDeviceObservation> devices;
+    std::vector<OwnedNeighborObservation> neighbors;
 };
 } // namespace amity::system

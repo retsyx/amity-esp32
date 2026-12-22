@@ -103,6 +103,8 @@ public:
     // never supplied, the identity a lookup matches. Its Active Source also asks
     // again for a device type it never reported, which equipment choices need.
     void discovered(BusSide side, uint8_t address, uint8_t reported = 0);
+    // Nobody acknowledged a poll of this address.
+    void vacant(BusSide side, uint8_t address);
     void begin_discovery(uint8_t sides = 3);
     void determine_front_physical_address(uint16_t fallback);
     bool apply_default_front_physical_address(uint16_t fallback);
@@ -152,6 +154,14 @@ private:
     uint64_t now_us_ = 0, audio_query_due_ = 0;
     // When each wire address was last asked for its OSD name and device type.
     uint64_t name_requested_[2][15] = {}, type_requested_[2][15] = {};
+    // What each wire address last told about itself. Unlike the device cache,
+    // which a scan rebuilds and which holds one record per HDMI input, this
+    // stands until a poll finds nobody there.
+    struct Neighbor {
+        enum class Name : uint8_t { Unknown, Amity, Other } name = Name::Unknown;
+        uint16_t physical_address = 0xffff;
+    };
+    Neighbor neighbors_[2][15];
     bool audio_status_known_ = false, muted_ = false;
     uint8_t volume_ = 127;
 };
@@ -172,6 +182,8 @@ public:
     void scoped_ports(std::vector<system::CecPortRef> ports){scoped_owner_ports_=std::move(ports);}
     int stage_activity(Activity,std::vector<system::ScopedSelector>,bool selected,uint64_t generation,bool reselect);
     void selection_generation(uint64_t generation){next_owned_generation_=generation;}
+    // Other names for the next selection's equipment (OwnedIntent::aliases).
+    void selection_aliases(std::vector<system::EquipmentAlias> aliases){next_aliases_=std::move(aliases);}
     uint64_t scoped_generation() const { return owned_generation_; }
     void owned_step_result(const system::OwnedIntent&,const system::AdmissionResult&);
     void scoped_audio_status(bool known, bool muted, uint8_t volume);
@@ -181,9 +193,13 @@ public:
     bool release_key(uint8_t key);
     bool standby(ActionReady ready = {});
     bool activity_pending() const { return activity_execution_.has_value(); }
-    void cancel_activity(){activity_execution_.reset();next_owned_generation_.reset();}
+    // Is this Standby due only because the equipment was remembered as left on?
+    // Handed on, the next selection decides about it instead.
+    bool standby_remembered(const system::QualifiedDeviceName& name)const{return remembered(name)!=nullptr;}
+    void hand_on(const system::QualifiedDeviceName& name);
+    void cancel_activity(){activity_execution_.reset();next_owned_generation_.reset();next_aliases_.clear();}
     // Nothing is current any more; the next selection starts from no activity.
-    void clear_selection(){if(selected_>=0){selected_=-1;++activity_generation_;}}
+    void clear_selection(){left_on_.clear();if(selected_>=0){selected_=-1;++activity_generation_;}}
     Snapshot snapshot() const;
     bool update_snapshot(Snapshot&)const;
     struct AudioStatus {bool known,muted;uint8_t volume;};
@@ -198,6 +214,8 @@ private:
     void request_audio_status();
     std::optional<system::QualifiedDeviceName> target(const std::string&) const;
     bool owned(system::OwnedIntentKind, const std::string&, bool on = false, uint8_t value = 0);
+    struct ActivityExecution;
+    void choose_standby(ActivityExecution&, const std::vector<system::EquipmentAlias>& aliases);
     bool publish_owned_context(bool source_changed);
     Transport &transport_;
     std::vector<system::ScopedSelector> scoped_selectors_;
@@ -205,6 +223,13 @@ private:
     std::optional<system::CecPortRef> scoped_default_port_;
     system::OctopusId scoped_owner_;
     std::optional<uint64_t> next_owned_generation_;
+    std::vector<system::EquipmentAlias> next_aliases_;
+    // This owner's equipment that is on because the current activity uses it
+    // by another name. It is kept by full names: an edit or a member's next
+    // selection replaces the saved ones.
+    struct LeftOn { system::QualifiedDeviceName name, used_as; };
+    std::vector<LeftOn> left_on_;
+    const LeftOn* remembered(const system::QualifiedDeviceName& name) const;
     std::vector<system::CecPortRef> scoped_owner_ports_;
     uint64_t owned_generation_ = 1;
     std::vector<Activity> activities_;
@@ -212,7 +237,7 @@ private:
     // activity plan nor an outgoing CEC frame queue.
     struct ActivityExecution {
         enum class Step { Release, Off, On, Source, Switch, Announce, Audio, ForceOwned, Finish };
-        Activity before,after;std::vector<std::string> before_names,after_names;
+        Activity before,after;std::vector<std::string> before_names,after_names;std::vector<system::QualifiedDeviceName> standby;std::vector<LeftOn> was_left_on;
         int target=-1;size_t cursor=0;Step step=Step::Off;bool repair=false,waiting_tx=false,source_started=false,source_done=false,switch_started=false,switch_done=false;
         std::optional<bool> source_present;system::AdmissionCode switch_result=system::AdmissionCode::accepted;std::vector<system::CecPortRef> force_ports;
     };

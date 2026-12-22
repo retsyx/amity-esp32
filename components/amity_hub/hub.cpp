@@ -137,6 +137,16 @@ bool Hub::update_observation(system::OwnedAdapterSnapshot& report)const {
         assign(observation.physical_address,device.physical_address);assign(observation.device_type,device.type);
         assign(observation.vendor_id,device.vendor_id);assign(observation.resolved,!device.name.empty());
     }
+    size_t neighbors=0;
+    for(const auto side:{system::Side::front,system::Side::back})for(uint8_t address=0;address<15;++address){
+        const auto& neighbor=neighbors_[side==system::Side::front?0:1][address];
+        if(neighbor.physical_address==0xffff||neighbor.name==Neighbor::Name::Other)continue;
+        if(report.neighbors.size()==neighbors){report.neighbors.emplace_back();changed=true;}
+        auto& observation=report.neighbors[neighbors++];
+        assign(observation.side,side);assign(observation.logical_address,address);
+        assign(observation.physical_address,neighbor.physical_address);assign(observation.amity,neighbor.name==Neighbor::Name::Amity);
+    }
+    if(report.neighbors.size()!=neighbors){report.neighbors.resize(neighbors);changed=true;}
     return changed;
 }
 
@@ -356,6 +366,10 @@ void Hub::discovered(BusSide side, uint8_t address, uint8_t reported) {
     send(side, address, {0x8c});
 }
 
+void Hub::vacant(BusSide side, uint8_t address) {
+    if (address < 15) neighbors_[side == BusSide::Front ? 0 : 1][address] = {};
+}
+
 void Hub::source_thief(const cec::Frame &frame) {
     if (selected_ < 0) {
 #ifdef ESP_PLATFORM
@@ -468,13 +482,16 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
         // Announcements populate the wire's cache before any activity policy.
         // Resolve this peer's remaining identity without an address sweep.
         discovered(side,frame.source(),op);
-        discovery_device(side,frame.source())->physical_address=static_cast<uint16_t>((frame.data[2]<<8)|frame.data[3]);
+        const auto physical=static_cast<uint16_t>((frame.data[2]<<8)|frame.data[3]);
+        discovery_device(side,frame.source())->physical_address=physical;
+        neighbors_[side==BusSide::Front?0:1][frame.source()].physical_address=physical;
         resolve_device(side,frame.source(),false);
     } else if (op == 0x84 && frame.size >= 5 && frame.destination() == 15 && frame.source() < 15) {
         discovered(side, frame.source(), op);
         auto *d = discovery_device(side, frame.source());
         const auto physical = static_cast<uint16_t>((frame.data[2] << 8) | frame.data[3]);
         d->physical_address = physical;
+        neighbors_[side == BusSide::Front ? 0 : 1][frame.source()].physical_address = physical;
         // Only actual reports during a back scan count; a poll ACK or a
         // synthesized TV record is not physical-address evidence. The first
         // scan chooses identity; later scans refresh only its observation.
@@ -492,6 +509,7 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
             d->name.clear();
             for (uint8_t i = 2; i < frame.size; ++i) if (frame.data[i]) d->name += static_cast<char>(frame.data[i]);
             const auto reported = d->name;
+            if (!reported.empty()) neighbors_[side == BusSide::Front ? 0 : 1][frame.source()].name = system::is_amity_osd_name(reported) ? Neighbor::Name::Amity : Neighbor::Name::Other;
             if (!old_name.empty() && old_name != reported) invalidate_endpoint(side,frame.source());
             resolve_device(side, frame.source(), old_name != reported);
         }
@@ -606,6 +624,38 @@ void ActivityHub::active_source(const std::string& display) {
     }
 }
 
+// Equipment of the previous activity goes to Standby unless the new one uses
+// it. Used by another name it stays on, and is remembered with that name: the
+// next transition that does not keep it turns it off, whatever is known by then
+// about which names are one device. Off keeps nothing.
+void ActivityHub::choose_standby(ActivityExecution& execution,const std::vector<system::EquipmentAlias>& aliases){
+    const auto& next=execution.after;
+    const std::array<std::optional<system::QualifiedDeviceName>,system::equipment_roles> roles{target(next.source),target(next.audio),target(next.display),target(next.switch_device)};
+    const auto uses=[&](const auto& name){return std::find(roles.begin(),roles.end(),name)!=roles.end();};
+    std::vector<LeftOn> kept;std::vector<system::QualifiedDeviceName> seen;
+    const auto leave=[&](const system::QualifiedDeviceName& name,const system::QualifiedDeviceName* used_as){
+        if(std::find(seen.begin(),seen.end(),name)!=seen.end())return;
+        seen.push_back(name);if(uses(name))return;
+        // A remembered name may no longer be a saved one. The name it was used by still is.
+        const auto alias=std::find_if(aliases.begin(),aliases.end(),[&](const auto& item){return (item.name==name||(used_as&&item.name==*used_as))&&roles[static_cast<size_t>(item.role)];});
+        if(alias!=aliases.end())kept.push_back({name,*roles[static_cast<size_t>(alias->role)]});
+        else if(used_as&&uses(*used_as))kept.push_back({name,*used_as});
+        else execution.standby.push_back(name);
+    };
+    for(const auto& name:execution.before_names)leave(*target(name),nullptr);
+    for(const auto& item:left_on_)leave(item.name,&item.used_as);
+    execution.was_left_on=std::exchange(left_on_,std::move(kept));
+}
+const ActivityHub::LeftOn* ActivityHub::remembered(const system::QualifiedDeviceName& name)const{
+    if(!activity_execution_)return nullptr;
+    const auto& items=activity_execution_->was_left_on;
+    const auto found=std::find_if(items.begin(),items.end(),[&](const auto& item){return item.name==name;});
+    return found==items.end()?nullptr:&*found;
+}
+void ActivityHub::hand_on(const system::QualifiedDeviceName& name){
+    if(const auto* item=remembered(name))left_on_.push_back(*item);
+}
+
 bool ActivityHub::select_activity(int index, ActionReady ready) {
     if (index < -1 || index >= static_cast<int>(activities_.size())) return false;
     if(activity_execution_ && activity_execution_->target!=index)return false;
@@ -617,8 +667,12 @@ bool ActivityHub::select_activity(int index, ActionReady ready) {
         execution.before_names.erase(std::remove_if(execution.before_names.begin(),execution.before_names.end(),foreign),execution.before_names.end());
         execution.after_names.erase(std::remove_if(execution.after_names.begin(),execution.after_names.end(),foreign),execution.after_names.end());
         execution.target=index;execution.repair=index==selected_;
-        execution.step=execution.repair?ActivityExecution::Step::On:ActivityExecution::Step::Release;
         if(execution.repair)execution.before_names.clear();
+        choose_standby(execution,std::exchange(next_aliases_,{}));
+        // The same activity again keeps all it left on, so a Standby it owes
+        // was handed on by the selection before it.
+        using Step=ActivityExecution::Step;
+        execution.step=!execution.repair?Step::Release:execution.standby.empty()?Step::On:Step::Off;
         activity_execution_=std::move(execution);
         if(ready)ready();
         if(!activity_execution_->repair)++owned_generation_;
@@ -643,18 +697,23 @@ bool ActivityHub::select_activity(int index, ActionReady ready) {
     case Step::Release:
         execution.step=Step::Off;if(pause_after_step())return false;break;
     case Step::Off:
-    case Step::On:{
-        const bool on=execution.step==Step::On;
-        const auto& recipients=on?execution.after_names:execution.before_names;
-        const auto& retained=on?execution.before_names:execution.after_names;
-        while(execution.cursor<recipients.size()){
-            const auto& name=recipients[execution.cursor];
-            if(std::find(retained.begin(),retained.end(),name)!=retained.end()){++execution.cursor;continue;}
-            owned(system::OwnedIntentKind::power,name,on);
-            ++execution.cursor;
+        while(execution.cursor<execution.standby.size()){
+            system::OwnedIntent intent;intent.kind=system::OwnedIntentKind::power;intent.target=execution.standby[execution.cursor++];intent.generation=owned_generation_;owned_sender_(intent);
             if(pause_after_step())return false;
         }
-        execution.cursor=0;execution.step=on?Step::Announce:Step::On;break;
+        execution.cursor=0;execution.step=Step::On;break;
+    case Step::On:{
+        // Equipment the previous activity used by the same name is on. By
+        // another name it is only believed to be, and power-on changes
+        // nothing on a device that is.
+        const auto& retained=execution.before_names;
+        while(execution.cursor<execution.after_names.size()){
+            const auto& name=execution.after_names[execution.cursor++];
+            if(std::find(retained.begin(),retained.end(),name)!=retained.end())continue;
+            owned(system::OwnedIntentKind::power,name,true);
+            if(pause_after_step())return false;
+        }
+        execution.cursor=0;execution.step=Step::Announce;break;
     }
     case Step::Source:
         if(const auto source=target(execution.after.source);source&&source->port.octopus_id!=scoped_owner_){

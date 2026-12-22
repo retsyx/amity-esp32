@@ -169,13 +169,14 @@ inline bool quiet(){
 
 struct Amity {
     amity::HubService hub;FakeTask* task=nullptr;m::OctopusId id;m::BootId boot;int64_t next_pass=0;
+    std::vector<std::pair<int,int>> adapters;
     // Each pair is one adapter's Display-side and Source-side GPIO.
-    Amity(m::OctopusId owner,m::BootId started,std::initializer_list<std::pair<int,int>> adapters,bool main):id(owner),boot(started){
+    Amity(m::OctopusId owner,m::BootId started,std::vector<std::pair<int,int>> wired,bool main):id(owner),boot(started),adapters(std::move(wired)){
         starting_board=main?0:1;
         hub.set_system_identity(group,id);hub.set_boot_identity(boot);if(!main)hub.set_coordinator_authority(false);
         cec::BoardProfile profile{cec::BoardProfileId::Development4Tentacle,1,amity::max_tentacles,{},-1,-1};
         for(uint8_t slot=0;slot<amity::max_tentacles;++slot){
-            const auto pins=slot<adapters.size()?*(adapters.begin()+slot):std::pair<int,int>{-1,-1};
+            const auto pins=slot<adapters.size()?adapters[slot]:std::pair<int,int>{-1,-1};
             profile.ports[2u*slot]={slot,cec::Side::Front,pins.first};profile.ports[2u*slot+1u]={slot,cec::Side::Back,pins.second};
         }
         assert(fixture_start(hub,profile)==ESP_OK);task=latest_task;next_pass=fixture_time+random(0,9999);
@@ -189,7 +190,7 @@ struct Theater {
     std::unique_ptr<Amity> main,member;int64_t link_delay_us=10000;bool linked=true;
     m::LinkId link=identity<m::LinkId>('6');uint64_t revision=1;
     const m::OctopusId main_id=identity<m::OctopusId>('2'),member_id=identity<m::OctopusId>('3');
-    const m::BootId main_boot=identity<m::BootId>('4'),member_boot=identity<m::BootId>('5');
+    m::BootId main_boot=identity<m::BootId>('4');const m::BootId member_boot=identity<m::BootId>('5');
     struct Delivery{int64_t due;m::OwnedIntent intent;};std::deque<Delivery> deliveries;
     struct Report{int64_t due;m::OwnedAdapterSnapshot report;};std::deque<Report> reports;
     // The seed decides when devices reply and how the owners' passes align.
@@ -199,11 +200,11 @@ struct Theater {
         for(auto& line:lines)for(size_t i=0;i<line.devices.size();++i){line.devices[i].port->board=static_cast<int>(i%2);attached(line.devices[i]);}
     }
     ~Theater(){main.reset();member.reset();fixture_tick=100000;}
-    void add_main(std::initializer_list<std::pair<int,int>> adapters){
+    void add_main(std::vector<std::pair<int,int>> adapters){
         main=std::make_unique<Amity>(main_id,main_boot,adapters,true);
         if(member)report_member();
     }
-    void add_member(std::initializer_list<std::pair<int,int>> adapters){
+    void add_member(std::vector<std::pair<int,int>> adapters){
         member=std::make_unique<Amity>(member_id,member_boot,adapters,false);
         member->hub.set_owned_observer([this](const auto& report){if(linked&&main)reports.push_back({fixture_time+link_delay_us,report});});
         assert(member->hub.bind_owned_controller(main_id,revision,main_boot)==ESP_OK);
@@ -229,6 +230,10 @@ struct Theater {
     void run_ms(int64_t ms){for(const auto until=fixture_time+ms*1000;fixture_time<until;)step(until);}
     void configure(std::vector<amity::Activity> activities,std::vector<m::ScopedSelector> selectors){
         for(size_t i=0;i<activities.size();++i)activities[i].activity_id=fixture_local::id<m::ActivityId>(100+i);
+        apply(std::move(activities),std::move(selectors));
+    }
+    // Saved activities that already have their identities.
+    void apply(std::vector<amity::Activity> activities,std::vector<m::ScopedSelector> selectors){
         latest_task=main->task;
         // Every activity goes to every Amity, whether or not it uses its equipment.
         std::vector<m::OctopusId> owners{main_id};if(member)owners.push_back(member_id);
@@ -250,6 +255,30 @@ struct Theater {
     void scan(){
         for(auto* amity:{main.get(),member.get()})if(amity){latest_task=amity->task;assert(amity->hub.discover());}
         latest_task=main->task;run_ms(100);boot();
+    }
+    // What both Amities' link tasks do when their connection is lost and when a
+    // new one is ready. The member's observations of equipment go with the link.
+    void lose_link(){
+        linked=false;deliveries.clear();reports.clear();
+        latest_task=member->task;assert(member->hub.fence_owned(main_id,link));
+        latest_task=main->task;assert(main->hub.fence_owned(member_id,link));
+        for(auto report:main->hub.owned_snapshots())if(report.owner==member_id){
+            report.ready=report.discovering=false;report.devices.clear();assert(main->hub.update_owned_snapshot(std::move(report)));
+        }
+        run_ms(100);
+    }
+    void restore_link(){
+        link=identity<m::LinkId>('7');linked=true;
+        latest_task=member->task;assert(member->hub.bind_owned_controller(main_id,revision,main_boot)==ESP_OK);
+        // The missed selection is offered again before the member's reports arrive.
+        latest_task=main->task;assert(main->hub.refresh_owned_context(member_id,revision,{}));
+        run_ms(500);report_member();run_ms(3000);
+    }
+    // The main boots again on the same connections, with a new boot identity
+    // and nothing current. The link must be lost already.
+    void restart_main(){
+        const auto adapters=main->adapters;main.reset();main_boot=identity<m::BootId>('8');
+        main=std::make_unique<Amity>(main_id,main_boot,adapters,true);latest_task=main->task;
     }
     // Select one activity (-1 for Off) and let it and its consequences finish.
     void select(int index){

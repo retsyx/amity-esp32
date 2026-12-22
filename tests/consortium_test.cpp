@@ -58,7 +58,7 @@ m::OwnedIntent action(const LinkScope& s){m::OwnedIntent x;x.kind=m::OwnedIntent
 void envelope_tests(const std::string& body){
     Envelope out;assert(parse_envelope(body,out)==Error::none);m::OwnedIntent decoded;
     const auto* arguments=out.payload.get("arguments");
-    assert(arguments&&closed(*arguments,{"selected","source_changed","source","audio","display","switch_device","input","repair","reselect"}));
+    assert(arguments&&closed(*arguments,{"selected","source_changed","source","audio","display","switch_device","input","repair","reselect","aliases"}));
     assert(parse_owned_intent(out.payload,decoded)==Error::none&&decoded.kind==m::OwnedIntentKind::activity&&decoded.selected&&!decoded.repair);
     assert(parse_envelope(replace(body,"\"repair\":false","\"repair\":true"),out)==Error::none);
     assert(parse_owned_intent(out.payload,decoded)==Error::none&&decoded.repair);
@@ -115,6 +115,31 @@ void owner_activity_selection_tests(){
         request.kind=kind;assert(owned_intent_json(request).empty());
     }
     Json unknown;assert(parse_json("{\"unknown\":{}}",unknown,detail)&&!valid_owned_result(unknown));
+}
+void equipment_alias_tests(){
+    auto request=action(scope());const auto other=scope().peer_id;Json value;JsonError detail;m::OwnedIntent decoded;Envelope out;
+    const auto parses=[&]{return parse_envelope(packet(scope(),Kind::scoped_intent,owned_intent_json(request)),out)==Error::none&&parse_owned_intent(out.payload,decoded)==Error::none;};
+    assert(parses()&&decoded.aliases.empty());
+    // The longest message: four roles with six other names each, and names
+    // that double in size when quoted.
+    const std::string name(14,'"');const auto port=[&](unsigned n){return m::CecPortRef{scope().consortium_id,other,static_cast<uint8_t>(n%amity::max_tentacles),n&1?m::Side::front:m::Side::back};};
+    request.target.osd_name=name;for(auto* role:{&request.source,&request.audio,&request.display,&request.switch_device})*role=m::QualifiedDeviceName{port(0),name};
+    request.generation=UINT64_MAX;
+    for(size_t n=0;n<m::max_equipment_aliases;++n)request.aliases.push_back({{port(n),name},m::EquipmentRole::switch_device});
+    assert(frame(packet(scope(),Kind::scoped_intent,owned_intent_json(request))).size());
+    assert(parses()&&decoded.aliases==request.aliases);
+    request.aliases.push_back(request.aliases.front());assert(!parses());
+    for(const auto role:{m::EquipmentRole::source,m::EquipmentRole::audio,m::EquipmentRole::display,m::EquipmentRole::switch_device}){
+        request.aliases={{{port(0),"TV"},role}};assert(parses()&&decoded.aliases==request.aliases);
+    }
+    request.aliases[0].name.osd_name.clear();assert(!parses());
+    request.aliases={{{port(0),"TV"},m::EquipmentRole::display}};request.aliases[0].name.port.consortium_id=ident<m::ConsortiumId>(99);assert(!parses());
+    request.aliases={{{port(0),"TV"},m::EquipmentRole::display}};
+    assert(parse_json(replace(owned_intent_json(request),"\"role\":\"display\"","\"role\":\"speaker\""),value,detail)&&parse_owned_intent(value,decoded)==Error::invalid_message);
+    request.aliases.clear();assert(parse_json(owned_intent_json(request),value,detail));
+    *value.get("arguments")->get("aliases")=Json{};assert(parse_owned_intent(value,decoded)==Error::invalid_message);
+    // Only an activity names equipment to keep on.
+    request.kind=m::OwnedIntentKind::context;assert(parse_json(owned_intent_json(request),value,detail)&&!value.get("arguments")->get("aliases"));
 }
 void raw_key_edge_tests(){
     auto key=action(scope());key.kind=m::OwnedIntentKind::key_edges;key.edge_count=2;key.edges={{{0,true},{0,false}}};
@@ -321,6 +346,28 @@ void owned_snapshot_name_tests(){
         for(bool resolved:{true,false}){const auto device=decode(name,resolved);assert(!device.resolved&&device.osd_name.empty());}
     for(const auto& name:{std::string("Apple TV"),std::string("T\xc3\xa9l\xc3\xa9"),std::string("a\"b\\c")}){const auto device=decode(name,true);assert(device.resolved&&device.osd_name==name);}
 }
+void owned_snapshot_wire_tests(){
+    // The fullest report: every address of both wires, all values at their widest.
+    m::OwnedAdapterSnapshot report;report.adapter=3;report.front_address=14;report.back_address=11;report.front_physical_address=0xf321;
+    report.discovery_generation=UINT32_MAX;report.volume=127;
+    for(const auto side:{m::Side::front,m::Side::back})for(uint8_t address=0;address<15;++address){
+        report.devices.push_back({side,std::string(14,'"'),address,255,0xffff,0xffffff,true});
+        report.neighbors.push_back({side,address,uint16_t(0xfff0+address),bool(address&1)});
+    }
+    const auto body=packet(scope(),Kind::scoped_result,"{\"snapshot\":"+owned_snapshot_json(report)+"}");
+    assert(frame(body).size());Envelope out;assert(parse_envelope(body,out)==Error::none);
+    m::OwnedAdapterSnapshot decoded;assert(parse_owned_snapshot(*out.payload.get("snapshot"),decoded));
+    assert(decoded.front_address==14&&decoded.back_address==11&&decoded.front_physical_address==0xf321&&decoded.devices.size()==30&&decoded.neighbors.size()==30);
+    for(size_t i=0;i<30;++i){const auto& sent=report.neighbors[i];const auto& got=decoded.neighbors[i];
+        assert(got.side==sent.side&&got.logical_address==sent.logical_address&&got.physical_address==sent.physical_address&&got.amity==sent.amity);}
+    const auto rejected=[&](auto change){Json bad=*out.payload.get("snapshot");change(bad);return !parse_owned_snapshot(bad,decoded);};
+    assert(rejected([](Json& v){v.get("neighbors")->array[1].get("logical_address")->integer=0;}));
+    assert(rejected([](Json& v){v.get("neighbors")->array[0].get("logical_address")->integer=15;}));
+    assert(rejected([](Json& v){v.get("neighbors")->array[0].get("physical_address")->integer=65536;}));
+    assert(rejected([](Json& v){*v.get("neighbors")=Json{};}));
+    for(const auto* key:{"front_address","back_address"})assert(rejected([&](Json& v){v.get(key)->integer=16;}));
+    assert(rejected([](Json& v){v.get("front_physical_address")->integer=65536;}));
+}
 void saved_name_transport_tests(){
     // Activity and context intents carry saved names to every member. Each name
     // the main admits must pass the member's decoder, and no other name may.
@@ -453,4 +500,4 @@ void bootstrap_tests(){
     records.disconnect();records.connect(6);assert(records.fragment(5,3,8,0,"abcdefgh")==R::stale);
 }
 
-int main(int argc,char** argv){assert(argc==2);(void)argv;const auto power=packet(scope(),Kind::scoped_intent,owned_intent_json(action(scope())));json_tests();frame_tests(power);envelope_tests(power);hello_profile_tests();adapter_index_tests();owned_snapshot_name_tests();saved_name_transport_tests();session_tests();owner_activity_selection_tests();raw_key_edge_tests();synchronization_tests();logical_session_restart_tests();live_configuration_tests();update_tests();binary_update_tests();original_controller_tests();radio_and_gesture_tests();bootstrap_tests();std::cout<<"PASS consortium scoped-intent protocol, same-stream synchronization barriers and exact authority/boots/config/message-expiry fences, candidate join/abort state, update authorization, bootstrap/radio/gestures and all retired graph kinds\n";}
+int main(int argc,char** argv){assert(argc==2);(void)argv;const auto power=packet(scope(),Kind::scoped_intent,owned_intent_json(action(scope())));json_tests();frame_tests(power);envelope_tests(power);hello_profile_tests();adapter_index_tests();owned_snapshot_name_tests();owned_snapshot_wire_tests();saved_name_transport_tests();session_tests();owner_activity_selection_tests();equipment_alias_tests();raw_key_edge_tests();synchronization_tests();logical_session_restart_tests();live_configuration_tests();update_tests();binary_update_tests();original_controller_tests();radio_and_gesture_tests();bootstrap_tests();std::cout<<"PASS consortium scoped-intent protocol, same-stream synchronization barriers and exact authority/boots/config/message-expiry fences, candidate join/abort state, update authorization, bootstrap/radio/gestures and all retired graph kinds\n";}

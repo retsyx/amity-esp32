@@ -775,6 +775,14 @@ struct HubService::Impl : Adapter {
         return admitted;
     }
 
+    // Another Amity may have powered this device on for the waiting selection
+    // already, by its own name for it. A Standby that is only remembered is
+    // then not sent, nor is its lookup waited for.
+    bool newer_selection_decides(const Command& command)const{
+        if(!command.local_activity_step||activity_requests.load()<2)return false;
+        const auto& step=command.action().owned;
+        return step.kind==system::OwnedIntentKind::power&&!step.on&&activity_hub.standby_remembered(step.target);
+    }
     bool execute(Command &command) {
         if(command.kind==Kind::KeyEdges)return execute_key_edges(command);
         if(command.kind==Kind::Owned){
@@ -802,6 +810,10 @@ struct HubService::Impl : Adapter {
             // on its recipient now. A step can run before this owner pass
             // refreshes that hold, right after a key edge changed it.
             if(command.local_activity_step)refresh_audio_hold();
+            if(newer_selection_decides(command)){
+                activity_hub.hand_on(command.action().owned.target);
+                complete_owned(command,{system::AdmissionCode::accepted,{}});return true;
+            }
             const auto result=engine?engine->execute_owned(command.action().owned,command.action().auth,false,command.owned_input_announced,command.action().activity_instance,command.local_activity_step):
                 system::AdmissionResult{system::AdmissionCode::invalid,"Unknown HDMI adapter"};
 
@@ -829,7 +841,7 @@ struct HubService::Impl : Adapter {
         switch (command.kind) {
         case Kind::Select:
             if(key_cleanup_roles||key_cleanup_pending())return false;
-            if(!command.activity_started){++activity_instance;if(command.action().owned.generation)activity_hub.selection_generation(command.action().owned.generation);}
+            if(!command.activity_started){++activity_instance;if(command.action().owned.generation)activity_hub.selection_generation(command.action().owned.generation);activity_hub.selection_aliases(command.action().owned.aliases);}
             command.activity_started=true;if(!apply_activity(command.value,command.receipt()!=0))return false;
             break;
         case Kind::OwnerActivity:
@@ -906,6 +918,69 @@ struct HubService::Impl : Adapter {
         for(const auto& item:active_selectors)if(item.value==name)return item.target;
         return {};
     }
+    // One side of an adapter as its CEC wire knows it.
+    struct WireEnd {
+        const system::OwnedAdapterSnapshot& report;system::Side side;
+        uint8_t address()const{return side==system::Side::front?report.front_address:report.back_address;}
+        uint16_t physical()const{return side==system::Side::front?report.front_physical_address:0;}
+        const system::OwnedNeighborObservation* hears(const WireEnd& other)const{
+            for(const auto& neighbor:report.neighbors)if(neighbor.side==side&&neighbor.logical_address==other.address()&&neighbor.physical_address==other.physical())return &neighbor;
+            return nullptr;
+        }
+        // Two names for one address are two wires.
+        bool contradicts(const WireEnd& other)const{
+            const auto told=[](const auto& device){return device.resolved&&!system::is_amity_osd_name(device.osd_name)&&(device.logical_address||device.osd_name!="TV");};
+            for(const auto& mine:report.devices)if(mine.side==side&&told(mine))for(const auto& theirs:other.report.devices)
+                if(theirs.side==other.side&&theirs.logical_address==mine.logical_address&&told(theirs)&&theirs.osd_name!=mine.osd_name)return true;
+            return false;
+        }
+        // An adapter keeps its own two sides apart.
+        bool meets(const WireEnd& other)const{
+            if(&report==&other.report)return false;
+            const auto* here=hears(other);const auto* there=other.hears(*this);
+            return here&&there&&(here->amity||there->amity)&&!contradicts(other);
+        }
+        bool looks_like(const WireEnd& other)const{return address()==other.address()&&physical()==other.physical();}
+        bool is(const WireEnd& other)const{return &report==&other.report&&side==other.side;}
+    };
+    // Separate wires repeat the same addresses: every TV is address 0, and
+    // each may have adapters on its inputs 1 and 2. Equal addresses alone
+    // prove nothing. Both adapters must hear the other at its own address and
+    // HDMI input, know no device by different names, and nothing else may fit
+    // just as well.
+    bool share_wire_locked(const WireEnd& a,const WireEnd& b)const{
+        if(!a.meets(b))return false;
+        for(const auto& report:owned_reports)for(const auto side:{system::Side::front,system::Side::back}){
+            const WireEnd other{report,side};if(other.is(a)||other.is(b))continue;
+            if((other.looks_like(b)&&a.meets(other))||(other.looks_like(a)&&b.meets(other)))return false;
+        }
+        return true;
+    }
+    bool same_equipment_locked(const system::QualifiedDeviceName& a,const system::QualifiedDeviceName& b)const{
+        const auto report=[&](const auto& name){return std::find_if(owned_reports.begin(),owned_reports.end(),[&](const auto& r){return r.owner==name.port.octopus_id&&r.adapter==name.port.tentacle_id;});};
+        const auto first=report(a),second=report(b);
+        if(first==owned_reports.end()||second==owned_reports.end()||!share_wire_locked({*first,a.port.side},{*second,b.port.side}))return false;
+        // On one wire a name is one device, as for every lookup. A device one
+        // adapter has lost sight of needs no more, but observations that
+        // place the name at two HDMI inputs contradict it.
+        const auto here=lookup_owned_locked(a),there=lookup_owned_locked(b);
+        if(here&&there&&here->physical_address!=0xffff&&there->physical_address!=0xffff&&here->physical_address!=there->physical_address)return false;
+        // The device at address 0 is "TV" to an adapter it has not named itself to.
+        return a.osd_name==b.osd_name||(here&&there&&!here->address&&!there->address&&(a.osd_name=="TV"||b.osd_name=="TV"));
+    }
+    std::vector<system::EquipmentAlias> selected_aliases(const system::OwnedIntent& intent)const{
+        std::vector<system::EquipmentAlias> out;
+        const std::array<const std::optional<system::QualifiedDeviceName>*,system::equipment_roles> roles{&intent.source,&intent.audio,&intent.display,&intent.switch_device};
+        xSemaphoreTake(lock,portMAX_DELAY);
+        for(const auto& saved:active_selectors){
+            if(out.size()==system::max_equipment_aliases)break;
+            if(std::any_of(roles.begin(),roles.end(),[&](const auto* role){return *role==saved.target;}))continue;
+            const auto role=std::find_if(roles.begin(),roles.end(),[&](const auto* item){return *item&&same_equipment_locked(**item,saved.target);});
+            if(role!=roles.end())out.push_back({saved.target,static_cast<system::EquipmentRole>(role-roles.begin())});
+        }
+        xSemaphoreGive(lock);
+        return out;
+    }
     void broadcast_selection(Command& command){
         if(command.selection_sent||!local_coordinator.load())return;
         command.selection_sent=true;
@@ -920,6 +995,7 @@ struct HubService::Impl : Adapter {
         system::OwnedIntent intent;intent.kind=system::OwnedIntentKind::activity;intent.generation=shared_generation;intent.config_revision=owned_config_revision;
         intent.selected=selected;intent.repair=!command.receipt();intent.reselect=command.receipt()&&!command.route_transition;
         intent.source=selector(next.source);intent.audio=selector(next.audio);intent.display=selector(next.display);intent.switch_device=selector(next.switch_device);intent.input=next.switch_input;
+        intent.aliases=selected_aliases(intent);command.action().owned.aliases=intent.aliases;
         if(command.receipt()){shared_selection=intent;shared_selection_receipt=command.receipt();unadmitted_selection_owners.clear();}
         std::vector<system::OctopusId> sent;
         auto owners=activity_owners;for(const auto& item:active_selectors)if(std::find(owners.begin(),owners.end(),item.target.port.octopus_id)==owners.end())owners.push_back(item.target.port.octopus_id);
@@ -985,6 +1061,7 @@ struct HubService::Impl : Adapter {
         for(uint8_t id=0;id<amity::max_tentacles;++id)if(connector_configured(id))ports.push_back({consortium,octopus,id,system::Side::front});
         activity_hub.scoped_ports(std::move(ports));active_selectors=selectors;projection_dirty=true;
         command.value=activity_hub.stage_activity(std::move(next),std::move(selectors),selected,intent.generation,intent.reselect||intent.repair);
+        activity_hub.selection_aliases(intent.aliases);
     }
 
     void accept(Command *raw) {
@@ -1079,7 +1156,7 @@ struct HubService::Impl : Adapter {
                 auto* engine=adapter((*i)->action().owned.target.port.tentacle_id);
                 if((*i)->action().owned.kind==system::OwnedIntentKind::context&&(activity_hub.activity_pending()||activity_requests.load())){++i;continue;}
                 if(owner_step&&!(*i)->owned_waiting&&owner_activity_pending()){++i;continue;}
-                if(engine&&(engine->pending_scan_sides()&(*i)->discovery_sides)){++i;continue;}
+                if(engine&&(engine->pending_scan_sides()&(*i)->discovery_sides)&&!newer_selection_decides(**i)){++i;continue;}
             }else if((*i)->kind==Kind::KeyEdges||(*i)->kind==Kind::KeyCleanup||(*i)->kind==Kind::KeyRepeat||(*i)->kind==Kind::Key){
                 auto* engine=adapter((*i)->lookup_adapter);if(engine&&(engine->pending_scan_sides()&(*i)->discovery_sides)){++i;continue;}
             }else if((*i)->kind==Kind::Received){
@@ -1737,6 +1814,7 @@ void HubService::Adapter::claim_tick(BusSide side) {
             if (result == cec::TxResult::Nack && ++discovery.nacks == 2) {
                 address = candidates[discovery.candidate];
                 bus.set_address(address);
+                hub.vacant(side, address);
                 hub.set_addresses(front_address, back_address, physical);
                 hub.announce(side);
                 discovery.claimed = true;
@@ -1770,6 +1848,7 @@ void HubService::Adapter::scan_tick(BusSide side, int64_t now) {
             if (result == cec::TxResult::Pending) return;
             discovery.waiting = false;
             if (result == cec::TxResult::Success) hub.discovered(side, discovery.address);
+            else if (result == cec::TxResult::Nack) hub.vacant(side, discovery.address);
             if (!poll_again(side, result)) ++discovery.address;
         }
         if (discovery.address == own) ++discovery.address;

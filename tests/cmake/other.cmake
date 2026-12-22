@@ -94,6 +94,14 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SCENARIOS one-adapter one-adapter-hold two-adapters unreferenced-adapter roster-only reselect-after-forced-standby
             member-settings shared-after-forced-standby reboot-mid-recipe standby-after-reboot unconfigured-context dropped-equipment
             outage-keeps-activity release-before-adoption context-during-repair connection-lost-before-start)
+    amity_test(shared_equipment_test
+        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/shared_equipment_test.cpp"
+        INCLUDES ${hub_includes}
+        LIBS amity_model
+        SCENARIOS one-tv-one-amity one-tv-two-amities several-adapters receiver-ahead-and-behind tv-and-projector
+            two-rooms what-shows-one-wire identical-receivers twice-in-one-activity repeated member-returns off-while-member-away adapter-moves remembered
+            evidence-lost edited remembered-name-not-saved on-again-soon selected-twice main-restarts chosen-before-member-is-back member-removed)
+    target_compile_options(shared_equipment_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(address_claim_test
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/address_claim_test.cpp"
         INCLUDES ${hub_includes}
