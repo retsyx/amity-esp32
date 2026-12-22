@@ -349,8 +349,8 @@
       "id": "retry-keeps-disable",
       "check": "an SDK retry drops the old disable's authority",
       "file": "components/radio_control/radio_control.cpp",
-      "find": "if(result==RadioResult::granted||result==RadioResult::cancelling)matter_disabled_generation=0;",
-      "replace": ""
+      "find": "matter_disabled_generation=matter_reserved_generation=0;",
+      "replace": "matter_reserved_generation=0;"
     },
     {
       "id": "failed-disable-counts",

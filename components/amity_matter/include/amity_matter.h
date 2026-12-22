@@ -87,6 +87,9 @@ esp_err_t amity_matter_flush_state(void);
 // Updates succeed as no-ops while the controller is disabled.
 esp_err_t amity_matter_update_remote(bool paired, int battery_percent, int charging);
 esp_err_t amity_matter_get_status(amity_matter_status_t *status);
+/* Opens a window, first cancelling a remote's pending connection, pairing or an
+ * Amity being added. Waits up to 3 s for the radio, without holding the CHIP
+ * stack lock, then returns ESP_ERR_TIMEOUT. */
 esp_err_t amity_matter_open_commissioning(uint16_t seconds);
 esp_err_t amity_matter_close_commissioning(void);
 /* Removes a fabric; removing the last Apple Home also cleans up Apple Keychain.

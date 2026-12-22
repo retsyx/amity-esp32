@@ -224,7 +224,7 @@ Amity selects a nearby supported remote automatically. Remotes that are already 
 
 The initial Matter pairing connects Amity to Wi-Fi and adds it to your home controller. Once activities are configured, the Matter controller can use Amity for home automation.
 
-The matter tab lists controller connections. To add another controller, press 'Start pairing' and scan the displayed QR code in that controller's home app. The pairing window lasts five minutes.
+The matter tab lists controller connections. To add another controller, press 'Start pairing' and scan the displayed QR code in that controller's home app. The pairing window lasts five minutes. Remotes that are asleep do not respond while Matter setup is open.
 
 Available controls may include power, activity selection, playback, volume, mute, and remote battery status. What appears depends on the home app and your equipment.
 

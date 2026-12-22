@@ -1,0 +1,114 @@
+{
+  "ctest": "^(radio_sharing_test|matter_controller_test)\\.",
+  "targets": [
+    "radio_sharing_test",
+    "matter_controller_test"
+  ],
+  "mutants": [
+    {
+      "id": "reserve-waits-unowned",
+      "check": "remotes stay paused from the moment their wait is cancelled",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(idle||arbiter.reservation().owner==RadioMode::operational)result=",
+      "replace": "if(idle)result="
+    },
+    {
+      "id": "reserve-takes-adding",
+      "check": "adding an Amity keeps the radio until its work has ended",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(idle||arbiter.reservation().owner==RadioMode::operational)result=",
+      "replace": "result="
+    },
+    {
+      "id": "reserve-ignores-adding",
+      "check": "the SDK is asked only once adding an Amity has ended",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(idle&&remote_ended&&cancelled==ESP_OK)return ESP_OK;",
+      "replace": "if(remote_ended&&cancelled==ESP_OK)return ESP_OK;"
+    },
+    {
+      "id": "reserve-ignores-owner",
+      "check": "the SDK is asked only once Matter owns an idle radio",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(idle&&remote_ended&&cancelled==ESP_OK)return ESP_OK;",
+      "replace": "(void)cancelled;if(idle&&remote_ended)return ESP_OK;"
+    },
+    {
+      "id": "reserve-keeps-disable",
+      "check": "an earlier window that closed does not end the reservation",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "{matter_disabled_generation=0;matter_reserved_generation=reservation.generation;}",
+      "replace": "{matter_reserved_generation=reservation.generation;}"
+    },
+    {
+      "id": "reserve-gives-up-late",
+      "check": "a radio that stays busy is given up on after 3 s",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "checks<=30",
+      "replace": "checks<=31"
+    },
+    {
+      "id": "reserve-gives-up-early",
+      "check": "a closing setup link can take its supervision timeout",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "checks<=30",
+      "replace": "checks<=25"
+    },
+    {
+      "id": "reserve-kept-after-timeout",
+      "check": "a reservation that was given up on returns the radio",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "    release_matter();\n    return ESP_ERR_TIMEOUT;",
+      "replace": "    return ESP_ERR_TIMEOUT;"
+    },
+    {
+      "id": "release-keeps-radio",
+      "check": "the radio is returned when no window used it",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(matter_reserved_generation)matter_disabled_generation=matter_reserved_generation;",
+      "replace": ""
+    },
+    {
+      "id": "release-takes-from-window",
+      "check": "an open window keeps the radio",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "matter_disabled_generation=matter_reserved_generation=0;}",
+      "replace": "matter_disabled_generation=0;}"
+    },
+    {
+      "id": "open-without-reserving",
+      "check": "the radio is taken before the SDK prepares the window",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "const esp_err_t reserved = amity::radio::reserve_matter();",
+      "replace": "const esp_err_t reserved = ESP_OK;"
+    },
+    {
+      "id": "open-without-releasing",
+      "check": "the reservation ends with the attempt",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "    amity::radio::release_matter();\n",
+      "replace": ""
+    },
+    {
+      "id": "open-disturbs-open-window",
+      "check": "an open window is left alone",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "if (chip_port::commissioning_open()) return ESP_OK;",
+      "replace": ""
+    },
+    {
+      "id": "open-concurrently",
+      "check": "two requests do not share a reservation",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "    std::lock_guard<std::mutex> opening(opening_mutex);\n",
+      "replace": ""
+    },
+    {
+      "id": "reserve-forgets-cancelling",
+      "check": "a radio taken from Add Amity is given back when the SDK refuses",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(result==RadioResult::granted||result==RadioResult::cancelling){matter_disabled_generation=0;",
+      "replace": "if(result==RadioResult::granted){matter_disabled_generation=0;"
+    }
+  ]
+}

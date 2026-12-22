@@ -8,7 +8,7 @@ idf_component_register(SRCS "amity_matter.cpp" "controller.cpp" "commissioning_c
                        INCLUDE_DIRS "include"
                        PRIV_INCLUDE_DIRS "."
                        REQUIRES esp_matter
-                       PRIV_REQUIRES nvs_flash device_settings esp_netif esp_event esp_wifi system_services consortium)
+                       PRIV_REQUIRES nvs_flash device_settings esp_netif esp_event esp_wifi system_services consortium radio_control)
 
 # Preserve one shared CHIP host while permanently suppressing member home-service publication.
 target_link_libraries(${COMPONENT_LIB} INTERFACE

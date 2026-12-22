@@ -227,6 +227,13 @@
       "file": "main/main.cpp",
       "find": "    }else setup_matter(group);",
       "replace": "}"
+    },
+    {
+      "id": "boot-waits-for-radio-again",
+      "check": "startup does not repeat the wait for a busy radio",
+      "file": "main/main.cpp",
+      "find": "if(result==ESP_ERR_TIMEOUT)break;",
+      "replace": ""
     }
   ]
 }

@@ -9,6 +9,7 @@
 #include "controller.hpp"
 #include "apple_fabrics.h"
 #include "esp_log.h"
+#include "radio_control.hpp"
 
 namespace amity_matter {
 
@@ -20,6 +21,9 @@ std::mutex lifecycle_mutex;
 
 namespace {
 constexpr const char *tag = "amity_matter";
+// One window is opened at a time: at startup, from the admin page or with the
+// setup button.
+std::mutex opening_mutex;
 
 std::mutex state_publication_mutex;
 amity_matter_state_t latest_state{};
@@ -131,6 +135,24 @@ extern "C" esp_err_t amity_matter_flush_state(void)
     std::lock_guard<std::mutex> guard(state_publication_mutex);
     state_publication_pending=false; // Keep the dirty final observation for the background retry.
     return ESP_FAIL;
+}
+
+extern "C" esp_err_t amity_matter_open_commissioning(uint16_t seconds)
+{
+    if (!started.load() || !controller_enabled.load()) return ESP_ERR_INVALID_STATE;
+    if (seconds < 180 || seconds > 900) return ESP_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> opening(opening_mutex);
+    if (chip_port::commissioning_open()) return ESP_OK;
+    // CHIP asks for the radio only after about a second spent deriving the
+    // window's verifier, and cannot wait for it then: it holds its stack lock.
+    const esp_err_t reserved = amity::radio::reserve_matter();
+    if (reserved != ESP_OK) {
+        if (reserved == ESP_ERR_TIMEOUT) ESP_LOGW(tag, "Matter setup could not open: Bluetooth stayed busy");
+        return reserved;
+    }
+    const esp_err_t opened = chip_port::open_commissioning(seconds);
+    amity::radio::release_matter();
+    return opened;
 }
 
 extern "C" esp_err_t amity_matter_set_controller_enabled(bool enabled) {

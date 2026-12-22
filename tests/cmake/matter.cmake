@@ -51,6 +51,27 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             hci-connection-forms hci-minimum-lengths hci-before-delivery hci-under-radio-mutex controller-reset start
             start-failures remote-hooks advertising-refused)
 
+    # Matter setup, remotes and Add Amity sharing one radio. The remote builds
+    # on its own fake NimBLE headers, the rest on the consortium's.
+    amity_host_compile(radio_sharing_remote
+        SOURCES "${T}/radio_sharing_remote.cpp" "${C}/ble_remote/hid_keyboard.cpp" "${C}/ble_remote/siri_remote.cpp"
+            "${C}/ble_remote/remote_input.cpp" "${C}/ble_remote/gatt_layout.cpp"
+        INCLUDES "${T}/core_fakes" "${T}" "${T}/fakes" "${T}/ble_transport_fakes" "${C}/ble_remote/include"
+        DEFINES CONFIG_BT_NIMBLE_ENABLED=1 CONFIG_BT_NIMBLE_ROLE_CENTRAL=1 CONFIG_AMITY_REMOTE_PAIRING_MIN_RSSI=-60)
+    set_source_files_properties("${T}/radio_sharing_test.cpp"
+        PROPERTIES COMPILE_OPTIONS $<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-return-type-c-linkage>)
+    amity_test(radio_sharing_test PTHREAD
+        SOURCES "${T}/radio_sharing_test.cpp" "${C}/amity_matter/controller.cpp"
+        INCLUDES ${matter_includes} "${T}/consortium_gatt_fakes" "${T}/crypto_fakes" ${radio_includes}
+            "${C}/consortium" "${C}/amity_matter/include" "${T}"
+        LIBS radio_sharing_remote amity_matter_fakes consortium_gatt_fakes consortium_admission_server_seams
+            consortium_credentials_seams consortium_runtime_seams core_fakes amity_consortium amity_model
+        REGISTRY
+        SCENARIOS sleeping-remotes no-remote start-again already-open network-window fail-safe-armed
+            disabled-meanwhile opened-meanwhile window-expires phone-connects cancel-stuck pairing-search
+            pairing-connect pairing-security adding-window adding-window-refused adding-scan adding-connect
+            adding-ending adding-released)
+
     # As in the firmware build, the hooks' aggregate initializer may leave the
     # hostname hooks to the assignments that follow it.
     set(network_includes ${matter_includes} "${T}/crypto_fakes" "${C}/consortium/include" "${C}/amity_system/include"
@@ -73,7 +94,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
 
     # The CHIP-free controller logic of amity_matter, built against a port the
     # test implements.
-    set(controller_includes "${T}/core_fakes" "${C}/amity_matter/include")
+    set(controller_includes "${T}/core_fakes" "${C}/amity_matter/include" "${C}/radio_control/include"
+        "${C}/consortium/include")
     amity_host_compile(matter_controller SOURCES "${C}/amity_matter/controller.cpp" INCLUDES ${controller_includes})
     amity_test(matter_controller_test PTHREAD RACE
         SOURCES "${T}/matter_controller_test.cpp"
@@ -82,5 +104,6 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         REGISTRY
         SCENARIOS before-start coalesced refused-publication reentrant-publication revoked-publication revoked-retry
             input-list fenced-entry-points enrollment enrollment-fenced revocation revocation-before-start
-            revocation-during-startup)
+            revocation-during-startup open-commissioning open-commissioning-open open-commissioning-busy
+            open-commissioning-twice)
 endif()

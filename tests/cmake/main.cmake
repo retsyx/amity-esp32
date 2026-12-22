@@ -50,8 +50,9 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         matter-boot-member matter-boot-prepared matter-boot-retired matter-boot-recovery matter-boot-uninitialized
         matter-boot-without-authority matter-boot-enrollment-open matter-boot-firmware-not-ready
         matter-boot-without-consortium matter-boot-without-activation matter-boot-status-invalid matter-boot-open-retry
-        matter-boot-status-retry matter-boot-open-exhausted matter-boot-status-exhausted matter-boot-open-invalid
-        matter-boot-fabric-appears matter-boot-role-changes matter-boot-authority-lost matter-button-reopens
+        matter-boot-status-retry matter-boot-open-exhausted matter-boot-status-exhausted matter-boot-radio-busy
+        matter-boot-open-invalid matter-boot-fabric-appears matter-boot-role-changes matter-boot-authority-lost
+        matter-button-reopens
         wifi-policy-unclaimed wifi-policy-member wifi-policy-already-off wifi-policy-max-modem wifi-policy-matter-fails
         wifi-policy-read-fails wifi-policy-set-fails wifi-policy-verify-fails wifi-policy-stays-on
         release-timing

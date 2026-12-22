@@ -195,13 +195,15 @@ esp_err_t open_boot_matter_setup() {
 }
 void start_boot_matter_setup() {
     esp_err_t result=ESP_ERR_INVALID_STATE;
-    // Shared-radio cancellation can finish asynchronously. Retry only this
-    // startup request, rechecking role and fabrics each time; expiry does not
-    // create a periodic commissioning loop.
+    // Opening a window already waits for the shared radio, so a radio that
+    // stays busy ends this. Retry only other failures of this startup request,
+    // rechecking role and fabrics each time; expiry does not create a periodic
+    // commissioning loop.
     for(unsigned attempt=0;attempt<50;++attempt){
         result=open_boot_matter_setup();
         if(result==ESP_OK){ESP_LOGI("amity","Matter setup opened automatically; no Matter pairing is saved");return;}
         if(result==ESP_ERR_INVALID_STATE)return;
+        if(result==ESP_ERR_TIMEOUT)break;
         if(attempt+1<50)vTaskDelay(pdMS_TO_TICKS(100));
     }
     ESP_LOGE("amity","Could not open Matter setup automatically: %s",esp_err_to_name(result));

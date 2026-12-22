@@ -131,6 +131,10 @@ struct Outcome {
     std::function<void(uint16_t)> connected;
 };
 void connect_outcome(Outcome outcome);
+// How long a cancelled connection attempt takes to end, by default 0 ms.
+// As in NimBLE, ble_gap_conn_active reports the attempt until it has ended,
+// just before its CONNECT with BLE_HS_EAPP.
+void connect_cancel_delay(int64_t milliseconds);
 // The handle the board's peripheral side gets for a loopback link.
 inline constexpr uint16_t loopback_handle = 41;
 

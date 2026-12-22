@@ -23,6 +23,7 @@ RadioArbiter arbiter;
 SemaphoreHandle_t mutex=nullptr;
 uint64_t remote_generation=0;
 uint64_t matter_disabled_generation=0;
+uint64_t matter_reserved_generation=0; // not yet used by an SDK window
 bool peripheral_tracking_failed=false;
 std::array<uint32_t,CONFIG_BT_NIMBLE_MAX_CONNECTIONS> peripheral_connections{};
 portMUX_TYPE peripheral_mux=portMUX_INITIALIZER_UNLOCKED;
@@ -154,12 +155,46 @@ bool matter_will_advertise(){
     // A callback can return busy while asynchronous controller cleanup finishes.
     if(!runtime_cancel_radio_workflows()||ble_remote_cancel_setup()!=ESP_OK)return false;
     RadioReservation reservation;RadioResult result;
-    {Lock lock;result=arbiter.external_matter_will_open(now(),900000,peripheral_active());reservation=arbiter.reservation();if(result==RadioResult::granted||result==RadioResult::cancelling)matter_disabled_generation=0;}
+    {Lock lock;result=arbiter.external_matter_will_open(now(),900000,peripheral_active());reservation=arbiter.reservation();if(result==RadioResult::granted||result==RadioResult::cancelling)matter_disabled_generation=matter_reserved_generation=0;}
     if(result==RadioResult::granted)return ble_remote_pause_background(true)==ESP_OK;
     if(result==RadioResult::cancelling)return finish_cancellation(reservation.generation)==ESP_OK;
     return false;
 }
 void matter_advertising_disabled(){if(!mutex)return;Lock lock;const auto current=arbiter.reservation();if(current.owner==RadioMode::matter_induction)matter_disabled_generation=current.generation;}
+esp_err_t reserve_matter(){
+    if(!mutex)return ESP_ERR_INVALID_STATE;
+    // A cancelled connection attempt ends within milliseconds. A remote's setup
+    // link can take its 2.56 s supervision timeout to close.
+    for(unsigned checks=0;checks<=30;++checks){
+        if(checks)vTaskDelay(pdMS_TO_TICKS(100));
+        // Each check continues the cancellation that the first one began.
+        const bool idle=runtime_cancel_radio_workflows();
+        const bool remote_ended=ble_remote_cancel_setup()==ESP_OK;
+        RadioReservation reservation;RadioResult result=RadioResult::busy;
+        {Lock lock;
+            // Take an unowned radio before it is idle: the worker resumes
+            // remotes while nobody owns it, so they would be listened for
+            // again before the SDK asks for it. Add Amity keeps its
+            // reservation until its work has ended.
+            if(idle||arbiter.reservation().owner==RadioMode::operational)result=arbiter.external_matter_will_open(now(),900000,peripheral_active());
+            reservation=arbiter.reservation();
+            if(result==RadioResult::granted||result==RadioResult::cancelling){matter_disabled_generation=0;matter_reserved_generation=reservation.generation;}
+        }
+        esp_err_t cancelled=ESP_ERR_TIMEOUT;
+        if(result==RadioResult::granted)cancelled=ble_remote_pause_background(true);
+        else if(result==RadioResult::cancelling)cancelled=finish_cancellation(reservation.generation);
+        if(idle&&remote_ended&&cancelled==ESP_OK)return ESP_OK;
+    }
+    release_matter();
+    return ESP_ERR_TIMEOUT;
+}
+void release_matter(){
+    if(!mutex)return;
+    Lock lock;
+    // As after an SDK disable, the worker releases it once BLE is idle.
+    if(matter_reserved_generation)matter_disabled_generation=matter_reserved_generation;
+    matter_reserved_generation=0;
+}
 esp_err_t reserve_consortium(bool inviter,uint64_t& generation){
     generation=0;
     if(!mutex)return ESP_ERR_INVALID_STATE;

@@ -1427,6 +1427,15 @@ void matter_boot_status_exhausted() {
     CHECK(calls_after("web_admin::finish_configuration_activation", "amity_matter_get_status") == 50);
     CHECK(count("amity_matter_open_commissioning") == 0 && amity_fake::delays() == 49);
 }
+// Opening a window waits for the shared radio itself, so a radio that stayed
+// busy is not waited for again.
+void matter_boot_radio_busy() {
+    install_boot();
+    board.open_result = ESP_ERR_TIMEOUT;
+    app_main();
+    CHECK(count("amity_matter_open_commissioning") == 1 && board.windows == 0 && amity_fake::delays() == 0);
+    CHECK(amity_fake::logged("Could not open Matter setup automatically: ESP_ERR_TIMEOUT"));
+}
 void matter_boot_open_invalid() {
     install_boot();
     board.open_result = ESP_ERR_INVALID_STATE;
@@ -2111,6 +2120,7 @@ int main(int argc, char **argv) {
         {"matter-boot-status-retry", matter_boot_status_retry},
         {"matter-boot-open-exhausted", matter_boot_open_exhausted},
         {"matter-boot-status-exhausted", matter_boot_status_exhausted},
+        {"matter-boot-radio-busy", matter_boot_radio_busy},
         {"matter-boot-open-invalid", matter_boot_open_invalid},
         {"matter-boot-fabric-appears", matter_boot_fabric_appears},
         {"matter-boot-role-changes", matter_boot_role_changes},

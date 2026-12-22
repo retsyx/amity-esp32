@@ -8,9 +8,10 @@
 
 #pragma once
 // The Matter controller logic that needs no CHIP SDK, in controller.cpp: the
-// enable and revocation latch, the enrollment check, state publication, input
-// listing and key dispatch. amity_matter.cpp holds the CHIP glue. It shares
-// the state below and implements chip_port, the SDK calls the logic makes.
+// enable and revocation latch, the enrollment check, taking the radio for a
+// commissioning window, state publication, input listing and key dispatch.
+// amity_matter.cpp holds the CHIP glue. It shares the state below and
+// implements chip_port, the SDK calls the logic makes.
 #include "amity_matter.h"
 #include <atomic>
 #include <cstddef>
@@ -51,6 +52,10 @@ bool station_provisioned();
 bool station_connected();
 // Commits the commissioned Wi-Fi configuration, on the CHIP task.
 bool commit_wifi();
+// The commissioning window, holding the stack lock. Opening one that is open
+// already succeeds.
+bool commissioning_open();
+esp_err_t open_commissioning(uint16_t seconds);
 // The controller's user services, stopped holding the stack lock.
 void stop_dns_sd();
 void unregister_attribute_access();

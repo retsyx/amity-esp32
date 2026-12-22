@@ -87,7 +87,34 @@ void run_one() {
 
 std::size_t count(Attribute attribute) { return std::size_t(std::count(reports.begin(), reports.end(), attribute)); }
 
+// Opening a commissioning window: its results, the calls it made, and what runs
+// while it waits for the radio.
+struct Opening {
+    bool open = false;
+    esp_err_t radio = ESP_OK, window = ESP_OK;
+    std::function<void()> during_reserve;
+    std::vector<std::string> calls;
+} opening;
+
 }  // namespace controller_test
+
+namespace amity::radio {
+
+// Waits for other radio users, so no lock that they or CHIP need is held.
+esp_err_t reserve_matter() {
+    const bool free = lifecycle_mutex.try_lock();
+    CHECK(!controller_test::chip_depth && free);
+    lifecycle_mutex.unlock();
+    controller_test::opening.calls.push_back("reserve");
+    if (controller_test::opening.during_reserve) controller_test::opening.during_reserve();
+    return controller_test::opening.radio;
+}
+void release_matter() {
+    CHECK(!controller_test::chip_depth);
+    controller_test::opening.calls.push_back("release");
+}
+
+}  // namespace amity::radio
 
 namespace amity_matter::chip_port {
 
@@ -130,6 +157,19 @@ void with_stack_lock(void (*fn)()) {
     ++chip_depth;
     fn();
     --chip_depth;
+}
+
+// The port takes the stack lock for these, so it may not be held here.
+bool commissioning_open() {
+    CHECK(!chip_depth);
+    opening.calls.push_back("is open");
+    return opening.open;
+}
+esp_err_t open_commissioning(uint16_t seconds) {
+    CHECK(seconds == 300 && !chip_depth);
+    opening.calls.push_back("open");
+    opening.open = opening.window == ESP_OK;
+    return opening.window;
 }
 
 bool fail_safe_disarmed() {
@@ -532,6 +572,62 @@ void revocation_during_startup() {
     CHECK(done.load() && !started.load() && services.size() == 4);
 }
 
+void start_controller() {
+    controller_enabled.store(true);
+    started.store(true);
+}
+using Calls = std::vector<std::string>;
+
+// The radio is taken before the SDK is asked, once, and given back whatever
+// came of it. Nothing happens without a running controller or outside the
+// SDK's range.
+void open_commissioning() {
+    CHECK(amity_matter_open_commissioning(300) == ESP_ERR_INVALID_STATE);
+    start_controller();
+    CHECK(amity_matter_open_commissioning(179) == ESP_ERR_INVALID_ARG);
+    CHECK(amity_matter_open_commissioning(901) == ESP_ERR_INVALID_ARG);
+    CHECK(opening.calls.empty());
+    opening.window = ESP_FAIL;
+    CHECK(amity_matter_open_commissioning(300) == ESP_FAIL);
+    CHECK(opening.calls == (Calls{"is open", "reserve", "open", "release"}));
+    opening.calls.clear();
+    opening.window = ESP_OK;
+    CHECK(amity_matter_open_commissioning(300) == ESP_OK);
+    CHECK(opening.calls == (Calls{"is open", "reserve", "open", "release"}) && amity_fake::log_lines().empty());
+}
+
+// An open window is left alone, and so is the radio.
+void open_commissioning_open() {
+    start_controller();
+    opening.open = true;
+    CHECK(amity_matter_open_commissioning(300) == ESP_OK && opening.calls == Calls{"is open"});
+}
+
+// Without the radio the SDK is not asked. Only a busy radio is logged.
+void open_commissioning_busy() {
+    start_controller();
+    opening.radio = ESP_ERR_INVALID_STATE;
+    CHECK(amity_matter_open_commissioning(300) == ESP_ERR_INVALID_STATE);
+    CHECK(opening.calls == (Calls{"is open", "reserve"}) && amity_fake::log_lines().empty());
+    opening.radio = ESP_ERR_TIMEOUT;
+    CHECK(amity_matter_open_commissioning(300) == ESP_ERR_TIMEOUT);
+    CHECK(opening.calls == (Calls{"is open", "reserve", "is open", "reserve"}) && amity_fake::log_lines().size() == 1);
+}
+
+// Startup and the admin page can both ask. The later request waits for the
+// earlier one and finds its window open.
+void open_commissioning_twice() {
+    start_controller();
+    std::future<esp_err_t> second;
+    opening.during_reserve = [&] {
+        second = std::async(std::launch::async, [] { return amity_matter_open_commissioning(300); });
+        CHECK(second.wait_for(std::chrono::milliseconds(50)) == std::future_status::timeout);
+        CHECK(opening.calls == (Calls{"is open", "reserve"}));
+    };
+    CHECK(amity_matter_open_commissioning(300) == ESP_OK && second.get() == ESP_OK);
+    CHECK(opening.calls == (Calls{"is open", "reserve", "open", "release", "is open"}));
+}
+
 }  // namespace controller_test
 
 int main(int argc, char **argv) {
@@ -549,5 +645,9 @@ int main(int argc, char **argv) {
                             {"enrollment-fenced", enrollment_fenced},
                             {"revocation", revocation},
                             {"revocation-before-start", revocation_before_start},
-                            {"revocation-during-startup", revocation_during_startup}});
+                            {"revocation-during-startup", revocation_during_startup},
+                            {"open-commissioning", open_commissioning},
+                            {"open-commissioning-open", open_commissioning_open},
+                            {"open-commissioning-busy", open_commissioning_busy},
+                            {"open-commissioning-twice", open_commissioning_twice}});
 }

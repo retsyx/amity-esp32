@@ -496,18 +496,6 @@ extern "C" esp_err_t amity_matter_get_status(amity_matter_status_t *status)
     return result(manual_err != CHIP_NO_ERROR ? manual_err : qr_err);
 }
 
-extern "C" esp_err_t amity_matter_open_commissioning(uint16_t seconds)
-{
-    if (!started.load() || !controller_enabled.load()) return ESP_ERR_INVALID_STATE;
-    if (seconds < 180 || seconds > 900) return ESP_ERR_INVALID_ARG;
-    esp_matter::lock::ScopedChipStackLock lock(portMAX_DELAY);
-    if (!controller_enabled.load() || !started.load()) return ESP_ERR_INVALID_STATE;
-    auto &manager = chip::Server::GetInstance().GetCommissioningWindowManager();
-    if (manager.IsCommissioningWindowOpen()) return ESP_OK;
-    return result(manager.OpenBasicCommissioningWindow(chip::System::Clock::Seconds16(seconds),
-                                                       chip::CommissioningWindowAdvertisement::kAllSupported));
-}
-
 extern "C" esp_err_t amity_matter_close_commissioning(void)
 {
     if (!started.load() || !controller_enabled.load()) return ESP_ERR_INVALID_STATE;
@@ -580,6 +568,22 @@ bool station_connected() { return chip::DeviceLayer::ConnectivityMgr().IsWiFiSta
 bool commit_wifi()
 {
     return chip::DeviceLayer::NetworkCommissioning::ESPWiFiDriver::GetInstance().CommitConfiguration() == CHIP_NO_ERROR;
+}
+
+bool commissioning_open()
+{
+    esp_matter::lock::ScopedChipStackLock lock(portMAX_DELAY);
+    return chip::Server::GetInstance().GetCommissioningWindowManager().IsCommissioningWindowOpen();
+}
+
+esp_err_t open_commissioning(uint16_t seconds)
+{
+    esp_matter::lock::ScopedChipStackLock lock(portMAX_DELAY);
+    if (!controller_enabled.load() || !started.load()) return ESP_ERR_INVALID_STATE;
+    auto &manager = chip::Server::GetInstance().GetCommissioningWindowManager();
+    if (manager.IsCommissioningWindowOpen()) return ESP_OK;
+    return result(manager.OpenBasicCommissioningWindow(chip::System::Clock::Seconds16(seconds),
+                                                       chip::CommissioningWindowAdvertisement::kAllSupported));
 }
 
 void stop_dns_sd() { chip::app::DnssdServer::Instance().StopServer(); }

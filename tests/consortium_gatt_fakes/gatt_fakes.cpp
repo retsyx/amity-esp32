@@ -63,7 +63,8 @@ struct Host {
     // Connecting
     std::vector<Connect> connects;
     Outcome outcome;
-    bool connecting = false;
+    bool connecting = false, cancelling = false;
+    int64_t cancel_delay = 0;
     uint64_t connect_generation = 0;
     // Links
     std::map<uint16_t, Link> links;
@@ -306,6 +307,7 @@ void on_disc_cancel(std::function<void()> action) { host().cancel_action = std::
 
 std::vector<Connect> connects() { return host().connects; }
 void connect_outcome(Outcome outcome) { host().outcome = outcome; }
+void connect_cancel_delay(int64_t milliseconds) { host().cancel_delay = milliseconds; }
 
 bool linked(uint16_t handle) { return find_link(handle) != nullptr; }
 Link link(uint16_t handle) {
@@ -648,7 +650,7 @@ int ble_gap_connect(uint8_t own_addr_type, const ble_addr_t *peer_addr, int32_t 
     const bool timed_out = outcome.delay_ms > duration_ms;
     const ble_gap_conn_params chosen = *params;
     after(timed_out ? duration_ms : outcome.delay_ms, [=] {
-        if (host().connect_generation != generation || !host().connecting) return;
+        if (host().connect_generation != generation || !host().connecting || host().cancelling) return;
         host().connecting = false;
         if (timed_out || outcome.status) {
             deliver_connect(cb, cb_arg, timed_out ? BLE_HS_ETIMEOUT : outcome.status, BLE_HS_CONN_HANDLE_NONE);
@@ -676,9 +678,13 @@ int ble_gap_connect(uint8_t own_addr_type, const ble_addr_t *peer_addr, int32_t 
 int ble_gap_conn_cancel(void) {
     record("ble_gap_conn_cancel");
     if (!host().connecting) return BLE_HS_EALREADY;
-    host().connecting = false;
+    if (host().cancelling) return 0;
+    host().cancelling = true;  // the attempt's own outcome no longer comes
     const auto connect = host().connects.back();
-    after(0, [connect] { deliver_connect(connect.callback, connect.argument, BLE_HS_EAPP, BLE_HS_CONN_HANDLE_NONE); });
+    after(host().cancel_delay, [connect] {
+        host().connecting = host().cancelling = false;
+        deliver_connect(connect.callback, connect.argument, BLE_HS_EAPP, BLE_HS_CONN_HANDLE_NONE);
+    });
     return 0;
 }
 
