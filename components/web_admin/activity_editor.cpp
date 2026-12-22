@@ -99,7 +99,7 @@ bool activity_editor_request(amity::SystemControl& control,httpd_req_t* req,cons
         const bool has_added_amities=std::any_of(peers.begin(),peers.end(),[&](const auto& peer){return peer.id!=control.octopus_id()&&peer.enrolled;});
         std::vector<m::OctopusId> enrolled;for(const auto& peer:peers)if(peer.enrolled)enrolled.push_back(peer.id);
         component_owners=ae::component_owners(*config,hostnames,enrolled,capacities);
-        if(editor||status)choices=ae::choices(*config,observations(control),hostnames,has_added_amities,capacities);
+        if(editor||status)choices=ae::choices(*config,observations(control),hostnames,has_added_amities);
     }
     const auto state=(status||restore||activity||(editor&&req->method==HTTP_POST))?control.execution_snapshot():m::ExecutionSnapshot{};
     if(req->method==HTTP_GET&&path==prefix){

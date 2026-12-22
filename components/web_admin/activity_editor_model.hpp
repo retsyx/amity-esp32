@@ -39,9 +39,8 @@ bool parse_restore_request(const cJSON*,const config_store::Configuration&,m::Bo
     config_store::Configuration& backup,std::string& error);
 // Count enrolled members even while offline; retained configuration and names
 // alone do not imply that another Amity is still added.
-// Current compiled capacities override retained configuration capacity.
 std::vector<Choice> choices(const config_store::Configuration&, const std::vector<m::CecObservation>&,
-    const OwnerHostnames& = {}, bool has_added_amities = false, const OwnerCapacities& = {});
+    const OwnerHostnames& = {}, bool has_added_amities = false);
 std::vector<m::ActivityId> projected_activities(const config_store::Configuration&);
 std::string component_value(std::optional<m::ComponentId>);
 bool edit(const config_store::Configuration&, const std::vector<Row>&, const std::vector<Choice>&,

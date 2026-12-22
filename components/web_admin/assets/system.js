@@ -114,7 +114,7 @@ window.amityInterface=(()=>{
    if(componentPending||!d.open)return;
    const before=owner.input.value;fill(owner.input,componentOwners.map(o=>[o.octopus_id,o.name]),before);owner.label.hidden=componentOwners.length===1;
    const current=componentOwners.find(o=>o.octopus_id===owner.input.value),capacity=current?.supported_tentacles||0;
-   fill(adapter.input,Array.from({length:capacity},(_,n)=>[String(n),String(n+1)]),adapter.input.value);adapter.label.hidden=capacity===1;
+   fill(adapter.input,Array.from({length:capacity},(_,n)=>[String(n),String(n+1)]),adapter.input.value);
    add.disabled=!current||!capacity;
   };
   const cancel=button('Cancel',()=>d.close());cancel.type='button';cancel.className='quiet';

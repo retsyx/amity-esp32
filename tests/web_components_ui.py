@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = Path(os.environ.get('AMITY_UI_TEST_OUTPUT') or tempfile.mkdtemp(prefix='amity-components-ui-'))
 MAIN, MEMBER, GROUP, BOOT, ACTIVITY = (f'{n:032x}' for n in range(1, 6))
 TV, PLAYER, UNUSED = ('component:' + f'{n:032x}' for n in range(20, 23))
-fixture = dict(revision=1, owners=[dict(octopus_id=MAIN, name='amity-main', supported_tentacles=1)],
+fixture = dict(revision=1, owners=[dict(octopus_id=MAIN, name='amity-main', supported_tentacles=4)],
                components=[], activities=[dict(activity_id=ACTIVITY, name='Watch', display=TV, source=PLAYER, audio='')],
-               posts=[], fail_add=False, fail_save=False, next_component=30)
+               posts=[], fail_add=False, fail_save=False, next_component=30, scans=1)
 
 
 def component(value, name, role, owner=MAIN, adapter=0, side='back'):
@@ -28,11 +28,12 @@ fixture['components'] = [component(TV, 'TV', 'display', side='front'), component
 
 def choices():
     result = deepcopy(fixture['components'])
+    several = {item['qualified_name']['octopus_id'] for item in result if item['qualified_name']['tentacle_id']}
     for item in result:
         name = item['qualified_name']
         owner = next(o for o in fixture['owners'] if o['octopus_id'] == name['octopus_id'])
         item['location'] = ' · '.join(([owner['name']] if len(fixture['owners']) > 1 else []) +
-                                    ([f'Adapter {name["tentacle_id"] + 1}'] if owner['supported_tentacles'] > 1 else []))
+                                    ([f'Adapter {name["tentacle_id"] + 1}'] if owner['octopus_id'] in several else []))
     return result
 
 
@@ -63,7 +64,7 @@ class Handler(SimpleHTTPRequestHandler):
             assert gate.wait(10), 'The editor read must be released by the cancellation scenario'
         available = choices()
         status = dict(version='test', hostname='amity-main', ready=True, current_activity=-1, discovering=False,
-                      discovery_generation=1, expected_config_revision=str(fixture['revision']), expected_presentation_revision='1',
+                      discovery_generation=fixture['scans'], expected_config_revision=str(fixture['revision']), expected_presentation_revision='1',
                       expected_state_revision='1', expected_boot_id=BOOT, activity_settling=False,
                       component_owners=deepcopy(fixture['owners']), device_choices=available,
                       devices=[dict(name=c['value'], title=c['title'], location=c['location'], bus=c['qualified_name']['side'],
@@ -102,6 +103,9 @@ class Handler(SimpleHTTPRequestHandler):
             fixture['components'].append(component(value, data['osd_name'], data['role'], data['octopus_id'], data['tentacle_id'], data['side']))
             fixture['revision'] += 1
             return self.reply(dict(operation_id=data['request_id'], stage='applied', saved=True))
+        if self.path == '/api/activity-editor/discover':
+            fixture['scans'] += 1
+            return self.reply(dict(operation_id=data['request_id'], stage='applied'))
         if self.path == '/api/activity-editor':
             if fixture['fail_save']:
                 return self.reply(dict(error='Could not save activities'), 500)
@@ -215,7 +219,9 @@ def main():
 
                 d = add_dialog('OfflineBox', 'equipment-dropdown')
                 expect(d.locator('#componentOwner')).to_be_hidden()
-                expect(d.locator('#componentAdapter')).to_be_hidden()
+                expect(d.get_by_role('combobox', name='Adapter', exact=True)).to_be_visible()
+                expect(d.locator('#componentAdapter option')).to_have_text(['1', '2', '3', '4'])
+                expect(d.locator('#componentAdapter')).to_have_value('0')
                 expect(d.locator('#componentOsdName')).to_have_value('OfflineBox')
                 expect(d.locator('#componentSide option')).to_have_text(['Source', 'Display'])
                 assert d.locator('#componentSide option').evaluate_all('(nodes) => nodes.map(n => n.value)') == ['back', 'front']
@@ -226,7 +232,7 @@ def main():
                 before = len(fixture['posts'])
                 cancel_component(d)
                 assert len(fixture['posts']) == before
-                passed('arbitrary OSD opens prefilled dialog; single Amity and adapter selectors are omitted; cancel saves nothing')
+                passed('arbitrary OSD opens prefilled dialog; the only Amity is not asked for and any of its adapters can be chosen; cancel saves nothing')
 
                 d = add_dialog('ParentDraft')
                 parent_name = page.locator('#activityFields input').first.input_value()
@@ -336,8 +342,45 @@ def main():
                 expect(page.locator('#saveActivities')).to_be_hidden()
                 assert fixture['activities'][-1]['source'] == opposite['value']
                 assert any(value.endswith(' · Source') for value in page.locator('#sourceDeviceNames option').evaluate_all('(nodes) => nodes.map(n => n.value)'))
-                assert errors == [], errors
                 passed('equal OSD names on opposing HDMI connections display distinct friendly locations and save the intended component')
+
+                # Equipment found on another adapter names the adapter in every
+                # label of that Amity at once, and only of that Amity.
+                devices = page.locator('#deviceList .device-location')
+                options = lambda: page.locator('#sourceDeviceNames option').evaluate_all('(nodes) => nodes.map(n => n.value)')
+                page.locator('#discover').click()
+                expect(devices).to_have_text(['amity-main', 'amity-main'])
+                page.locator('#addActivity').click()
+                display = page.locator('#activityFields [data-device-role=display]')
+                page.locator('#activityFields input').first.fill('Two adapters')
+                display.fill('TV · amity-main')
+                source().fill('Player · amity-main')
+                found = component('native:' + 'a' * 64, 'Console', 'source', adapter=1)
+                fixture['components'].append(found)
+                page.wait_for_function('() => !polling')
+                page.evaluate('() => refresh()')
+                expect(display).to_have_value('TV · amity-main · Adapter 1')
+                expect(source()).to_have_value('Player · amity-main · Adapter 1')
+                expect(devices).to_have_text(['amity-main · Adapter 1', 'amity-main · Adapter 1'])
+                labels = options()
+                assert 'Console · amity-main · Adapter 2' in labels and 'OfflineBox · amity-main · Adapter 1' in labels, labels
+                assert all(' · Adapter ' in label for label in labels), labels
+                fixture['components'].remove(found)
+                page.wait_for_function('() => !polling')
+                page.evaluate('() => refresh()')
+                expect(display).to_have_value('TV · amity-main')
+                expect(source()).to_have_value('Player · amity-main')
+                expect(devices).to_have_text(['amity-main', 'amity-main'])
+                fixture['components'].append(found)
+                page.wait_for_function('() => !polling')
+                page.evaluate('() => refresh()')
+                expect(source()).to_have_value('Player · amity-main · Adapter 1')
+                page.locator('#activityForm button[type=submit]').click()
+                page.locator('#saveActivities').click()
+                expect(page.locator('#saveActivities')).to_be_hidden()
+                assert fixture['activities'][-1]['display'] == TV and fixture['activities'][-1]['source'] == PLAYER
+                assert errors == [], errors
+                passed('equipment found on another adapter relabels rows, choices and an open draft at once, and the draft still saves the same equipment')
             finally:
                 browser.close()
     finally:

@@ -2,6 +2,7 @@
 #include "../components/web_admin/activity_editor_model.hpp"
 #include "../components/web_admin/include/json_input.hpp"
 #include <iostream>
+#include <map>
 #include <set>
 namespace ae=web_admin::activity_editor;
 ae::Row row(const ConfiguredActivity& a){return {a.activity_id,a.label,ae::component_value(a.display),ae::component_value(a.source),ae::component_value(a.audio),ae::component_value(a.switch_device),a.switch_input};}
@@ -169,16 +170,31 @@ int main(){
     const auto found=ae::choices(solo,discovered,{{*solo.controller_octopus_id,"amity-main"}});
     assert(found.size()==2&&found[0].location.empty()&&found[1].location.empty());
     assert(found[0].value!=found[1].value&&found[0].native_name->port.side!=found[1].native_name->port.side);
-    // Capacity is the owner's compiled maximum, independent of populated
-    // connectors. A current one-adapter build overrides retained capacity 4.
-    solo.octopuses[0].supported_tentacles=4;
-    const ae::OwnerHostnames solo_names{{*solo.controller_octopus_id,"amity-main"}};
-    const auto multiple=ae::choices(solo,discovered,solo_names);
-    const auto recompiled=ae::choices(solo,discovered,solo_names,false,{{*solo.controller_octopus_id,1}});
-    const auto named_single=ae::choices(solo,discovered,solo_names,true,{{*solo.controller_octopus_id,1}});
-    for(size_t n=0;n<multiple.size();++n){
-        assert(multiple[n].location=="Adapter 1"&&recompiled[n].location.empty()&&named_single[n].location=="amity-main");
-        assert(multiple[n].value==recompiled[n].value&&multiple[n].native_name==recompiled[n].native_name);
+    // Labels name the adapter once any of that Amity's saved or found equipment
+    // is on another than its first, and then on all of them.
+    {
+        using Labels=std::map<std::string,std::string>;
+        const auto main_id=*solo.controller_octopus_id,other=id<model::OctopusId>(71);
+        solo.octopuses[0].supported_tentacles=4;solo.octopuses.push_back({other,4});
+        const auto heard=[&](model::OctopusId owner,uint8_t adapter,const char* name){
+            model::CecObservation o;o.endpoint={{solo.consortium_id,owner,adapter,model::Side::back},4};o.osd_name=name;o.device_type=4;return o;
+        };
+        const auto labels=[&](const Configuration& config,const std::vector<model::CecObservation>& seen,bool added){
+            Labels out;for(const auto& choice:ae::choices(config,seen,{{main_id,"amity-main"},{other,"amity-den"}},added))out[choice.title]=choice.location;return out;
+        };
+        std::vector<model::CecObservation> seen{heard(main_id,0,"TV"),heard(other,0,"Player")};
+        const Labels plain{{"TV","amity-main"},{"Player","amity-den"}};assert(labels(solo,seen,true)==plain);
+        seen.push_back(heard(main_id,2,"Console"));
+        assert(labels(solo,seen,true)==(Labels{{"TV","amity-main · Adapter 1"},{"Console","amity-main · Adapter 3"},{"Player","amity-den"}}));
+        assert(labels(solo,seen,false)==(Labels{{"TV","Adapter 1"},{"Console","Adapter 3"},{"Player","amity-den"}}));
+        // What the editor does not offer as equipment names no adapter either.
+        auto unusable=seen;unusable.back().device_type=2;assert(labels(solo,unusable,true)==plain);
+        unusable.back()=seen.back();unusable.back().stale=true;assert(labels(solo,unusable,true)==plain);
+        // Saved equipment counts while it is switched off.
+        auto kept=solo;const auto console=fixture_equipment(kept,"Console","source",model::Side::back);
+        for(auto& component:kept.components)if(component.record.component_id==console)component.record.qualified_name->port.tentacle_id=3;
+        seen.pop_back();
+        assert(labels(kept,seen,true)==(Labels{{"TV","amity-main · Adapter 1"},{"Console","amity-main · Adapter 4"},{"Player","amity-den"}}));
     }
     const auto first=avr.activities[0].activity_id,second=avr.activities[1].activity_id;
     auto ordered=rows;std::reverse(ordered.begin(),ordered.end());ordered[0].name="Renamed Wii";assert(ae::edit(avr,ordered,choices,random_source(),edited,unresolved,error));assert(edited.activity_order==std::vector<model::ActivityId>({second,first}));assert(edited.external_slots[0].activity_id==first&&edited.external_slots[1].activity_id==second);

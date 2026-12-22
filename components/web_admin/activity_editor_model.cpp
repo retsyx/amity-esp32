@@ -24,11 +24,8 @@ std::string kind(uint8_t type) {
     if(type==6||type==7)return "switch";
     return "placeholder";
 }
-std::string location(const cs::Configuration& config,const OwnerHostnames& names,const m::QualifiedDeviceName& name,bool has_added_amities,const OwnerCapacities& capacities) {
-    const auto current=capacities.find(name.port.octopus_id);
-    const auto retained=std::find_if(config.octopuses.begin(),config.octopuses.end(),[&](const auto& owner){return owner.octopus_id==name.port.octopus_id;});
-    const auto capacity=current!=capacities.end()?current->second:(retained!=config.octopuses.end()?retained->supported_tentacles:0);
-    const std::string adapter=capacity==1&&name.port.tentacle_id==0?"":"Adapter "+std::to_string(name.port.tentacle_id+1);
+std::string location(const cs::Configuration& config,const OwnerHostnames& names,const m::QualifiedDeviceName& name,bool has_added_amities,bool several_adapters) {
+    const std::string adapter=several_adapters?"Adapter "+std::to_string(name.port.tentacle_id+1):"";
     if(!has_added_amities&&config.controller_octopus_id==name.port.octopus_id)return adapter;
     const auto owner=names.find(name.port.octopus_id);
     const std::string hostname=owner==names.end()||owner->second.empty()?"Name unavailable":owner->second;
@@ -129,14 +126,14 @@ bool parse_submission(const std::string& body,const cs::Configuration& config,Su
     }
     out=std::move(value);error.clear();return true;
 }
-std::vector<Choice> choices(const cs::Configuration& config,const std::vector<m::CecObservation>& observations,const OwnerHostnames& names,bool has_added_amities,const OwnerCapacities& capacities) {
+std::vector<Choice> choices(const cs::Configuration& config,const std::vector<m::CecObservation>& observations,const OwnerHostnames& names,bool has_added_amities) {
     std::vector<Choice> out;
     for(const auto& c:config.components){
         Choice choice;choice.value=component_value(c.record.component_id);choice.component_id=c.record.component_id;
         choice.title=!c.record.label.empty()?c.record.label:(c.record.qualified_name?c.record.qualified_name->osd_name:"Not identified yet");
         choice.roles=roles(c.kind);
         if(c.record.qualified_name){
-            choice.native_name=c.record.qualified_name;choice.location=location(config,names,*choice.native_name,has_added_amities,capacities);
+            choice.native_name=c.record.qualified_name;
             if(const auto* o=observed(observations,*choice.native_name))choice.observation=*o;
         }else choice.location="Connection needs assignment";
         // Existing unresolved fields remain editable without silently removing
@@ -154,9 +151,14 @@ std::vector<Choice> choices(const cs::Configuration& config,const std::vector<m:
         const auto key=m::name_json(name);
         if(!seen.insert(key).second||std::any_of(config.components.begin(),config.components.end(),[&](const auto& c){return c.record.qualified_name==name;}))continue;
         if(std::none_of(config.octopuses.begin(),config.octopuses.end(),[&](const auto& b){return b.octopus_id==name.port.octopus_id&&name.port.tentacle_id<b.supported_tentacles;}))continue;
-        Choice choice;choice.value="native:"+cs::sha256_hex(key);choice.title=name.osd_name;choice.location=location(config,names,name,has_added_amities,capacities);choice.roles=roles(kind(o.device_type));choice.native_name=name;choice.observation=o;
+        Choice choice;choice.value="native:"+cs::sha256_hex(key);choice.title=name.osd_name;choice.roles=roles(kind(o.device_type));choice.native_name=name;choice.observation=o;
         if(!choice.roles.empty())out.push_back(std::move(choice));
     }
+    // Labels leave the adapter out while all of an Amity's equipment is on its
+    // first one, and name it on every label otherwise.
+    std::set<m::OctopusId> several;
+    for(const auto& choice:out)if(choice.native_name&&choice.native_name->port.tentacle_id)several.insert(choice.native_name->port.octopus_id);
+    for(auto& choice:out)if(choice.native_name)choice.location=location(config,names,*choice.native_name,has_added_amities,several.count(choice.native_name->port.octopus_id));
     return out;
 }
 bool parse_restore_request(const cJSON* root,const cs::Configuration& current,m::BootId boot,cs::Configuration& backup,std::string& error){

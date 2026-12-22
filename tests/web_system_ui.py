@@ -33,7 +33,7 @@ def main(argv=None):
                   expected_state_revision='0', expected_boot_id='a'*32, devices=[], device_choices=choices)
     status['devices'] = [dict(name=c['value'], title=c['title'], location=c['location'], bus='front' if i == 0 else 'back', type=0 if i == 0 else 4, address=0 if i == 0 else 4, physical_address=0 if i == 0 else 4096) for i, c in enumerate(choices)]
     configuration = dict(version=4, consortium_id='c'*32, controller_octopus_id=controller, config_revision='1', presentation_revision='1',
-                         octopuses=[dict(octopus_id=member, supported_tentacles=4), dict(octopus_id=controller, supported_tentacles=1)],
+                         octopuses=[dict(octopus_id=member, supported_tentacles=4), dict(octopus_id=controller, supported_tentacles=4)],
                          activities=[], external_slots=[dict(slot=5, activity_id=aid)])
     system = dict(octopus_id=controller, hostname='amity-living-room',
                   named_devices=[dict(octopus_id=controller, hostname='amity-living-room'),
@@ -249,7 +249,7 @@ def main(argv=None):
             assert not re.search(r'HDMI adapter|screen connection|source connection', page.locator('#deviceList').inner_text(), re.I)
             assert not re.search(r'\b(octopus|tentacle|consortium)\b', page.locator('body').inner_text(), re.I)
             page.screenshot(path=str(ROOT/'test-results/controller-locations-ui-0.1.73.png'), full_page=True)
-            passed('equipment labels keep owning hostnames and show adapter numbers only for owners with multiple adapters')
+            passed('equipment labels keep owning hostnames and show adapter numbers only for owners with equipment on several adapters')
             page.locator('#activityList article').first.get_by_role('button', name='Edit', exact=True).click()
             labels = page.locator('#activityFields label').all_text_contents()
             assert [x.split('\n')[0] for x in labels] == ['Name', 'Display', 'Source', 'Audio', 'Switch Device', 'Input']
@@ -605,8 +605,8 @@ def main(argv=None):
                 account.close()
             passed('Advanced password change requires matching entries before submitting')
 
-            # Fresh pages cover both compiled adapter capacities on a lone
-            # main, including initial hydration, scan and editor choices.
+            # Fresh pages cover a lone main's labels without and with adapters,
+            # including initial hydration, scan and editor choices.
             saved_editor, saved_status = deepcopy(editor), deepcopy(status)
             saved_boards = deepcopy(fixture['config']['octopuses'])
             saved_system = deepcopy(system)
@@ -614,9 +614,8 @@ def main(argv=None):
             try:
                 system['named_devices'] = [dict(octopus_id=controller, hostname='amity-living-room')]
                 system['membership']['peers'] = []
-                for capacity, location in ((1, ''), (4, 'Adapter 1')):
-                    fixture['config']['octopuses'] = [dict(b, supported_tentacles=capacity)
-                                                      for b in saved_boards if b['octopus_id'] == controller]
+                for location in ('', 'Adapter 1'):
+                    fixture['config']['octopuses'] = [b for b in saved_boards if b['octopus_id'] == controller]
                     local_choices = [dict(c, location=location) for c in choices[:2]]
                     editor['device_choices'] = local_choices
                     editor['activities'] = [dict(activity_id=aid, name='Watch TV', display=local_choices[0]['value'],
@@ -632,7 +631,7 @@ def main(argv=None):
                     expect(lone.locator('#admin')).to_be_visible()
                     lone.locator('#discover').click()
                     expect(lone.locator('#deviceList .device')).to_have_count(2)
-                    if capacity == 1:
+                    if not location:
                         expect(lone.locator('#deviceList .device-location')).to_have_count(0)
                         expect(lone.locator('#deviceList')).not_to_contain_text('Adapter')
                         screenshot = 'controller-lone-main-locations-ui-0.1.73.png'
@@ -648,8 +647,17 @@ def main(argv=None):
                     expect(lone.locator('#activityFields input').nth(2)).to_have_value('Apple TV' + suffix)
                     expect(lone.locator('#sourceDeviceNames option')).to_have_attribute('value', 'Apple TV' + suffix)
                     lone.locator('#cancelActivity').click()
-                    passed('a lone main with one adapter uses plain equipment names without location labels' if capacity == 1
-                           else 'a lone main with multiple adapters keeps Adapter 1 in equipment rows, editor fields and device choices')
+                    passed('a lone main with equipment on its first adapter only uses plain equipment names without location labels' if not location
+                           else 'a lone main with equipment on several adapters keeps Adapter 1 in equipment rows, editor fields and device choices')
+                    lone.locator('#activityList article').first.get_by_role('button', name='Edit', exact=True).click()
+                    for index, value in enumerate(['Typed names', 'Display', 'Apple TV']):
+                        lone.locator('#activityFields input').nth(index).fill(value)
+                    lone.locator('#activityForm button[type=submit]').click()
+                    with lone.expect_response(lambda response: response.request.method == 'POST' and response.url.endswith('/api/activity-editor')):
+                        lone.locator('#saveActivities').click()
+                    assert editor['activities'][0]['name'] == 'Typed names'
+                    assert [editor['activities'][0][role] for role in ('display', 'source')] == [c['value'] for c in local_choices]
+                    passed('a typed name without its location selects the saved equipment')
                     lone.close()
                     lone = None
             finally:
@@ -668,17 +676,17 @@ def main(argv=None):
                 # Saved names leave their consortium to the configuration; observations name it.
                 old_name = dict(octopus_id=retained, tentacle_id=0, side='front', osd_name='Stored TV')
                 replacement_name = {'consortium_id': 'c'*32, **old_name, 'octopus_id': replacement}
-                fixture['config']['octopuses'] = [dict(octopus_id=controller, supported_tentacles=1),
-                                                  dict(octopus_id=retained, supported_tentacles=1),
-                                                  dict(octopus_id=replacement, supported_tentacles=1)]
+                fixture['config']['octopuses'] = [dict(octopus_id=controller, supported_tentacles=4),
+                                                  dict(octopus_id=retained, supported_tentacles=4),
+                                                  dict(octopus_id=replacement, supported_tentacles=4)]
                 fixture['config']['components'] = [dict(component_id=component, kind='display', label='Stored TV',
                                                        qualified_name=old_name)]
                 system['named_devices'] = [dict(octopus_id=controller, hostname='amity-living-room'),
                                            dict(octopus_id=retained, hostname='amity-retained'),
                                            dict(octopus_id=replacement, hostname='amity-replacement')]
                 system['membership']['peers'] = [dict(octopus_id=replacement, hostname='amity-replacement',
-                                                       enrolled=True, ready=True, supported_tentacles=1,
-                                                       configured_tentacles_mask=1, boot_id='d'*32)]
+                                                       enrolled=True, ready=True, supported_tentacles=4,
+                                                       configured_tentacles_mask=0xf, boot_id='d'*32)]
                 system['observations'] = [dict(resolved=True, title='Replacement TV', qualified_name=replacement_name)]
                 page.locator('[data-tab=amityDevices]').click()
                 page.evaluate('() => window.amityInterface.refresh()')
@@ -695,8 +703,15 @@ def main(argv=None):
                 expect(equipment_rows).to_have_count(1)
                 for shown in ('Stored TV', 'Adapter 1 · Display', 'Found'):
                     expect(equipment_rows.first).to_contain_text(shown)
+                system['observations'] = []
+                page.evaluate('() => window.amityInterface.refresh()')
+                connection = equipment_rows.first.get_by_role('combobox', name='Stored TV connection', exact=True)
+                expect(connection.locator('option')).to_have_text([f'Adapter {n} · {side}' for n in range(1, 5) for side in ('Display', 'Source')])
+                expect(connection).to_have_value('0:front')
+                connection.select_option('2:front')
+                expect(connection).to_have_value('2:front')
                 replacement_dialog.get_by_role('button', name='Cancel', exact=True).click()
-                passed('management loads canonical saved owners and components while the activity editor keeps its projection')
+                passed('management loads canonical saved owners and components while the activity editor keeps its projection, and Replace offers every adapter')
             finally:
                 fixture['config'].clear()
                 fixture['config'].update(saved_configuration)
