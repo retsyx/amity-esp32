@@ -49,7 +49,7 @@ if(AMITY_TEST_TIER STREQUAL sdk)
             commit-failure read-failure recovery editor-unavailable foreign-controller deferred-load passive-states config-read config-unavailable
             admission-contract admission-start admission-completes admission-wrong-name admission-scan-change
             admission-failure admission-status scan-refusals removal-review removal-reservation-failure
-            removal-update-required removal-marker-failure removal-success removal-forget-failure removal-saved-only
+            removal-running-activity removal-marker-failure removal-success removal-forget-failure removal-saved-only
             removal-metadata-only replacement replacement-review request-fields administrative-paths unknown-change
             update-cohort system-snapshot system-peers editor-status-scan-order sanity)
 endif()

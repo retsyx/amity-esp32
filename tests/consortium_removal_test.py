@@ -82,8 +82,6 @@ void source_tests(){
  for(bool management:{false,true}){reset(true);auto active=connection(false,management);assert(runtime_remove_octopus(peer,request,1,active->status.boot_id)==ESP_OK&&group.peers.empty()&&revocations==1&&active->retiring);assert(parsed(runtime_removal_operation(peer,request)).get("stage")->string=="admitted");assert(runtime_remove_octopus(peer,request,1,active->status.boot_id)==ESP_OK&&group_saves==1);assert(runtime_remove_octopus(identity.id,request,1,{})==ESP_ERR_INVALID_ARG);clock_ms+=2000;assert(!finish_retirement(*active)&&sent.empty());assert(parsed(runtime_removal_operation(peer,request)).get("reset")->string=="unconfirmed");}
  reset(true);assert(runtime_remove_octopus(peer,request,1,{})==ESP_OK&&group.peers.empty());assert(parsed(runtime_removal_operation(peer,request)).get("reset")->string=="offline");assert(links.empty()&&sent.empty());
  reset(true);auto active=connection(false);assert(runtime_remove_octopus(peer,request,2,{})==ESP_ERR_INVALID_STATE&&runtime_remove_octopus(peer,request,1,ident<model::BootId>(99))==ESP_ERR_INVALID_STATE&&!group_saves);
- reset(true);active=connection(false);active->refreshing=true;assert(runtime_remove_octopus(peer,request,1,active->status.boot_id)==ESP_ERR_INVALID_STATE&&!group_saves&&group.peers.size()==1&&!active->retiring);
- active->refreshing=false;configuration=2;assert(runtime_remove_octopus(peer,request,1,active->status.boot_id)==ESP_ERR_INVALID_STATE&&!group_saves&&group.peers.size()==1);
  reset(true);active=connection(false);disk_ok=false;assert(runtime_remove_octopus(peer,request,1,{})==ESP_FAIL&&group.peers.size()==1&&!active->retiring);
  reset(true);active=connection(false);active->cancelled=true;assert(runtime_remove_octopus(peer,request,1,{})==ESP_OK&&!active->retiring&&parsed(runtime_removal_operation(peer,request)).get("reset")->string=="offline");
  reset(false);assert(runtime_remove_octopus(peer,request,1,{})==ESP_ERR_INVALID_STATE&&!group_saves);
@@ -98,7 +96,6 @@ void empty_context_refresh_allows_reviewed_removal(){
  controls.ready=[&](auto owner,uint64_t revision,auto done){assert(owner==active->peer&&revision==1);++requests;completed=std::move(done);return true;};
  assert(initialize_context(*active)&&active->context_requested&&!active->context_ready&&active->refreshing&&requests==1);
  const auto request=ident<model::MessageId>(95);
- assert(runtime_remove_octopus(active->peer,request,1,active->status.boot_id)==ESP_ERR_INVALID_STATE&&group_saves==0&&group.peers.size()==1);
  // The real HubService test proves an empty selector set produces published
  // with no outgoing message. Consume that completion through actual runtime.
  completed(model::OwnedContextResult::published);
@@ -170,6 +167,38 @@ void inflight_status_does_not_hide_reset_ack(){
  assert(!finish_retirement(*active)&&active->tls->next==32&&active->removal_until==2100);
  std::cout<<"PASS reset ACK follows current/obsolete in-flight typed observations/results without granting readiness; exact peer/boot, future config, schema, deadline and 32-frame bounds remain fenced\n";
 }
+// A link that lags behind the saved configuration is still the reviewed
+// Amity's link. An Amity with other firmware never catches up.
+void removal_ignores_link_configuration(){
+ const auto request=ident<model::MessageId>(32);
+ for(bool management:{false,true})for(bool refreshing:{false,true})for(uint64_t saved:{1u,2u}){
+  reset(true);auto active=connection(false,management);const auto peer=active->peer;active->refreshing=refreshing;configuration=saved;
+  assert(runtime_remove_octopus(peer,request,1,ident<model::BootId>(99))==ESP_ERR_INVALID_STATE&&!group_saves&&!active->retiring); // Another boot is refused.
+  assert(runtime_remove_octopus(peer,request,1,active->status.boot_id)==ESP_OK&&group.peers.empty()&&active->retiring&&revocations==1);
+  assert(parsed(runtime_removal_operation(peer,request)).get("stage")->string=="admitted");
+  // The reset leaves on the link's own configuration, which its Amity knows.
+  queue_reset_ack(active);assert(finish_retirement(*active)&&sent==std::vector<std::string>{"{\"phase\":\"factory_reset\"}"}&&active->session.scope().config_revision==1);
+  assert(parsed(runtime_removal_operation(peer,request)).get("reset")->string=="scheduled");
+ }
+ // The link follows a saved change while flash stores the removal, or between
+ // the removal and its reset. A link with another ID or boot loses the reset.
+ for(unsigned change=0;change<4;++change){
+  reset(true);auto active=connection(false);configuration=2;const auto peer=active->peer;
+  const auto advance=[&]{assert(active->session.advance_configuration(2)==Error::none);active->status.config_revision=2;active->refreshing=true;};
+  const auto replace=[&](auto edit){auto scope=active->session.scope();edit(scope);assert(active->session.authenticate(scope,scope.peer_id,PeerRole::actuator,true)==Error::none);};
+  during_save=[&]{if(change==0)advance();if(change==2)replace([](LinkScope& scope){scope.link_id=ident<model::LinkId>(99);});if(change==3)replace([](LinkScope& scope){scope.peer_boot_id=ident<model::BootId>(99);});};
+  assert(runtime_remove_octopus(peer,request,1,active->status.boot_id)==ESP_OK&&group.peers.empty());during_save={};
+  if(change==1)advance();
+  if(change<2){
+   queue_reset_ack(active);assert(active->retiring&&finish_retirement(*active)&&active->session.scope().config_revision==2);
+   assert(parsed(runtime_removal_operation(peer,request)).get("reset")->string=="scheduled");
+  }else{
+   assert(!active->retiring&&active->cancelled&&sent.empty());
+   assert(parsed(runtime_removal_operation(peer,request)).get("reset")->string=="unconfirmed");
+  }
+ }
+ std::cout<<"PASS removal ignores the link's configuration, including other firmware and an advance during the save; a changed link or boot never receives the reset\n";
+}
 void issued_removal_scope_denials(){
  for(unsigned fault=0;fault<13;++fault){
   reset(true);auto active=connection(false);const auto request=ident<model::MessageId>(82);
@@ -194,7 +223,7 @@ void issued_removal_scope_denials(){
  std::cout<<"PASS issued removal survives only local config advance: changed scope/boot/link/authority/authentication, unissued/replaced/expired requests and original-deadline exhaustion deny without send\n";
 }
 }
-int main(){amity::consortium::codec_tests();amity::consortium::receiver_tests();amity::consortium::source_tests();amity::consortium::empty_context_refresh_allows_reviewed_removal();amity::consortium::ack_tests();amity::consortium::inflight_status_does_not_hide_reset_ack();amity::consortium::issued_removal_scope_denials();}
+int main(){amity::consortium::codec_tests();amity::consortium::receiver_tests();amity::consortium::source_tests();amity::consortium::empty_context_refresh_allows_reviewed_removal();amity::consortium::ack_tests();amity::consortium::inflight_status_does_not_hide_reset_ack();amity::consortium::removal_ignores_link_configuration();amity::consortium::issued_removal_scope_denials();}
 '''
 
 def main():

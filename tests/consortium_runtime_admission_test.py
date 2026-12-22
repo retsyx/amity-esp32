@@ -110,7 +110,8 @@ def main():
     source=(ROOT/'components/consortium/runtime.cpp').read_text()
     trace = function(source, 'struct LinkTrace {').rstrip() + ';\n'
     actual = function(source, 'bool lifecycle_receive(Active &active,') + function(source, 'bool finish_retirement(Active &active)')
-    operation = function((ROOT / 'components/consortium/removal_runtime.inc').read_text(), 'struct RemovalOperation {').rstrip() + ';\nstd::vector<RemovalOperation> removal_operations;\n'
+    removal = (ROOT / 'components/consortium/removal_runtime.inc').read_text()
+    operation = function(removal, 'struct RemovalOperation {').rstrip() + ';\nstd::vector<RemovalOperation> removal_operations;\n' + function(removal, 'bool same_removal_link(')
     with tempfile.TemporaryDirectory(prefix='amity-runtime-admission-') as directory:
         cpp = Path(directory) / 'test.cpp'; binary = Path(directory) / 'test'
         cpp.write_text(PREFIX.replace('// REMOVAL_OPERATION', operation) + trace + actual + SUITE)

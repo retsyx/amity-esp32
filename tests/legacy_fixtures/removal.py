@@ -11,6 +11,7 @@ PREFIX = r'''
 #include <atomic>
 #include <cassert>
 #include <deque>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -30,7 +31,8 @@ struct DeferredLinkTrace{void capture(const Active&,const LinkTrace&,uint64_t){}
 #define ESP_LOGW(...) ((void)0)
 unsigned group_saves=0,quiesces=0,markers=0,restarts=0,revocations=0,hash_delay=0;bool disk_ok=true,send_ok=true;unsigned failure=0;std::vector<std::string> events,sent;std::vector<uint32_t> sent_timeouts;
 void gatt_client_disconnect(){}
-esp_err_t save_group(const Group&){++group_saves;return disk_ok?ESP_OK:ESP_FAIL;}
+std::function<void()> during_save;
+esp_err_t save_group(const Group&){if(during_save)during_save();++group_saves;return disk_ok?ESP_OK:ESP_FAIL;}
 bool current_peer_credential(const Active& active,const Group& value){for(const auto& peer:value.peers)if(peer.id==active.peer&&peer.id==active.tls->authenticated)for(const auto& allowed:active.tls->allowed)if(peer.id==allowed.id&&peer.der==allowed.der&&peer.pin==allowed.pin)return true;return false;}
 // The cryptographic primitive is injected, not the production scope/digest
 // construction. Production SHA-256 has separate known-vector tests.

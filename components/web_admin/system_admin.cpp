@@ -77,6 +77,14 @@ bool reviewed_member(m::OctopusId owner,uint64_t revision,std::optional<m::BootI
     }
     return boot==current_boot;
 }
+// Equipment stays while a current activity uses it. Returns the name of the
+// activity among those given that has to be stopped first, if there is one.
+std::string activity_to_stop(const config_store::Configuration& configuration,const std::vector<m::ActivityId>& affected){
+    const auto current=control->execution_snapshot().current_activity;
+    if(!current||std::find(affected.begin(),affected.end(),*current)==affected.end())return {};
+    for(const auto& activity:configuration.activities)if(activity.activity_id==*current&&!activity.label.empty())return activity.label;
+    return "the current activity";
+}
 std::vector<m::CecObservation> equipment_observations(){
     auto observations=amity::discovered_equipment();
     if(observations.empty())for(const auto& device:control->snapshot().devices){
@@ -414,6 +422,8 @@ bool admin_request(httpd_req_t* req,const std::string& path,esp_err_t& result){
         operation.candidate=*previous;operation.removal_enrolled=enrolled;
         if(queued!=ESP_OK){
             if(revoked){operation.status="failed";operation.error="The previous device membership was removed, but its replacement configuration could not be committed. Replacement is incomplete.";finish();return true;}
+            const auto running=activity_to_stop(*active,affected);
+            if(!running.empty()){result=error(req,"active_activity","Stop "+running+" before replacing this Amity. It uses this Amity's equipment.","409 Conflict");return true;}
             result=error(req,"activation_pending","The replacement configuration could not be saved. Reload before retrying.","409 Conflict",true);return true;
         }
         const auto activation=amity::configuration_activation_status(*m::MessageId::parse(id));
@@ -477,10 +487,9 @@ bool admin_request(httpd_req_t* req,const std::string& path,esp_err_t& result){
         operation.candidate=*owner;operation.removal_enrolled=enrolled;
         if(e!=ESP_OK){
             if(revoked){operation.status="failed";operation.error="Membership was removed, but saved configuration cleanup failed. Refresh the device list and remove the saved device again.";finish();return true;}
-            result=error(req,revoked?"removal_incomplete":e==ESP_ERR_NOT_SUPPORTED?"update_required":"removal_unavailable",
-                revoked?"Membership was removed, but saved configuration cleanup failed. Refresh the device list and remove the saved device again.":
-                e==ESP_ERR_NOT_SUPPORTED?"Update this Amity's firmware before removing it so it can be factory reset.":
-                "Removal could not be saved. Refresh the device list and review the activities before trying again.","409 Conflict");return true;
+            const auto running=activity_to_stop(*active,affected);
+            if(!running.empty()){result=error(req,"active_activity","Stop "+running+" before removing this Amity. It uses this Amity's equipment.","409 Conflict");return true;}
+            result=error(req,"removal_unavailable","Removal could not be saved. Refresh the device list and review the activities before trying again.","409 Conflict");return true;
         }
         const auto activation=amity::configuration_activation_status(*m::MessageId::parse(id));
         operation.status="configuring";

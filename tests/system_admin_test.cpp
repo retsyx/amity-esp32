@@ -1022,15 +1022,36 @@ void removal_reservation_failure() {
     CHECK(web_admin::operations.empty() && removal.names.size() == 1 && removal.peers.size() == 1);
 }
 
-// A member whose firmware cannot be reset by removal must be updated first.
-void removal_update_required() {
+// The hub keeps the equipment of the current activity. The refusal names the
+// activity to stop only when that activity is the reason.
+void removal_running_activity() {
     Removal removal;
     const auto before = removal.active();
-    removal.revocation = ESP_ERR_NOT_SUPPORTED;
-    const auto reply = removal.remove(removal.request());
-    CHECK(rejected(reply, "update_required", "409 Conflict") && reply.text("message").find("Update this Amity") == 0);
-    CHECK(removal.events == std::vector<std::string>({"reserve", "revoke"}) && removal.active() == before);
-    CHECK(web_admin::operations.empty() && removal.names.size() == 1);
+    removal.reservation = ESP_ERR_INVALID_STATE;
+    const auto run = [&](const char *label) {
+        removal.hub.activities.resize(1);
+        removal.hub.activities[0].activity_id = activity(*before, label).activity_id;
+        removal.hub.current_activity = 0;
+    };
+    run("Watch");
+    auto reply = removal.remove(removal.request());
+    CHECK(rejected(reply, "active_activity", "409 Conflict") && reply.text("message").find("Stop Watch before removing") == 0);
+    run("Console");
+    CHECK(rejected(removal.remove(removal.request()), "removal_unavailable", "409 Conflict"));
+    CHECK(removal.active() == before && removal.peers.size() == 1 && web_admin::operations.empty());
+    // A replacement changes the same equipment.
+    removal.reservation = ESP_OK;
+    removal.hub.current_activity = -1;
+    auto expanded = *before;
+    expanded.octopuses.push_back({id<m::OctopusId>(10), 1});
+    CHECK(amity::activate_distributed_configuration(expanded, before->revisions(), id<m::MessageId>(202)) == ESP_OK);
+    removal.peers.push_back(member(10, 20, "spare"));
+    removal.reservation = ESP_ERR_INVALID_STATE;
+    CHECK(rejected(removal.replace(removal.replacement()), "activation_pending", "409 Conflict", true));
+    run("Watch");
+    reply = removal.replace(removal.replacement());
+    CHECK(rejected(reply, "active_activity", "409 Conflict") && reply.text("message").find("Stop Watch before replacing") == 0);
+    CHECK(removal.peers.size() == 2 && web_admin::operations.empty());
 }
 
 // A revoked membership whose saved cleanup fails is reported failed, never
@@ -1432,7 +1453,7 @@ int main(int argc, char **argv) {
                                {"scan-refusals", scan_refusals},
                                {"removal-review", removal_review},
                                {"removal-reservation-failure", removal_reservation_failure},
-                               {"removal-update-required", removal_update_required},
+                               {"removal-running-activity", removal_running_activity},
                                {"removal-marker-failure", removal_marker_failure},
                                {"removal-success", removal_success},
                                {"removal-forget-failure", removal_forget_failure},

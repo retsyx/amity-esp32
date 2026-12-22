@@ -212,11 +212,18 @@
       "replace": "if(false){operation.status=\"failed\";operation.error=\"Membership was removed, but saved configuration cleanup failed."
     },
     {
-      "id": "update-required-unreported",
-      "check": "an old member's removal asks for its update",
+      "id": "running-activity-unnamed",
+      "check": "a removal refused for the current activity names it",
       "file": "components/web_admin/system_admin.cpp",
-      "find": "e==ESP_ERR_NOT_SUPPORTED?\"update_required\":\"removal_unavailable\"",
-      "replace": "\"removal_unavailable\""
+      "find": "if(!running.empty()){result=error(req,\"active_activity\",\"Stop \"+running+\" before removing",
+      "replace": "if(false){result=error(req,\"active_activity\",\"Stop \"+running+\" before removing"
+    },
+    {
+      "id": "unrelated-activity-named",
+      "check": "a running activity without the member's equipment is not the reason",
+      "file": "components/web_admin/system_admin.cpp",
+      "find": "if(!current||std::find(affected.begin(),affected.end(),*current)==affected.end())return {};",
+      "replace": "if(!current||affected.empty())return {};"
     },
     {
       "id": "removal-enrollment-forgotten",

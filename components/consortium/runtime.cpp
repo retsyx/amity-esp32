@@ -670,7 +670,7 @@ bool finish_retirement(Active &active){
         // The reset belongs to the exact reviewed link and boot that Remove
         // admitted, even after it commits newer local configuration.
         const auto& scope=*issued->scope;
-        if(!(active.session.scope()==scope)||!active.retiring||!active.tls->server||active.tls->authenticated!=scope.peer_id||active.peer!=scope.peer_id||
+        if(!same_removal_link(active.session.scope(),scope)||!active.retiring||!active.tls->server||active.tls->authenticated!=scope.peer_id||active.peer!=scope.peer_id||
            !original_controller(group,identity.id)||!status.authority_ready||std::any_of(group.peers.begin(),group.peers.end(),[&](const auto& peer){return peer.id==scope.peer_id;}))return false;
     }
     const auto sending=now_ms();if(sending>=until)return false;
@@ -1601,23 +1601,20 @@ esp_err_t runtime_remove_octopus(model::OctopusId id,model::MessageId request,ui
             if(!active->tls||!active->tls->server||active->peer!=id||active->cancelled||active->retiring||(!active->ready&&!active->management_ready)||!current_peer_credential(*active,group))continue;
             std::lock_guard<std::mutex> queue_guard(active->mutex);
             if(active->status.boot_id!=active->session.scope().peer_boot_id)continue;
-            if(active->refreshing||active->status.config_revision!=configuration)return ESP_ERR_INVALID_STATE;
             if(expected_target_boot&&*expected_target_boot!=active->status.boot_id)return ESP_ERR_INVALID_STATE;
             target=active;target_scope=active->session.scope();break;
         }
         next.peers.erase(found);
         if(next.joining_id==id){next.join_id={};next.joining_id={};next.join_digest.clear();next.join_hostname.clear();next.join_revision=0;}
         ++next.revision;const auto saved=without_runtime_lock(guard,[&]{return save_group(next);});if(saved!=ESP_OK)return saved;
-        // Removal is durable even if the admitted connection disappeared or
-        // synchronized while flash was busy. Never restamp its reset request
-        // onto another boot, link, or configuration scope.
+        // Removal is durable even if the admitted connection disappeared while
+        // flash was busy. Never move its reset request to another boot or link.
         const bool had_target=bool(target);
         if(target){
             const auto admitted_target=target;
             std::lock_guard<std::mutex> snapshot(admitted_target->mutex);
             if(target->cancelled||target->retiring||(!target->ready&&!target->management_ready)||
-               !(target->session.scope()==*target_scope)||target->status.boot_id!=target_scope->peer_boot_id||
-               target->refreshing||configuration!=target_scope->config_revision)target.reset();
+               !same_removal_link(target->session.scope(),*target_scope)||target->status.boot_id!=target_scope->peer_boot_id)target.reset();
         }
         group=std::move(next);status.membership_revision=group.revision;hooks=lifecycle;
         removal_operations.push_back({id,request,now+2000,target?"pending":had_target?"unconfirmed":"offline",!target,target?target_scope:std::nullopt});
