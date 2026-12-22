@@ -490,13 +490,18 @@ class ScanResult:
 
     def _matching_rows(self, components):
         distributed = any(component.dut is not self.dut for component in self.expected)
-        matches = None if distributed else _matching_devices(self.status, components)
+        # One device on two adapters of the same side repeats its whole display
+        # row. Only the typed observations then tell the adapters apart.
+        identities = [(component.name, component.direction, component.address, component.device_type)
+                      for component in self.expected]
+        repeated = len(set(identities)) != len(identities)
+        matches = None if distributed or repeated else _matching_devices(self.status, components)
         if matches is not None:
             return matches
         # Persisted equipment labels are UI presentation, not the OSD selector.
         # Only those rows need the existing config API to recover the name.
         rows = self.status.get("devices", [])
-        if not distributed and not any(isinstance(row, dict) and str(row.get("name", "")).startswith("component:") for row in rows):
+        if not distributed and not repeated and not any(isinstance(row, dict) and str(row.get("name", "")).startswith("component:") for row in rows):
             return None
         catalog = _ObservedEquipment(self.dut, self.status)
         if distributed:

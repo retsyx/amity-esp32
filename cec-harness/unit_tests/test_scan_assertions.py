@@ -92,6 +92,32 @@ class ScanAssertionTests(unittest.TestCase):
         self.result.assert_on(self.tv, self.tv.endpoint)
         self.assertEqual(len(self.result.locations), 3)
 
+    def test_one_tv_on_two_adapters_is_located_by_its_typed_observations(self):
+        twin = TvComponent(self.dut.tentacle(2, tv_input=2).front, self.tv.name)
+        assign_addresses((*self.components, twin))
+        observation = deepcopy(self.system["observations"][0])
+        for name in ("qualified_name", "runtime_address"):
+            observation[name]["tentacle_id"] = 2
+        self.system["observations"].append(observation)
+        self.rows.append({**self.rows[0], "name": native_selector(observation["qualified_name"])})
+        self.result.expected = (*self.components, twin)
+        self.result.initiators[twin.gpio] = 8
+        front = [record for record in self.result.records if record["gpio"] == self.tv.gpio]
+        records = [*self.result.records]
+        for record in front:
+            twin_record = {**record, "gpio": twin.gpio}
+            for role in ("source", "destination"):
+                if record[role] == 4:
+                    twin_record[role] = 8
+            opcode, operands = record["opcode"], bytes.fromhex(record["frame"].replace(":", ""))[2:]
+            twin_record["frame"] = Frame(twin_record["source"], twin_record["destination"], opcode, operands).raw.hex(":")
+            records.append(twin_record)
+        self.result.records = tuple(records)
+        self.assertIs(self.result.assert_contains_only(*self.components, twin), self.result)
+        for component in (self.tv, twin):
+            self.result.assert_on(component, component.endpoint)
+        self.assertEqual([location["qualified_name"]["tentacle_id"] for location in self.result.locations], [0, 2])
+
     def test_cached_matching_ui_cannot_hide_changed_wire_identity_replies(self):
         original = deepcopy(self.result.records)
         for opcode, operands in ((0x47, b"Wrong AVR"), (0x84, b"\x20\x00\x05"),

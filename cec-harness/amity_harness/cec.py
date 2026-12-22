@@ -417,7 +417,7 @@ class CecSession:
                       "timestamp", "direction", "component", "gpio", "frame", "source",
                       "destination", "opcode", "transport", "wire_timestamp_ns", "status",
                       "ok", "recipient", "recipients", "dropped", "handled_frame",
-                      "handled_timestamp_ns") if key in record})
+                      "handled_timestamp_ns", "relayed") if key in record})
 
     def __enter__(self):
         from .topology import assign_addresses
@@ -582,6 +582,90 @@ class CecSession:
         with self._lock:
             if self._error is not None:
                 raise CecError("CEC responder failed") from self._error
+
+    def fail(self, error):
+        """Fence the session after a fixture worker's failure."""
+        with self._lock:
+            if self._error is None:
+                self._error = error
+            self._stop.set()
+
+    def _change_components(self, components, gpios):
+        """Install a new component list and reclaim the affected wires. Holds the lock."""
+        # Frame delivery may be iterating the previous list while it waits for
+        # a reply's transmission, so never change that list in place.
+        self.components = components
+        try:
+            for gpio in dict.fromkeys(gpios):
+                with self._wire(gpio):
+                    self._configure(gpio)
+        except BaseException as exc:
+            # The kernel's ACK mask no longer matches the component list.
+            self.fail(exc)
+            event("cec.adapter.configure_failed", level=logging.ERROR, gpios=sorted(set(gpios)),
+                  error_type=type(exc).__name__)
+            raise
+
+    def attach(self, *components):
+        """Add addressed components to wires that this running session owns.
+
+        The kernel claims every address of an affected wire again, so the
+        wire's existing components announce themselves once more.
+        """
+        with self._lock:
+            self.assert_healthy()
+            if self._stop.is_set() or self._closing:
+                raise CecError("CEC session is stopping")
+            used = {(component.gpio, component.address.logical) for component in self.components}
+            for component in components:
+                if component._session is not None:
+                    raise CecError("Component already belongs to an active session")
+                if component.gpio not in self._backends or component.address is None:
+                    raise CecError("An attached component needs an address on a wire of this session")
+                wire = component.gpio, component.address.logical
+                if wire in used:
+                    raise CecError("Logical address collision on an isolated CEC wire")
+                used.add(wire)
+            for component in components:
+                component._session = self
+                component._active_since_ns = time.monotonic_ns()
+            self._change_components([*self.components, *components],
+                                    [component.gpio for component in components])
+
+    def detach(self, *components):
+        """Release attached components' addresses while the session runs on."""
+        with self._lock:
+            self.assert_healthy()
+            removed = {id(component) for component in components}
+            if len(removed) != len(components) or any(component not in self.components for component in components):
+                raise CecError("Component does not belong to this CEC session")
+            self._change_components([component for component in self.components if id(component) not in removed],
+                                    [component.gpio for component in components])
+            for component in components:
+                component._session = None
+
+    def relay(self, component, frame):
+        """Send a frame heard on another wire unchanged, from ``component``.
+
+        A relayed frame goes to the physical wire only. Components of this
+        session already handled it where it was first heard. Returns None once
+        the session is closing.
+        """
+        with self._lock:
+            self.assert_healthy()
+            if self._closing or self._stop.is_set():
+                return None
+            if component not in self.components or component._session is not self:
+                raise CecError("Component does not belong to this CEC session")
+            if frame.source != component.address.logical:
+                raise CecError("Component source does not match its logical address")
+            try:
+                result = self._send_on_wire(component.gpio, frame)
+            finally:
+                self._transmitted_ns = time.monotonic_ns()
+            self._record(component, "tx", frame, wire_timestamp_ns=result.timestamp_ns,
+                         status=result.status, ok=result.ok, relayed=True)
+            return result
 
     def _deliver_virtual(self, frame, recipients):
         """Synchronous delivery with normal RX hooks and bounded reply nesting."""

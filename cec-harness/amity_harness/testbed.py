@@ -32,7 +32,7 @@ _STATE_FIELDS = frozenset(("ready", "expected_boot_id", "discovery_generation", 
 _TRAFFIC_FIELDS = frozenset(("timestamp", "direction", "component", "gpio", "frame", "source",
                              "destination", "opcode", "transport", "wire_timestamp_ns", "status",
                              "ok", "recipient", "recipients", "dropped", "handled_frame",
-                             "handled_timestamp_ns"))
+                             "handled_timestamp_ns", "relayed"))
 _CONTROL_OBSERVATION_FIELDS = frozenset(("kind", "owner_ids", "wires", "since_monotonic_ns",
                                         "observation_end_monotonic_ns", "idle_receive_since_ns",
                                         "observed_frame_count", "started_monotonic_ns", "owner_boots", "checks",
