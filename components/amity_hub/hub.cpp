@@ -313,8 +313,13 @@ void Hub::resolve_device(BusSide side, uint8_t address, bool restore_route) {
     auto &devices = discovering_ ? discovery_ : devices_;
     // Python's dictionary replaces the previous record when a known OSD name
     // moves to a new logical address. Physical-address conflicts are bus local.
+    // The adapters of one Amity share its OSD name, and those without a physical
+    // address of their own report the same default, so none of them stands for
+    // another device. Dropping one for another makes its next report introduce
+    // it again, and the answers to its questions do the same to the others.
     devices.erase(std::remove_if(devices.begin(), devices.end(), [&](const Device &other) {
         if (other.bus == side && other.address == address) return false;
+        if (system::is_amity_osd_name(device.name) || system::is_amity_osd_name(other.name)) return false;
         return (!device.name.empty() && other.name == device.name && other.bus == side) ||
                (device.physical_address != 0xffff && other.bus == side && other.physical_address == device.physical_address);
     }), devices.end());

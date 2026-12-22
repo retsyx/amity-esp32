@@ -30,5 +30,7 @@ void codecs() {
     assert(!parse_name_json("{}"));
     assert((QualifiedDeviceName{port(), " Apple TV "}.valid()));
     assert((!QualifiedDeviceName{port(), "bad\nname"}.valid()));
+    for (const char* amity : {"amity", "amity2", "amity3", "amity4"}) assert(is_amity_osd_name(amity));
+    for (const char* other : {"", "Amity", "amity1", "amity5", "amity22", "amity 2", "TV"}) assert(!is_amity_osd_name(other));
 }
 int main(){codecs();std::cout<<"PASS exact equipment address codecs: stable typed IDs, adapter/side scope, OSD selectors, runtime CEC addresses and strict canonical values\n";}

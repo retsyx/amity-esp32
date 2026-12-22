@@ -94,6 +94,13 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SCENARIOS one-adapter one-adapter-hold two-adapters unreferenced-adapter roster-only reselect-after-forced-standby
             member-settings shared-after-forced-standby reboot-mid-recipe standby-after-reboot unconfigured-context dropped-equipment
             outage-keeps-activity release-before-adoption context-during-repair connection-lost-before-start)
+    amity_test(address_claim_test
+        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/address_claim_test.cpp"
+        INCLUDES ${hub_includes}
+        LIBS amity_model
+        SCENARIOS one-display display-gets-power nothing-attached plugged-in-later used-while-claiming
+            separate-displays falls-quiet isolating-adapters-fall-quiet)
+    target_compile_options(address_claim_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(activity_sequence_test
         SOURCES "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${C}/ble_remote/remote_input.cpp"
             "${C}/ble_remote/siri_remote.cpp" "${T}/activity_sequence_test.cpp"

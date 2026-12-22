@@ -74,6 +74,7 @@ struct HubService::Adapter : Transport {
     bool setting_activity=false,pacing_receive=false,emitting_key_cleanup=false;
     enum class DiscoveryPhase {Idle,ClaimBack,ScanBack,BackReplies,ClaimFront,ScanFront,FinalReplies};
     struct DiscoveryState {DiscoveryPhase phase=DiscoveryPhase::Idle;bool waiting=false,claim_only=false,claimed=false;uint8_t candidate=0,nacks=0,address=0,sides=0;int64_t deadline=0,quiet_since=0;}discovery;
+    bool front_reached=false; // The last Display-side claim poll got onto its wire.
     const system::OwnedAuthorization* executing_auth=nullptr;
     bool executing_activity_step=false;uint32_t executing_activity_instance=0;
     uint64_t received_generation=0;
@@ -96,6 +97,7 @@ struct HubService::Adapter : Transport {
     void start_discovery();
     void finish_claim(BusSide side);
     void claim_tick(BusSide side);
+    bool front_claim_waits() const;
     void begin_reply_window(bool back_side, int64_t now);
     void scan_tick(BusSide side, int64_t now);
     void discovery_tick(bool received);
@@ -1684,6 +1686,20 @@ void HubService::Adapter::finish_claim(BusSide side) {
             discovery.address = 0;
         }
     }
+// Several local adapters can share a display's CEC wire, and one timer drives
+// them all. Two polls of one address that start on the same tick are a single
+// poll to the wire: nobody acknowledges it, and both adapters would take the
+// address. So a poll waits while another local one is on its way. The second
+// of the two polls that prove an address vacant is then always alone, and it
+// finds any adapter that took the address before it.
+// An adapter whose last poll never got onto its wire may have nothing attached.
+// It does not hold up the others, since a single poll proves nothing.
+bool HubService::Adapter::front_claim_waits() const {
+        for (uint8_t id = 0; id < amity::max_tentacles; ++id)
+            if (const auto *other = owner.adapter(id); other && other != this && other->front_reached &&
+                other->discovery.phase == DiscoveryPhase::ClaimFront && other->discovery.waiting) return true;
+        return false;
+    }
 void HubService::Adapter::claim_tick(BusSide side) {
         static constexpr uint8_t back_candidates[] = {0, 14};
         static constexpr uint8_t front_candidates[] = {4, 8, 11, 12, 13};
@@ -1699,6 +1715,7 @@ void HubService::Adapter::claim_tick(BusSide side) {
             const auto result = discovery_completion.result.load(std::memory_order_acquire);
             if (result == cec::TxResult::Pending) return;
             discovery.waiting = false;
+            if (side == BusSide::Front) front_reached = result != cec::TxResult::Timeout;
             // Only two unacknowledged polls of this candidate prove vacancy.
             // Arbitration loss and wire errors advance to another candidate.
             if (result == cec::TxResult::Nack && ++discovery.nacks == 2) {
@@ -1717,6 +1734,7 @@ void HubService::Adapter::claim_tick(BusSide side) {
             }
         }
         if (discovery.candidate == count) { finish_claim(side); return; }
+        if (side == BusSide::Front && front_claim_waits()) return;
         const auto candidate = candidates[discovery.candidate];
         cec::Frame poll; poll.size = 1; poll.data[0] = (candidate << 4) | candidate;
         discovery.waiting = bus.send_async_guarded(poll, {}, discovery_completion, 1);
