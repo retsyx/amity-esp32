@@ -42,7 +42,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
     set(main_scenarios
         boot-unclaimed boot-member boot-original boot-original-unnamed-responder boot-original-without-consortium
         boot-original-unreadable boot-original-without-authority boot-original-invalid-pins
-        boot-original-hdmi-start-fails
+        boot-original-hdmi-start-fails boot-original-unreadable-configuration
+        rollback-group rollback-member-group rollback-membership rollback-configuration rollback-identity
         retire-headless retire-published retire-fence-fails retire-web-fails retire-matter-fails retire-homekit-fails
         retire-errors-ranked retire-later-errors-ranked retire-mdns-removal-fails retire-unregistered retire-in-flight
         setup-button-matter setup-button-add

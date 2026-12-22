@@ -1054,6 +1054,53 @@ void confirm_confirmed_image() {
     CHECK(amity_seam::count("esp_ota_mark_app_valid_cancel_rollback") == 0);
 }
 
+// A failed startup leaves an unconfirmed image for the previous one. Without
+// another image the call returns, and the image can still be confirmed.
+void rollback_pending_image() {
+    amity_seam::install<&esp_ota_get_running_partition>([] { return &running_partition; });
+    amity_seam::install<&esp_ota_get_state_partition>([](const esp_partition_t *partition, esp_ota_img_states_t *state) {
+        CHECK(partition == &running_partition);
+        *state = ESP_OTA_IMG_PENDING_VERIFY;
+        return ESP_OK;
+    });
+    amity_seam::install<&esp_ota_mark_app_invalid_rollback_and_reboot>([]() -> esp_err_t { throw amity_fake::Restart{}; });
+    bool restarted = false;
+    try {
+        system_services::rollback_unconfirmed_firmware();
+    } catch (const amity_fake::Restart &) {
+        restarted = true;
+    }
+    CHECK(restarted && !system_services::firmware_ready());
+    amity_seam::install<&esp_ota_mark_app_invalid_rollback_and_reboot>([] { return ESP_FAIL; });
+    amity_seam::install<&esp_ota_mark_app_valid_cancel_rollback>([] { return ESP_OK; });
+    system_services::rollback_unconfirmed_firmware();
+    CHECK(!system_services::firmware_ready() && amity_seam::count("esp_ota_mark_app_valid_cancel_rollback") == 0);
+    CHECK(amity_seam::count("esp_ota_mark_app_invalid_rollback_and_reboot") == 2);
+    CHECK(system_services::confirm_firmware() == ESP_OK && system_services::firmware_ready());
+}
+
+// An image that was confirmed before, one installed over USB, whose state may
+// be unknown, and a missing running partition never cause a rollback or a restart.
+void rollback_confirmed_image() {
+    static esp_err_t query = ESP_OK;
+    static const esp_partition_t *running = &running_partition;
+    static esp_ota_img_states_t saved = ESP_OTA_IMG_VALID;
+    amity_seam::install<&esp_ota_get_running_partition>([] { return running; });
+    amity_seam::install<&esp_ota_get_state_partition>([](const esp_partition_t *, esp_ota_img_states_t *state) {
+        *state = saved;
+        return query;
+    });
+    system_services::rollback_unconfirmed_firmware();
+    saved = ESP_OTA_IMG_UNDEFINED;
+    system_services::rollback_unconfirmed_firmware();
+    query = ESP_ERR_NOT_FOUND;
+    system_services::rollback_unconfirmed_firmware();
+    running = nullptr;
+    system_services::rollback_unconfirmed_firmware();
+    CHECK(amity_seam::count("esp_ota_get_state_partition") == 3);
+    CHECK(amity_seam::count("esp_ota_mark_app_invalid_rollback_and_reboot") == 0);
+}
+
 // A reboot comes from its own task, by default 1.5 seconds later.
 void reboot_later() {
     system_services::reboot_later();
@@ -1120,6 +1167,8 @@ int main(int argc, char **argv) {
                             {"upload-rejections", upload_rejections},
                             {"python-bundle", python_bundle},
                             {"confirm-pending-image", confirm_pending_image},
+                            {"rollback-pending-image", rollback_pending_image},
+                            {"rollback-confirmed-image", rollback_confirmed_image},
                             {"confirm-confirmed-image", confirm_confirmed_image},
                             {"reboot-later", reboot_later},
                             {"log-ring", log_ring}});

@@ -21,5 +21,6 @@ void system_services::reboot_later(uint32_t delay_ms) {
     AMITY_SEAM_AS(void (*)(uint32_t), system_services::reboot_later, delay_ms);
 }
 esp_err_t system_services::confirm_firmware() { return AMITY_SEAM(system_services::confirm_firmware); }
+void system_services::rollback_unconfirmed_firmware() { AMITY_SEAM(system_services::rollback_unconfirmed_firmware); }
 const char *system_services::boot_id() { return AMITY_SEAM(system_services::boot_id); }
 bool system_services::firmware_ready() { return AMITY_SEAM(system_services::firmware_ready); }

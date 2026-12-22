@@ -534,6 +534,8 @@ void install_boot() {
         return ESP_OK;
     });
     install<&system_services::confirm_firmware>([] { return ESP_OK; });
+    // The running image is confirmed, or no other image can start.
+    install<&system_services::rollback_unconfirmed_firmware>([] {});
     install<&web_admin::finish_configuration_activation>([] { return board.activation; });
     install<&amity::start_configuration_synchronization>([](amity::SystemControl &control) {
         CHECK(&control == &hub);
@@ -722,6 +724,7 @@ void check_boot() {
                    "amity::network_diagnostics::start", "amity::consortium::runtime_set_hardware_profile",
                    "amity::consortium::runtime_start", "esp_event_handler_register", "amity::HubService::on_change",
                    "system_services::confirm_firmware", "web_admin::finish_configuration_activation"}));
+    CHECK(count("system_services::rollback_unconfirmed_firmware") == 0);
     // The hostname handler and the coordinator authority are in place before
     // Matter starts networking.
     CHECK(ordered({"device_settings::set_hostname_handler", "amity_matter_start"}));
@@ -824,6 +827,7 @@ void boot_original_without_consortium() {
     app_main();
     CHECK(!original_interfaces_enabled.load() && tasks_named("remote_input").empty() && !registered.ip_events);
     CHECK(count("web_admin::start") == 0 && count("amity_homekit::start") == 0);
+    CHECK(count("system_services::rollback_unconfirmed_firmware") == 1 && count("system_services::confirm_firmware") == 1);
 }
 void boot_original_unreadable() {
     install_boot();
@@ -832,6 +836,7 @@ void boot_original_unreadable() {
     app_main();
     CHECK(!original_interfaces_enabled.load() && tasks_named("remote_input").empty() && !registered.ip_events);
     CHECK(board.controller == std::vector<bool>{false} && board.loads == std::vector<bool>{true});
+    CHECK(count("system_services::rollback_unconfirmed_firmware") == 1 && count("system_services::confirm_firmware") == 1);
 }
 void boot_original_without_authority() {
     install_boot();
@@ -869,6 +874,64 @@ void boot_original_hdmi_start_fails() {
     app_main();
     CHECK(board.hdmi_starts.size() == 2 && board.hdmi_starts[0].ports[7].gpio == amity::board_profile.ports[7].gpio);
     check_boot_without_hdmi();
+}
+
+// A startup that failed on what the board saved gives way to the previous
+// firmware before the page, HomeKit and the remotes start and before the image
+// is confirmed.
+void rolls_back() {
+    install<&system_services::rollback_unconfirmed_firmware>([] { throw amity_fake::Restart{}; });
+    bool restarted = false;
+    try {
+        app_main();
+    } catch (const amity_fake::Restart &) {
+        restarted = true;
+    }
+    CHECK(restarted && count("system_services::confirm_firmware") == 0);
+    CHECK(!original_interfaces_enabled.load() && tasks_named("remote_input").empty() && !registered.ip_events);
+}
+void rollback_group() {
+    install_boot();
+    original();
+    board.group_start = ESP_ERR_NO_MEM;
+    rolls_back();
+}
+void rollback_member_group() {
+    install_boot();
+    member();
+    board.group_start = ESP_ERR_INVALID_STATE;
+    rolls_back();
+}
+void rollback_membership() {
+    install_boot();
+    original();
+    board.startup_read = ESP_ERR_INVALID_SIZE;
+    rolls_back();
+}
+void unreadable_configuration() {
+    install_boot();
+    install_interfaces();
+    original();
+    install<&amity::HubService::retire_membership>([](amity::HubService &) { return ESP_OK; });
+    install<&web_admin::load>([](amity::SystemControl &, bool defer) { return defer ? ESP_OK : ESP_ERR_INVALID_STATE; });
+}
+void rollback_configuration() {
+    unreadable_configuration();
+    rolls_back();
+}
+void rollback_identity() {
+    install_boot();
+    install<&config_store::load_system_identity>([](model::OctopusId &, model::ConsortiumId &) {
+        return ESP_ERR_INVALID_STATE;
+    });
+    rolls_back();
+}
+// Without a previous image, startup continues and confirms this one.
+void boot_original_unreadable_configuration() {
+    unreadable_configuration();
+    app_main();
+    CHECK(original_interfaces_enabled.load() && count("web_admin::start") == 1);
+    CHECK(count("system_services::rollback_unconfirmed_firmware") == 1 && count("system_services::confirm_firmware") == 1);
 }
 
 // Retirement: the hub's fence, HTTPS, the administration service, Matter's
@@ -2231,6 +2294,12 @@ int main(int argc, char **argv) {
         {"boot-original-without-authority", boot_original_without_authority},
         {"boot-original-invalid-pins", boot_original_invalid_pins},
         {"boot-original-hdmi-start-fails", boot_original_hdmi_start_fails},
+        {"boot-original-unreadable-configuration", boot_original_unreadable_configuration},
+        {"rollback-group", rollback_group},
+        {"rollback-member-group", rollback_member_group},
+        {"rollback-membership", rollback_membership},
+        {"rollback-configuration", rollback_configuration},
+        {"rollback-identity", rollback_identity},
         {"retire-headless", retire_headless},
         {"retire-published", retire_published},
         {"retire-fence-fails", retire_fence_fails},

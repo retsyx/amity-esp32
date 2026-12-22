@@ -28,6 +28,9 @@ esp_err_t upload_firmware(httpd_req_t *req);
 void reboot_later();
 void reboot_later(uint32_t delay_ms);
 esp_err_t confirm_firmware();
+// For a startup that failed: restarts into the previous firmware if this image
+// is not confirmed yet. Returns when it is, or when no other image can start.
+void rollback_unconfirmed_firmware();
 // Public boot-health metadata; contains no configuration or credentials.
 const char *boot_id();
 bool firmware_ready();

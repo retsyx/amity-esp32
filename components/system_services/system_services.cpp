@@ -115,6 +115,11 @@ int capture(const char *fmt, va_list args) {
     amity::network_diagnostics::record_console_call(static_cast<uint32_t>(began/1000),static_cast<uint32_t>(elapsed/1000));
     return result;
 }
+bool confirmation_pending() {
+    esp_ota_img_states_t state;
+    const auto *running=esp_ota_get_running_partition();
+    return running && esp_ota_get_state_partition(running,&state)==ESP_OK && state==ESP_OTA_IMG_PENDING_VERIFY;
+}
 void restart_task(void *delay) { vTaskDelay(pdMS_TO_TICKS(reinterpret_cast<uintptr_t>(delay))); esp_restart(); }
 }
 void start_log_capture() {
@@ -181,13 +186,16 @@ amity::consortium::LogSnapshot log_snapshot() {
 void reboot_later(uint32_t delay_ms) { xTaskCreate(restart_task,"restart",2048,reinterpret_cast<void*>(uintptr_t(delay_ms)),3,nullptr); }
 void reboot_later() { reboot_later(1500); }
 esp_err_t confirm_firmware() {
-    esp_ota_img_states_t state;
-    const auto *running=esp_ota_get_running_partition();
     esp_err_t result=ESP_OK;
-    if (running && esp_ota_get_state_partition(running,&state)==ESP_OK && state==ESP_OTA_IMG_PENDING_VERIFY)
-        result=esp_ota_mark_app_valid_cancel_rollback();
+    if(confirmation_pending())result=esp_ota_mark_app_valid_cancel_rollback();
     if(result==ESP_OK)ready.store(true);
     return result;
+}
+void rollback_unconfirmed_firmware() {
+    if(!confirmation_pending())return;
+    ESP_LOGE("update","New firmware could not start this Amity; returning to the previous firmware");
+    const auto result=esp_ota_mark_app_invalid_rollback_and_reboot();
+    ESP_LOGE("update","Previous firmware is unavailable: %s",esp_err_to_name(result));
 }
 esp_err_t upload_firmware(httpd_req_t *req) {
     constexpr size_t header_size=sizeof(esp_image_header_t)+sizeof(esp_image_segment_header_t)+sizeof(esp_app_desc_t);

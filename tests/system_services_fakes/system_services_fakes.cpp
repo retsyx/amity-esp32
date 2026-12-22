@@ -23,6 +23,9 @@ esp_err_t esp_ota_get_state_partition(const esp_partition_t *partition, esp_ota_
     return AMITY_SEAM(esp_ota_get_state_partition, partition, ota_state);
 }
 esp_err_t esp_ota_mark_app_valid_cancel_rollback(void) { return AMITY_SEAM(esp_ota_mark_app_valid_cancel_rollback); }
+esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot(void) {
+    return AMITY_SEAM(esp_ota_mark_app_invalid_rollback_and_reboot);
+}
 
 void bootloader_random_enable(void) { AMITY_SEAM(bootloader_random_enable); }
 void bootloader_random_disable(void) { AMITY_SEAM(bootloader_random_disable); }

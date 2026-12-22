@@ -624,6 +624,7 @@ extern "C" void app_main() {
     amity::system::ConsortiumId consortium_id;
     if (config_store::load_system_identity(octopus_id, consortium_id) != ESP_OK) {
         ESP_LOGE("amity", "Stored origin/system identity needs USB recovery; CEC outputs remain passive");
+        system_services::rollback_unconfirmed_firmware();
         return;
     }
     amity::consortium::RuntimeStartup membership;
@@ -677,6 +678,10 @@ extern "C" void app_main() {
     ESP_ERROR_CHECK(amity::consortium::runtime_set_hardware_profile(hub.supported_tentacles(),hub.configured_tentacles_mask()));
     const auto group_start=amity::consortium::runtime_start(consortium_id,octopus_id,*boot,installed?installed->configuration.config_revision:1);
     if(group_start!=ESP_OK)ESP_LOGE("amity","Consortium startup failed; factory reset required. Network actuation remains unavailable");
+    // None of these needs the network. New firmware that cannot start from the
+    // saved records gives way to the previous one before the page, HomeKit and
+    // the remotes start.
+    if(membership_read!=ESP_OK||configuration_load!=ESP_OK||group_start!=ESP_OK)system_services::rollback_unconfirmed_firmware();
     if(group_start==ESP_OK){
         system_services::updates::start_group_updates(octopus_id,{
             [octopus_id](amity::system::OctopusId owner,bool maintenance){
