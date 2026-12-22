@@ -127,20 +127,13 @@ static void key_edges_follow_current_selection(){
 struct Wire final:Transport {
     struct Sent {BusSide side;uint8_t address;std::vector<uint8_t> data;};
     std::vector<Sent> sent;std::vector<BusSide> lookups;
-    bool tx_pending=false,scan_allowed=false;
+    bool tx_pending=false;
     bool send(BusSide side,uint8_t address,const uint8_t* data,size_t size)override{sent.push_back({side,address,{data,data+size}});tx_pending=true;return true;}
-    bool request_scan(BusSide side)override{lookups.push_back(side);return scan_allowed;}
+    bool request_scan(BusSide side)override{lookups.push_back(side);return false;}
     bool activity_step_pending()const override{return tx_pending;}
     void complete(){tx_pending=false;}
     size_t count(BusSide side,uint8_t address,std::initializer_list<uint8_t> data)const{return std::count_if(sent.begin(),sent.end(),[&](const auto& frame){return frame.side==side&&frame.address==address&&frame.data==std::vector<uint8_t>(data);});}
 };
-static void device(Hub& hub,BusSide side,uint8_t address,uint16_t physical,uint8_t type,const char* name){
-    hub.discovered(side,address);
-    hub.receive(side,{{static_cast<uint8_t>((address<<4)|15),0x84,static_cast<uint8_t>(physical>>8),static_cast<uint8_t>(physical),type},5});
-    cec::Frame osd;osd.data[0]=(address<<4)|(side==BusSide::Front?4:0);osd.data[1]=0x47;osd.size=2;
-    while(*name)osd.data[osd.size++]=*name++;
-    hub.receive(side,osd);
-}
 static void received_standby_is_sequential(){
     Wire wire;Hub hub(wire);hub.set_addresses(4,0);
     const cec::Frame thief{{0x8f,0x82,0x20,0},4};
@@ -154,26 +147,50 @@ static void received_standby_is_sequential(){
     wire.complete();assert(hub.receive(BusSide::Back,thief,hub.receive_step())==0);
     assert(wire.sent.size()==observed+1&&wire.lookups.empty());
 }
-static void received_switch_waits_without_repeating(){
-    Wire wire;Hub hub(wire);hub.set_addresses(4,0);
-    device(hub,BusSide::Front,0,0,0,"TV");
-    m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,owner,0,m::Side::front};
-    context.selected=true;context.display=target("TV",m::Side::front);context.switch_device=target("Wanted");context.input=3;
-    assert(hub.execute_owned(context));
-    wire.sent.clear();wire.lookups.clear();wire.scan_allowed=true;wire.complete();
-    const cec::Frame thief{{0x8f,0x82,0x20,0},4};
-    assert(hub.receive(BusSide::Back,thief)==4&&wire.count(BusSide::Back,8,{0x36})==1&&wire.lookups.empty());
-    wire.complete();assert(hub.receive(BusSide::Back,thief,hub.receive_step())==2);
-    assert(wire.lookups==std::vector<BusSide>{BusSide::Back}&&hub.receive_step()==Hub::ReceiveStep::Switch);
-    const auto suspended_step=hub.receive_step();
-    auto earlier=wire.sent;device(hub,BusSide::Back,5,0x1000,5,"Wanted");wire.sent=std::move(earlier);wire.complete();wire.scan_allowed=false;
-    assert(hub.receive(BusSide::Back,thief,suspended_step)==4&&hub.receive_step()==Hub::ReceiveStep::Announce);
-    assert(wire.count(BusSide::Back,8,{0x36})==1&&wire.count(BusSide::Back,5,{0x44,0x69,3})==1&&wire.count(BusSide::Front,15,{0x82,0x10,0})==0);
-    wire.complete();assert(hub.receive(BusSide::Back,thief,hub.receive_step())==4);
-    assert(wire.count(BusSide::Front,15,{0x82,0x10,0})==1);
-    wire.complete();assert(hub.receive(BusSide::Back,thief,hub.receive_step())==0);
+// After a theft the steps that set up the path at an activity's start run
+// again: the same ones, in the same order, each waiting for the one before. No
+// equipment is switched on and no volume is asked for.
+static void stolen_path_is_set_up_as_at_the_start(bool source_present){
+    using Kind=m::OwnedIntentKind;
+    Steps steps;ActivityHub hub(steps);bind(hub,steps);
+    assert(hub.configure_scoped({{"Watch","TV","Source","Source","Switch",3}}));
+    const auto finish=[&](auto&& advance){
+        std::vector<Kind> kinds;const auto first=steps.actions.size();
+        for(unsigned n=0;n<32;++n){advance();if(!hub.activity_pending())break;assert(steps.pending);steps.complete(hub,source_present);}
+        assert(!hub.activity_pending()&&!steps.pending);
+        for(auto i=first;i<steps.actions.size();++i)kinds.push_back(steps.actions[i].kind);
+        return kinds;
+    };
+    const auto start=[&]{hub.select_activity(0);};const auto restore=[&]{hub.restore_path();};
+    const std::vector<Kind> path=source_present?std::vector<Kind>{Kind::announce_active_source,Kind::source_input}:
+        std::vector<Kind>{Kind::announce_active_source,Kind::source_input,Kind::switch_input};
+    hub.path_stolen();assert(finish(restore).empty()); // Nothing is current.
+    auto started=finish(start);started.erase(std::remove_if(started.begin(),started.end(),[](Kind kind){return kind==Kind::power||kind==Kind::query_audio;}),started.end());
+    assert(started==path&&finish(restore).empty());
+    const auto contexts=steps.contexts.size();
+    hub.path_stolen();hub.path_stolen(); // Two adapters heard it.
+    assert(finish(restore)==path&&finish(restore).empty()&&steps.contexts.size()==contexts);
+    if(!source_present)assert(steps.actions.back().target.osd_name=="Switch"&&steps.actions.back().input==3);
+
+    // A theft while the display's step is on its way is behind the steps that
+    // follow. One after it has the path set up once more.
+    hub.path_stolen();hub.restore_path();assert(steps.actions.back().kind==Kind::announce_active_source);
+    hub.path_stolen();assert(finish(restore).size()==path.size()-1&&finish(restore).empty());
+    hub.path_stolen();hub.restore_path();steps.complete(hub);hub.restore_path();assert(steps.actions.back().kind==Kind::source_input);
+    hub.path_stolen();assert(finish(restore).size()==path.size()-2&&finish(restore)==path&&finish(restore).empty());
+
+    // The start in progress goes first.
+    assert(!hub.select_activity(0)&&steps.actions.back().kind==Kind::power);
+    hub.path_stolen();const auto actions=steps.actions.size();hub.restore_path();assert(steps.actions.size()==actions&&!hub.restoring_path());
+    steps.complete(hub);finish(start);
+    // Its path steps came after that theft.
+    assert(finish(restore).empty());
+    // A new selection does not wait for the path of the old one.
+    hub.path_stolen();hub.restore_path();assert(hub.restoring_path()&&!hub.standby());
+    hub.stop_restoring_path();assert(!hub.activity_pending());steps.pending=false;
+    drain(hub,steps,-1);assert(finish(restore).empty());
 }
 int main(){
-    activity_waits_for_each_owner_action(true);activity_waits_for_each_owner_action(false);configuration_preserves_selection_and_standby_order();shared_devices_change_power_once();key_edges_follow_current_selection();received_standby_is_sequential();received_switch_waits_without_repeating();
-    std::puts("Activity sequencing waits for each owner action, changes shared-device power once, preserves configuration and key routing, and physical source repair resumes without repeated frames");
+    activity_waits_for_each_owner_action(true);activity_waits_for_each_owner_action(false);configuration_preserves_selection_and_standby_order();shared_devices_change_power_once();key_edges_follow_current_selection();received_standby_is_sequential();for(bool source_present:{true,false})stolen_path_is_set_up_as_at_the_start(source_present);
+    std::puts("Activity sequencing waits for each owner action, changes shared-device power once, preserves configuration and key routing, and a stolen path is set up again by the steps of the start");
 }

@@ -68,6 +68,22 @@ public:
     virtual bool activity_step_pending() const { return false; }
     // Fence queued wire work before an endpoint can identify another appliance.
     virtual void invalidate_binding(BusSide, uint8_t) {}
+    // Something else took over a wire on the current activity's path. Its
+    // owner sets the path up again.
+    virtual void path_stolen() {}
+    // This Amity decides which activity is current. Any other one may still
+    // have to learn of a new one.
+    virtual bool decides_activity() const { return true; }
+    // It is connected to the one that decides.
+    virtual bool follows_main() const { return false; }
+    // Another adapter of this Amity has this address and HDMI input.
+    virtual bool own_adapter(uint8_t, uint16_t) const { return false; }
+    // Another adapter reaches the current source through this side's wire.
+    virtual bool hears_source(BusSide) const { return false; }
+    // The same for what the activity's picture or sound goes through.
+    virtual bool hears_switch(BusSide) const { return false; }
+    // Another adapter of this Amity knows the current source at this HDMI input.
+    virtual bool knows_source_at(uint16_t) const { return false; }
 };
 // One adapter's device resolver and CEC translation, called by its owner task.
 class Hub {
@@ -89,13 +105,18 @@ public:
     static const Recipient& audio_recipient(const Recipient& audio,const Recipient& display){
         return audio?audio:display;
     }
+    // What passes the picture or sound on. Without a source or switch, the
+    // activity is what its audio device plays.
+    static const Recipient& switch_of(const system::OwnedIntent& intent){
+        return intent.switch_device||intent.source?intent.switch_device:intent.audio;
+    }
     uint8_t translated_key(uint8_t key) const;
     bool transmit_key(const Device&,uint8_t mapped,bool audio);
     bool transmit_release(const Device&,bool audio);
     void key_released(bool audio);
     void owner_audio_held(bool held){owner_audio_held_=held;}
     void tick(uint64_t now_us);
-    enum class ReceiveStep : uint8_t { Frame, Input, Switch, Announce, ForceBack, Done };
+    enum class ReceiveStep : uint8_t { Frame, Input, ForceBack, Done };
     uint8_t receive(BusSide side, const cec::Frame &frame, ReceiveStep step = ReceiveStep::Frame);
     ReceiveStep receive_step() const { return receive_step_; }
     // Learn a new peer and ask for its full identity. `reported` is the
@@ -117,6 +138,8 @@ public:
     Device *find_device(const std::string &name, std::optional<BusSide> side = {});
     bool update_observation(system::OwnedAdapterSnapshot&)const;
     uint16_t front_physical_address()const{return physical_;}
+    uint16_t source_input()const{return source_at_.physical;}
+    void source_not_found(){source_missing_=true;}
     uint32_t activity_generation() const { return activity_generation_; }
 private:
     BusSide lookup_side(const std::string &name) const;
@@ -129,7 +152,12 @@ private:
     bool power(const Device &device, bool on);
     void active_source();
     void identity(BusSide side, const cec::Frame &frame);
-    void source_thief(const cec::Frame&);
+    bool select_source(const Device& source);
+    bool from_source(BusSide side, const std::string& name, uint16_t physical);
+    bool passes_on(BusSide side, const std::string& name, uint16_t physical) const;
+    void source_is_at(BusSide side, uint16_t physical);
+    void input_selected(BusSide side, uint16_t physical);
+    void source_thief(BusSide side, uint8_t address);
     void address_reported(uint8_t from, bool scanned = false);
     uint8_t nearest_told() const;
     bool apply_default();
@@ -142,6 +170,26 @@ private:
     std::string osd_name_ = system::amity_osd_name();
     uint64_t owned_generation_ = 1;
     std::optional<BusSide> owner_source_side_, owner_audio_side_;
+    // The current source is reached through another Amity. This adapter
+    // selects an input of the switch ahead of it, not of its own display.
+    bool source_elsewhere_ = false, selects_upstream_ = false;
+    // The HDMI input that this adapter selected for the current source, or where
+    // it last heard it. The activity's own lookup may have found no source.
+    struct SourceAt { BusSide side = BusSide::Back; uint16_t physical = 0xffff; } source_at_;
+    bool source_missing_ = false;
+    // The HDMI input that another adapter last asked for on each side, how
+    // often since this activity began, whether it is an added Amity's, and how
+    // often in a row this adapter took the input back from it.
+    struct AskedFor { uint16_t physical = 0xffff; unsigned times = 0; bool added = false; uint8_t taken_back = 0; uint64_t at = 0; };
+    std::array<AskedFor, 2> asked_for_;
+    // Whoever is asked to change its input answers within this time.
+    static constexpr uint64_t answer_time_us = 5000000;
+    // The HDMI input that an adapter last selected for the activity on each side.
+    struct SelectedInput { uint16_t physical = 0xffff; uint64_t at = 0; };
+    std::array<SelectedInput, 2> selected_input_;
+    // See switch_of(). Its side, if the activity knows it through this adapter.
+    std::string switch_name_;
+    std::optional<BusSide> switch_side_;
     Activity context_;
     std::vector<Device> devices_;
     std::vector<Device> discovery_;
@@ -173,6 +221,7 @@ private:
     struct Neighbor {
         enum class Name : uint8_t { Unknown, Amity, Other } name = Name::Unknown;
         uint16_t physical_address = 0xffff;
+        bool added = false; // An Amity other than the main.
     };
     Neighbor neighbors_[2][15];
     bool audio_status_known_ = false, muted_ = false;
@@ -210,7 +259,15 @@ public:
     // Handed on, the next selection decides about it instead.
     bool standby_remembered(const system::QualifiedDeviceName& name)const{return remembered(name)!=nullptr;}
     void hand_on(const system::QualifiedDeviceName& name);
-    void cancel_activity(){activity_execution_.reset();next_owned_generation_.reset();next_aliases_.clear();}
+    void cancel_activity(){activity_execution_.reset();next_owned_generation_.reset();next_aliases_.clear();path_stolen_=false;}
+    // Another source took over a wire on the current activity's path. The
+    // steps that set the path up at its start run again, after any start in
+    // progress and without its power commands. Each call takes them further.
+    void path_stolen(){path_stolen_=true;}
+    void restore_path();
+    bool restoring_path()const{return activity_execution_&&activity_execution_->path_only;}
+    // Whatever changes the activity or its names comes first.
+    void stop_restoring_path(){if(restoring_path()){activity_execution_.reset();path_stolen_=true;}}
     // Nothing is current any more; the next selection starts from no activity.
     void clear_selection(){left_on_.clear();if(selected_>=0){selected_=-1;++activity_generation_;}}
     Snapshot snapshot() const;
@@ -229,7 +286,7 @@ private:
     bool owned(system::OwnedIntentKind, const std::string&, bool on = false, uint8_t value = 0);
     struct ActivityExecution;
     void choose_standby(ActivityExecution&, const std::vector<system::EquipmentAlias>& aliases);
-    bool publish_owned_context(bool source_changed);
+    bool publish_owned_context(bool source_changed, const std::vector<system::EquipmentAlias>& aliases);
     Transport &transport_;
     std::vector<system::ScopedSelector> scoped_selectors_;
     OwnedDispatcher owned_sender_ = [](system::OwnedIntent&){return system::OwnedDispatchResult{};};
@@ -251,10 +308,11 @@ private:
     struct ActivityExecution {
         enum class Step { Release, Off, On, Source, Switch, Announce, Audio, ForceOwned, Finish };
         Activity before,after;std::vector<std::string> before_names,after_names;std::vector<system::QualifiedDeviceName> standby;std::vector<LeftOn> was_left_on;
-        int target=-1;size_t cursor=0;Step step=Step::Off;bool repair=false,waiting_tx=false,source_started=false,source_done=false,switch_started=false,switch_done=false;
+        int target=-1;size_t cursor=0;Step step=Step::Off;bool repair=false,path_only=false,waiting_tx=false,source_started=false,source_done=false,switch_started=false,switch_done=false;
         std::optional<bool> source_present;system::AdmissionCode switch_result=system::AdmissionCode::accepted;std::vector<system::CecPortRef> force_ports;
     };
     std::optional<ActivityExecution> activity_execution_;
+    bool path_stolen_ = false; // Since its first announcement last went out.
     int selected_ = -1;
     uint32_t activity_generation_ = 0;
     bool audio_status_known_ = false, muted_ = false;

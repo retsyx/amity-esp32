@@ -79,7 +79,9 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SCENARIOS settings-commit ipc-full ipc-slots fifo-full-drop display-other-adapter source-other-adapter reaction-frame
             authority-loss authority-kept lookup-waiter-first lookup-step-first route-policy audio-key-released audio-key-held
             audio-key-held-deferred press-lookup-keys press-lookup-repair press-lookup-selection
-            lookup-choice-same lookup-choice-other lookup-choice-no-source lookup-choice-off lookup-choice-repair)
+            lookup-choice-same lookup-choice-other lookup-choice-no-source lookup-choice-off lookup-choice-repair
+            stolen-path-lookup-nothing stolen-path-lookup-theft stolen-path-lookup-configuration
+            stolen-path-lookup-selection stolen-path-lookup-off stolen-path-behind-a-choice)
     amity_test(source_policy_wire_test
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/source_policy_wire_test.cpp"
         INCLUDES ${hub_includes}
@@ -93,6 +95,17 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         LIBS amity_model
         SCENARIOS start off held-volume another-tv)
     target_compile_options(scan_command_test PRIVATE -O2) # Minutes of modelled wire time.
+    amity_test(source_theft_wire_test
+        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/source_theft_wire_test.cpp"
+        INCLUDES ${hub_includes}
+        LIBS amity_model
+        SCENARIOS one-theft repeated-theft two-thieves adapters-without-names source-heard-twice display-is-the-switch
+            switch-ahead-of-an-adapter same-name-on-another-wire display-shows-something-else
+            displays-on-one-receiver adapter-takes-over-an-address two-players-on-one-input receiver-announces-itself
+            switch-box-announces-itself display-on-the-receivers-line player-with-something-behind-it during-a-start
+            quick-second-choice during-a-scan while-off selection-arrives-late member-is-out-of-reach
+            one-of-two-members-is-lost thief-after-a-request main-restarts-before-a-choice)
+    target_compile_options(source_theft_wire_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(main_reboot_member_test
         SOURCES "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/main_reboot_member_test.cpp"
         INCLUDES ${hub_includes}

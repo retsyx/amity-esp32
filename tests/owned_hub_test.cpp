@@ -827,6 +827,8 @@ static void transmission_only_rx_does_not_block_a_ready_lookup(){
     assert(fixture_start(hub,profile)==ESP_OK&&hub.bind_owned_controller(controller,1,controller_boot)==ESP_OK);fixture_finish_discovery(hub);
     m::OwnedAuthorization auth{controller,controller_boot,boot,link,1,0};
     m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.generation=1;context.selected=true;context.source=named(member,m::Side::back,"Source");context.audio=named(member,m::Side::back,"Source",1);assert(hub.submit_owned(context,auth));
+    // The activity's own steps select its source's input.
+    m::OwnedIntent route=context;route.kind=m::OwnedIntentKind::source_input;route.target=*context.source;assert(hub.submit_owned(route,auth));run_idle(2);
     fixture_tick=0;fixture_time+=130000000;fixture_async_autocomplete=false;fixture_sent.clear();
     // This real source-theft caller sends its directed Standby first and then
     // waits only for that transmission before restoring the selected input.
@@ -1077,14 +1079,15 @@ static void source_theft_switch_repair_preserves_audio_hold(){
     fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;
     HubService hub;hub.set_system_identity(group,member);hub.set_boot_identity(boot);hub.set_coordinator_authority(false);assert(fixture_start(hub,1,2)==ESP_OK&&hub.bind_owned_controller(controller,1,controller_boot)==ESP_OK);fixture_finish_discovery(hub);
     m::OwnedAuthorization auth{controller,controller_boot,boot,link,1,0};
-    m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.generation=1;context.selected=true;context.display=named(member,m::Side::front,"TV");context.audio=context.switch_device=named(member,m::Side::back,"Source");context.input=3;assert(hub.submit_owned(context,auth));
+    m::OwnedIntent activity;activity.kind=m::OwnedIntentKind::activity;activity.target.port={group,member,0,m::Side::front};activity.generation=1;activity.config_revision=1;activity.selected=true;activity.display=named(member,m::Side::front,"TV");activity.audio=activity.switch_device=named(member,m::Side::back,"Source");activity.input=3;assert(hub.submit_owned(activity,auth));
+    for(unsigned pass=0;pass<32&&(!pass||hub.activity_setup_in_progress());++pass)run_idle(1);
     auto edge=[&](bool down){m::OwnedIntent input;input.kind=m::OwnedIntentKind::key_edges;input.target.port={group,member,0,m::Side::front};input.generation=1;input.edges[0]={0x41,down};input.edge_count=1;return hub.submit_key_edges(input.edges,input.edge_count,input.generation,auth.link_id,auth.deadline_ms);};
     const auto count=[](uint8_t opcode,uint8_t key=0){return std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){return tx.gpio==2&&tx.frame.destination()==4&&tx.frame.size>1&&tx.frame.data[1]==opcode&&(opcode!=0x44||(tx.frame.size>2&&tx.frame.data[2]==key));});};
     fixture_tick=0;fixture_async_autocomplete=false;fixture_sent.clear();assert(edge(true)&&count(0x44,0x41)==1);run_idle(1);
     fixture_incoming.push_back({2,{{0x8f,0x82,0x20,0},4}});run_idle(2);
-    // Complete this owner's directed Standby; the independent held audio
-    // press can remain outstanding while original switch repair proceeds.
-    for(unsigned pass=0;pass<8&&!count(0x44,0x69);++pass){fixture_complete_next(cec::TxResult::Success,2);run_idle(1);}
+    // The display is selected again, then the switch input. The held audio
+    // press is independent and can remain outstanding meanwhile.
+    for(unsigned pass=0;pass<8&&!count(0x44,0x69);++pass){fixture_complete_next(cec::TxResult::Success,1);run_idle(1);}
     if(count(0x44,0x69)!=1||count(0x45))std::fprintf(stderr,"audio hold switch repair: input=%td releases=%td\n",count(0x44,0x69),count(0x45));
     assert(count(0x44,0x69)==1&&count(0x45)==0);
     assert(edge(false)&&count(0x45)==1);fixture_complete_all();fixture_async_autocomplete=true;run_idle(4);fixture_tick=100000;

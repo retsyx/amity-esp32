@@ -32,6 +32,8 @@ inline int submission_gap_us=25;
 inline void completed(const Port&,const cec::Frame&,cec::TxResult);
 // Until then a board's timer does not tick, and its pins stay as they are.
 inline std::array<int64_t,5> timer_held_until{};
+// Messages one of the Amities' connections misses.
+inline bool (*missed)(int gpio,const cec::Frame&)=nullptr;
 
 // Bus::Impl::service() without its queues' memory management.
 inline void service(Port& p){
@@ -84,6 +86,8 @@ inline const auto group=identity<m::ConsortiumId>('1');
 struct Device {
     std::string name;uint8_t address;uint16_t physical;uint8_t type;uint32_t vendor=0x10;
     bool on=false,answers_name=true;
+    bool answers_route=false; // Wakes and announces itself when Set Stream Path selects it.
+    unsigned speaks_after=0;  // A switch or display that announces itself after these, for an input of its own.
     unsigned standbys=0,power_ons=0;
     std::shared_ptr<Port> port=std::make_shared<Port>();
 };
@@ -108,6 +112,12 @@ inline cec::Frame frame(std::initializer_list<uint8_t> bytes){cec::Frame out;for
 inline cec::Frame physical_report(const Device& d){return frame({static_cast<uint8_t>(d.address<<4|15),0x84,static_cast<uint8_t>(d.physical>>8),static_cast<uint8_t>(d.physical),d.type});}
 inline cec::Frame active_source(uint8_t address,uint16_t physical){return frame({static_cast<uint8_t>(address<<4|15),0x82,static_cast<uint8_t>(physical>>8),static_cast<uint8_t>(physical)});}
 
+enum {set_stream_path=1,input_command=2,active_source_heard=4};
+inline bool input_of_device(const Device& device,uint16_t physical){
+    if(!device.physical)return physical!=0;
+    uint16_t own=0xffff;while(!(device.physical&~static_cast<uint16_t>(own<<4)&own))own=static_cast<uint16_t>(own<<4);
+    return physical!=device.physical&&(physical&own)==device.physical;
+}
 inline void attached(const Device& device){device.port->address=device.address;device.port->engine.set_address(device.address);}
 inline void say(const Device& device,const cec::Frame& frame){replies.push_back({fixture_time+random(3000,40000),device.port,frame});}
 inline void hear(Line& line,Device& device,const cec::Frame& heard){
@@ -116,6 +126,10 @@ inline void hear(Line& line,Device& device,const cec::Frame& heard){
     if(op==0x36){device.on=false;++device.standbys;}
     if(op==0x04||(op==0x44&&heard.data[2]==0x6d)){device.on=true;++device.power_ons;}
     if(op==0x44&&heard.data[2]==0x69)line.route=static_cast<uint16_t>(device.physical|heard.data[3]<<8);
+    if(op==0x86&&device.answers_route&&heard.data[2]==device.physical>>8&&heard.data[3]==(device.physical&255)){device.on=true;say(device,active_source(device.address,device.physical));}
+    const auto input=heard.size>=4?static_cast<uint16_t>(heard.data[2]<<8|heard.data[3]):device.physical;
+    if((op==0x86&&(device.speaks_after&set_stream_path)&&input_of_device(device,input))||(op==0x44&&heard.data[2]==0x69&&(device.speaks_after&input_command))||
+       (op==0x82&&(device.speaks_after&active_source_heard)&&input_of_device(device,input)))say(device,active_source(device.address,device.physical));
     if(heard.destination()==15)return;
     if(op==0x83)say(device,physical_report(device));
     if(op==0x46&&device.answers_name){auto reply=frame({static_cast<uint8_t>(device.address<<4|heard.source()),0x47});for(const char c:device.name)reply.data[reply.size++]=static_cast<uint8_t>(c);say(device,reply);}
@@ -128,7 +142,9 @@ inline void completed(const Port& port,const cec::Frame& sent,cec::TxResult resu
             std::any_of(line.devices.begin(),line.devices.end(),[&](const Device& d){return d.port.get()==&port;});
         if(!here)continue;
         passed.push_back({fixture_time,static_cast<size_t>(&line-lines.data()),port.gpio,sent});
-        if(sent.data[1]==0x82||sent.data[1]==0x86)line.route=static_cast<uint16_t>(sent.data[2]<<8|sent.data[3]);
+        // Such a switch stays on the input it was told.
+        const bool own=sent.data[1]==0x82&&std::any_of(line.devices.begin(),line.devices.end(),[&](const Device& d){return d.port.get()==&port&&d.speaks_after;});
+        if(!own&&(sent.data[1]==0x82||sent.data[1]==0x86))line.route=static_cast<uint16_t>(sent.data[2]<<8|sent.data[3]);
     }
 }
 // A board's timer ticks every 50 us, and each board has its own phase. Every
@@ -143,7 +159,7 @@ inline void tick(){
         if(port.service_at>=0&&port.service_at<=fixture_time){port.service_at=-1;service(port);}
         if(port.board!=board||(port.gpio&&fixture_time<timer_held_until[static_cast<size_t>(board)]))return;
         outputs.push_back({&port,port.engine.tick(static_cast<uint64_t>(fixture_time),!low)});
-        cec::Frame heard;if(port.engine.take_received(heard)){if(device)hear(*line,*device,heard);else if(port.received.size()<32)port.received.push_back(heard);}
+        cec::Frame heard;if(port.engine.take_received(heard)){if(device)hear(*line,*device,heard);else if(!(missed&&missed(port.gpio,heard))&&port.received.size()<32)port.received.push_back(heard);}
         if(const auto result=port.engine.take_result();result!=cec::TxResult::Pending){port.result=result;port.service_at=fixture_time+25;}
     };
     static std::vector<Port*> wired;wired.clear();
@@ -172,6 +188,7 @@ inline bool quiet(){
 struct Amity {
     amity::HubService hub;FakeTask* task=nullptr;m::OctopusId id;m::BootId boot;int64_t next_pass=0;
     std::vector<std::pair<int,int>> adapters;
+    bool follows=false,reached=true; // Of the further ones: gets the activities, and is connected.
     // Each pair is one adapter's Display-side and Source-side GPIO.
     // The first is the main. It named the others when they were added.
     Amity(m::OctopusId owner,m::BootId started,std::vector<std::pair<int,int>> wired,unsigned number):id(owner),boot(started),adapters(std::move(wired)){
@@ -191,7 +208,7 @@ struct Amity {
 // can start in either order.
 struct Theater {
     std::unique_ptr<Amity> main,member;
-    std::vector<std::unique_ptr<Amity>> others; // More added Amities, which only share the wires.
+    std::vector<std::unique_ptr<Amity>> others; // More added Amities. Most only share the wires.
     int64_t link_delay_us=10000;bool linked=true;
     m::LinkId link=identity<m::LinkId>('6');uint64_t revision=1;
     const m::OctopusId main_id=identity<m::OctopusId>('2'),member_id=identity<m::OctopusId>('3');
@@ -214,11 +231,15 @@ struct Theater {
         member->hub.set_owned_observer([this](const auto& report){if(linked&&main)reports.push_back({fixture_time+link_delay_us,report});});
         assert(member->hub.bind_owned_controller(main_id,revision,main_boot)==ESP_OK);
     }
-    void add_other(std::vector<std::pair<int,int>> adapters,unsigned number){
+    Amity& add_other(std::vector<std::pair<int,int>> adapters,unsigned number,bool follows=false){
         const auto digit=static_cast<char>('a'+others.size());
         others.push_back(std::make_unique<Amity>(identity<m::OctopusId>(digit),identity<m::BootId>(digit),adapters,number));
-        assert(others.back()->hub.bind_owned_controller(main_id,revision,main_boot)==ESP_OK);
+        auto& other=*others.back();other.follows=follows;
+        if(follows)other.hub.set_owned_observer([this,&other](const auto& report){if(other.reached&&main)reports.push_back({fixture_time+link_delay_us,report});});
+        assert(other.hub.bind_owned_controller(main_id,revision,main_boot)==ESP_OK);
+        return other;
     }
+    Amity* follower(m::OctopusId id){for(auto& other:others)if(other->follows&&other->id==id)return other.get();return nullptr;}
     void report_member(){for(const auto& report:member->hub.owned_snapshots())if(report.owner==member_id)reports.push_back({fixture_time+link_delay_us,report});}
     void step(int64_t until){
         auto next=until;
@@ -231,8 +252,9 @@ struct Theater {
         tick();
         while(!deliveries.empty()&&deliveries.front().due<=fixture_time){
             const auto intent=deliveries.front().intent;deliveries.pop_front();
-            const m::OwnedAuthorization auth{main_id,main_boot,member_boot,link,revision,0};
-            latest_task=member->task;assert(member->hub.submit_owned(intent,auth,0));
+            auto* other=follower(intent.target.port.octopus_id);auto& to=other?*other:*member;
+            const m::OwnedAuthorization auth{main_id,main_boot,to.boot,link,revision,0};
+            latest_task=to.task;assert(to.hub.submit_owned(intent,auth,0));
         }
         while(!reports.empty()&&reports.front().due<=fixture_time){assert(main->hub.update_owned_snapshot(reports.front().report));reports.pop_front();}
         const auto pass=[](Amity* amity){if(amity&&amity->next_pass<=fixture_time){latest_task=amity->task;run_idle(1);amity->next_pass=fixture_time+10000;}};
@@ -249,8 +271,10 @@ struct Theater {
         latest_task=main->task;
         // Every activity goes to every Amity, whether or not it uses its equipment.
         std::vector<m::OctopusId> owners{main_id};if(member)owners.push_back(member_id);
+        for(const auto& other:others)if(other->follows)owners.push_back(other->id);
         assert(main->hub.configure_scoped(std::move(activities),std::move(selectors),[this](const m::OwnedIntent& intent){
-            if(!linked)return false;
+            const auto* other=follower(intent.target.port.octopus_id);
+            if(other?!other->reached:!linked)return false;
             deliveries.push_back({fixture_time+link_delay_us,intent});return true;
         },main_id,revision,{},1,std::move(owners))==ESP_OK);
     }
@@ -275,6 +299,14 @@ struct Theater {
         latest_task=member->task;assert(member->hub.fence_owned(main_id,link));
         latest_task=main->task;assert(main->hub.fence_owned(member_id,link));
         for(auto report:main->hub.owned_snapshots())if(report.owner==member_id){
+            report.ready=report.discovering=false;report.devices.clear();assert(main->hub.update_owned_snapshot(std::move(report)));
+        }
+        run_ms(100);
+    }
+    void lose(Amity& other){
+        other.reached=false;latest_task=other.task;assert(other.hub.fence_owned(main_id,link));
+        latest_task=main->task;assert(main->hub.fence_owned(other.id,link));
+        for(auto report:main->hub.owned_snapshots())if(report.owner==other.id){
             report.ready=report.discovering=false;report.devices.clear();assert(main->hub.update_owned_snapshot(std::move(report)));
         }
         run_ms(100);

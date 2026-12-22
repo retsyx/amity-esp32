@@ -1,5 +1,6 @@
 // Copyright 2026. SPDX-License-Identifier: GPL-3.0-or-later
 #include "cec_hub_fixture.hpp"
+#include <utility>
 
 using namespace amity;
 namespace m=amity::system;
@@ -14,7 +15,15 @@ static m::QualifiedDeviceName name(m::OctopusId owner,m::Side side,const char* o
 static cec::Frame active(uint8_t address){return {{static_cast<uint8_t>((address<<4)|15),0x82,static_cast<uint8_t>(address==4?0x10:address==8?0x20:0x30),0},4};}
 struct Wire:Transport {
     struct Item{BusSide side;uint8_t destination;std::vector<uint8_t> data;};
-    std::vector<Item> sent;
+    std::vector<Item> sent;unsigned stolen=0;bool decides=true,follows=false;
+    uint16_t selected=0xffff; // By another adapter, for the source.
+    bool hears=false,hears_the_switch=false;
+    void path_stolen()override{++stolen;}
+    bool knows_source_at(uint16_t physical)const override{return physical==selected;}
+    bool hears_source(BusSide side)const override{return hears&&side==BusSide::Back;}
+    bool hears_switch(BusSide side)const override{return hears_the_switch&&side==BusSide::Back;}
+    bool decides_activity()const override{return decides;}
+    bool follows_main()const override{return follows;}
     bool send(BusSide side,uint8_t destination,const uint8_t* data,size_t size)override{sent.push_back({side,destination,{data,data+size}});return true;}
 };
 static void device(Hub& hub,BusSide side,uint8_t address,const char* osd){
@@ -24,8 +33,10 @@ static void device(Hub& hub,BusSide side,uint8_t address,const char* osd){
     while(*osd)label.data[label.size++]=static_cast<uint8_t>(*osd++);
     hub.receive(side,label);
 }
-static void one_standby(const Wire& wire,uint8_t destination){
-    assert(wire.sent.size()==1&&wire.sent[0].side==BusSide::Back&&wire.sent[0].destination==destination&&wire.sent[0].data==std::vector<uint8_t>{0x36});
+// The thief goes to Standby, and its adapter leaves the rest to the steps that
+// set up the activity's path.
+static void one_standby(Wire& wire,uint8_t destination){
+    assert(std::exchange(wire.stolen,0)==1&&wire.sent.size()==1&&wire.sent[0].side==BusSide::Back&&wire.sent[0].destination==destination&&wire.sent[0].data==std::vector<uint8_t>{0x36});
 }
 static void context_source_comparison(){
     Wire wire;Hub hub(wire);hub.set_addresses(4,0);
@@ -33,13 +44,11 @@ static void context_source_comparison(){
     device(hub,BusSide::Front,8,"Front Source");
     m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.selected=true;
     context.source=name(member,m::Side::back,"Source");assert(hub.execute_owned(context));wire.sent.clear();
-    hub.receive(BusSide::Back,active(8));
-    assert(wire.sent.size()==2&&wire.sent[0].destination==8&&wire.sent[0].data==std::vector<uint8_t>{0x36});
-    assert(wire.sent[1].side==BusSide::Back&&wire.sent[1].destination==15&&wire.sent[1].data==std::vector<uint8_t>({0x86,0x10,0}));
-    wire.sent.clear();hub.receive(BusSide::Back,active(4));assert(wire.sent.empty());
+    hub.receive(BusSide::Back,active(8));one_standby(wire,8);
+    wire.sent.clear();hub.receive(BusSide::Back,active(4));assert(wire.sent.empty()&&!wire.stolen);
 
     // Equal OSD and logical address cannot make a source on another owner or
-    // adapter match this wire's source. No other wire's input needs repair.
+    // adapter match this wire's source.
     for(const auto& source:{name(controller,m::Side::back,"Source"),name(member,m::Side::back,"Source",1)}){
         context.source=source;assert(hub.execute_owned(context));wire.sent.clear();hub.receive(BusSide::Back,active(4));one_standby(wire,4);
         // Repair keeps the context selected: a repeated theft is repaired the same way.
@@ -49,31 +58,152 @@ static void context_source_comparison(){
     wire.sent.clear();hub.receive(BusSide::Back,active(8));one_standby(wire,8);
     context.source=name(member,m::Side::back,"Source");assert(hub.execute_owned(context));
     wire.sent.clear();hub.receive(BusSide::Back,active(4));assert(wire.sent.empty());
-    hub.receive(BusSide::Back,active(8));assert(wire.sent.size()==2&&wire.sent[1].data[0]==0x86);
-    // Preserve the original configured-but-unresolved local-source no-op.
-    context.source=name(member,m::Side::back,"Missing");assert(hub.execute_owned(context));
+    hub.receive(BusSide::Back,active(8));one_standby(wire,8);
+    // Preserve the original configured-but-unresolved local-source no-op. The
+    // activity itself looked the source up.
+    context.source=name(member,m::Side::back,"Missing");assert(hub.execute_owned(context));hub.source_not_found();
     wire.sent.clear();hub.receive(BusSide::Back,active(4));assert(wire.sent.empty());
-    context.source=name(member,m::Side::front,"Missing");assert(hub.execute_owned(context));
-    wire.sent.clear();hub.receive(BusSide::Back,active(8));assert(wire.sent.empty());
+    context.source=name(member,m::Side::front,"Missing");assert(hub.execute_owned(context));hub.source_not_found();
+    wire.sent.clear();hub.receive(BusSide::Back,active(8));assert(wire.sent.empty()&&!wire.stolen);
     // A real, short OSD name sharing the reserved prefix remains ordinary.
     device(hub,BusSide::Back,11,"@foreign:Foo");context.source=name(member,m::Side::back,"@foreign:Foo");assert(hub.execute_owned(context));
-    wire.sent.clear();hub.receive(BusSide::Back,active(11));assert(wire.sent.empty());
-    // Empty source retains original explicit-input fallback when local.
+    wire.sent.clear();hub.receive(BusSide::Back,active(11));assert(wire.sent.empty()&&!wire.stolen);
+    // Without a source every announcement is another's, wherever the display
+    // and the switch are.
     context.source.reset();context.switch_device=name(member,m::Side::back,"Source");context.input=3;context.display=name(member,m::Side::front,"TV");assert(hub.execute_owned(context));
-    wire.sent.clear();hub.receive(BusSide::Back,active(8));
-    assert(wire.sent.size()==4&&wire.sent[0].data==std::vector<uint8_t>{0x36}&&wire.sent[1].data==std::vector<uint8_t>({0x44,0x69,3})&&wire.sent[2].data==std::vector<uint8_t>{0x45}&&wire.sent[3].side==BusSide::Front&&wire.sent[3].data[0]==0x82);
-    // Only the display's own adapter claims it, as when an activity starts.
-    // One that holds just the switch restores its input; any other adapter's
-    // wire has nothing to restore.
+    wire.sent.clear();hub.receive(BusSide::Back,active(8));one_standby(wire,8);
     for(const auto& display:std::vector<std::optional<m::QualifiedDeviceName>>{std::nullopt,name(controller,m::Side::front,"TV"),name(member,m::Side::front,"TV",1)}){
         context.display=display;context.switch_device=name(member,m::Side::back,"Source");assert(hub.execute_owned(context));
-        wire.sent.clear();hub.receive(BusSide::Back,active(8));
-        assert(wire.sent.size()==3&&wire.sent[0].data==std::vector<uint8_t>{0x36}&&wire.sent[1].data==std::vector<uint8_t>({0x44,0x69,3})&&wire.sent[2].data==std::vector<uint8_t>{0x45});
+        wire.sent.clear();hub.receive(BusSide::Back,active(8));one_standby(wire,8);
         context.switch_device=name(controller,m::Side::back,"Source");assert(hub.execute_owned(context));
         wire.sent.clear();hub.receive(BusSide::Back,active(8));one_standby(wire,8);
     }
     context.selected=false;assert(hub.execute_owned(context));wire.sent.clear();hub.receive(BusSide::Back,active(4));
-    assert(wire.sent.size()==2&&wire.sent[0].side==BusSide::Front&&wire.sent[1].side==BusSide::Back&&wire.sent[0].destination==15&&wire.sent[1].destination==15&&wire.sent[0].data==std::vector<uint8_t>{0x36}&&wire.sent[1].data==std::vector<uint8_t>{0x36});
+    assert(!wire.stolen&&wire.sent.size()==2&&wire.sent[0].side==BusSide::Front&&wire.sent[1].side==BusSide::Back&&wire.sent[0].destination==15&&wire.sent[1].destination==15&&wire.sent[0].data==std::vector<uint8_t>{0x36}&&wire.sent[1].data==std::vector<uint8_t>{0x36});
+}
+
+// The activity's own lookup tells where the source is. At that input it needs
+// no name, and any address will do. Elsewhere only its name identifies it.
+static void source_input_comparison(){
+    Wire wire;Hub hub(wire);hub.set_addresses(4,0);
+    device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,8,"Other");
+    const auto at=[](uint8_t address,uint8_t input){return cec::Frame{{static_cast<uint8_t>(address<<4|15),0x82,input,0},4};};
+    const auto quiet=[&](const cec::Frame& frame){wire.sent.clear();hub.receive(BusSide::Back,frame);
+        assert(!wire.stolen&&std::none_of(wire.sent.begin(),wire.sent.end(),[](const auto& sent){return sent.data[0]==0x36;}));};
+    const auto stolen=[&](const cec::Frame& frame){wire.sent.clear();hub.receive(BusSide::Back,frame);
+        assert(std::exchange(wire.stolen,0)==1&&std::count_if(wire.sent.begin(),wire.sent.end(),[&](const auto& sent){return sent.destination==frame.source()&&sent.data[0]==0x36;})==1);};
+    m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.selected=true;context.generation=1;
+    context.source=name(member,m::Side::back,"Source");assert(hub.execute_owned(context));
+    // Not looked up yet: one without a name could be the source.
+    quiet(at(9,0x30));stolen(at(8,0x20));
+    auto route=context;route.kind=m::OwnedIntentKind::source_input;route.target=*context.source;assert(hub.execute_owned(route));
+    stolen(at(9,0x30));stolen(at(8,0x20));quiet(at(4,0x10));
+    // It woke up at another address. It has not told its name there, and the
+    // message that wakes the display does not tell its input.
+    quiet({{0xb0,0x04},2});quiet(at(11,0x10));stolen(at(9,0x30));
+    device(hub,BusSide::Back,4,"Source");quiet(at(4,0x40)); // It moved, and follows with its name.
+    stolen(at(8,0x10));quiet(at(9,0x40));
+    // Another adapter has the source. The answer to its request is the source's
+    // when the request was heard here too. An input of another display can have
+    // the same address.
+    context.source=name(member,m::Side::back,"Source",1);context.generation=2;assert(hub.execute_owned(context));wire.selected=0x5000;
+    stolen(at(3,0x50));quiet({{0xef,0x86,0x50,0},4});quiet(at(3,0x50));stolen(at(8,0x20));
+    quiet({{0xef,0x86,0x60,0},4});stolen(at(9,0x60));
+    // This wire is known to be the source's as well. Once it has told its name
+    // here, its input is known as on its own.
+    wire.hears=true;device(hub,BusSide::Back,4,"Source");quiet(at(9,0x30));quiet(at(4,0x10));stolen(at(9,0x30));quiet(at(3,0x10));wire.hears=false;
+    // The next activity knows nothing about it any more.
+    context.generation=3;assert(hub.execute_owned(context));stolen(at(3,0x50));
+}
+
+// A receiver or switch that the current activity goes through is no thief, but
+// one of the same name on another wire is, and so is one beside the path.
+static void what_the_activity_goes_through(){
+    Wire wire;Hub hub(wire);hub.set_addresses(4,0);
+    device(hub,BusSide::Back,14,"amity2");device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,5,"Receiver");
+    m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.selected=true;
+    const auto start=[&]{++context.generation;assert(hub.execute_owned(context));};
+    const auto thief=[&](uint16_t physical){wire.sent.clear();hub.receive(BusSide::Back,{{0x5f,0x82,static_cast<uint8_t>(physical>>8),static_cast<uint8_t>(physical)},4});
+        const bool standby=std::any_of(wire.sent.begin(),wire.sent.end(),[](const auto& sent){return sent.data[0]==0x36;});assert(standby==(std::exchange(wire.stolen,0)==1));return standby;};
+    const auto asks=[&](uint8_t from,uint16_t physical){hub.receive(BusSide::Back,{{static_cast<uint8_t>(from<<4|15),0x86,static_cast<uint8_t>(physical>>8),static_cast<uint8_t>(physical)},4});};
+    // The switch of an activity without a source, or only the sound.
+    for(auto* role:{&context.switch_device,&context.audio}){
+        *role=name(member,m::Side::back,"Receiver");start();assert(!thief(0x1000));
+        *role=name(member,m::Side::front,"Receiver");start();assert(thief(0x1000));
+        *role=name(member,m::Side::front,"Receiver",1);start();assert(thief(0x1000));
+        wire.hears_the_switch=true;assert(!thief(0x1000));wire.hears_the_switch=false;role->reset();
+    }
+    // On the way to the source, wherever that is known from. The sound can come
+    // from a device beside it.
+    device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,5,"Receiver");
+    context.audio=name(member,m::Side::back,"Receiver");context.source=name(member,m::Side::back,"Source");start();
+    auto route=context;route.kind=m::OwnedIntentKind::source_input;route.target=*context.source;assert(hub.execute_owned(route));
+    assert(thief(0x2000));
+    hub.receive(BusSide::Back,{{0x4f,0x82,0x12,0x30},4});
+    assert(!thief(0x1000)&&!thief(0x1200)&&thief(0x1100)&&thief(0x1210)&&thief(0x2000));
+    context.source=name(member,m::Side::back,"Source",1);start();assert(thief(0x1000)); // Known for the last activity only.
+    asks(0,0x1100);assert(thief(0x1000)); // The display's user chose something else.
+    asks(14,0x1100);assert(!thief(0x1000)&&thief(0x1200));
+    // This Amity's own adapter counts before it has told its name here.
+    start();asks(9,0x1100);assert(thief(0x1000));wire.selected=0x1100;asks(9,0x1100);assert(!thief(0x1000));
+}
+
+// Another Amity asks for a player that the current activity does not use, or
+// announces an input of its own. Only the main takes the input back every time.
+static void another_amity_disagrees(){
+    enum class Role{main,connected,lost};
+    for(const auto role:{Role::main,Role::connected,Role::lost})for(const bool added:{false,true}){
+        if(role==Role::main&&!added)continue;
+        Wire wire;Hub hub(wire);hub.set_addresses(4,0);wire.decides=role==Role::main;wire.follows=role==Role::connected;
+        device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,8,"Other");device(hub,BusSide::Back,9,"Third");device(hub,BusSide::Back,14,added?"amity2":"amity");
+        m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.selected=true;context.source=name(member,m::Side::back,"Source");
+        const auto start=[&]{++context.generation;assert(hub.execute_owned(context));auto route=context;route.kind=m::OwnedIntentKind::source_input;route.target=*context.source;assert(hub.execute_owned(route));};
+        const auto taken_back=[&](const cec::Frame& frame){wire.sent.clear();hub.receive(BusSide::Back,frame);return std::exchange(wire.stolen,0)==1;};
+        const auto asks=[&]{hub.receive(BusSide::Back,{{0xef,0x86,0x20,0},4});return taken_back(active(8))&&wire.sent.size()==1;};
+        const auto announces=[&]{const bool taken=taken_back(active(14));assert(wire.sent.empty());return taken;}; // An adapter gets no Standby.
+        const unsigned times=role==Role::main?10:role==Role::connected&&added?3:0;
+        start();for(unsigned n=0;n<10;++n)assert(asks()==(n<std::max(times,1u)));
+        // Another source in between is a new theft. The rest is not forgotten.
+        assert(taken_back(active(9)));for(unsigned n=0;n<10;++n)assert(asks()==(n<times));
+        // Who asked has the new activity soon. Later it is a thief like any other.
+        hub.tick(4000000);assert(taken_back(active(8))==(role==Role::main));
+        hub.tick(6000000);for(unsigned n=0;n<10;++n)assert(taken_back(active(8))&&wire.sent.size()==1);
+        start();for(unsigned n=0;n<10;++n)assert(announces()==(n<times));
+    }
+}
+
+// The main offers a selection again when it learned more names of its source.
+// The member takes them over. Nothing it has started is started again, and a
+// held button stays held.
+static void names_added_to_a_selection(){
+    for(const bool waiting:{false,true}){
+        fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;
+        HubService hub;hub.set_system_identity(group,member);hub.set_boot_identity(member_boot);hub.set_coordinator_authority(false);
+        assert(fixture_start(hub,1,2)==ESP_OK&&hub.bind_owned_controller(controller,1,controller_boot)==ESP_OK);fixture_finish_discovery(hub);
+        const m::OwnedAuthorization auth{controller,controller_boot,member_boot,link,1,0};
+        const auto finish=[&]{for(unsigned pass=0;pass<64&&(!pass||hub.activity_setup_in_progress());++pass)run_idle(1);assert(!hub.activity_setup_in_progress());};
+        const auto volume=[&](bool down,uint64_t generation){const std::array<m::KeyEdge,2> edge{{{0x41,down},{}}};return hub.submit_key_edges(edge,1,generation,link,0).code;};
+        m::OwnedIntent activity;activity.kind=m::OwnedIntentKind::activity;activity.target.port={group,member,0,m::Side::front};activity.generation=1;activity.config_revision=1;activity.selected=true;
+        activity.display=name(member,m::Side::front,"TV");activity.source=name(controller,m::Side::front,"Source",1);activity.audio=name(member,m::Side::back,"Source");
+        assert(hub.submit_owned(activity,auth));finish();
+        fixture_tick=0;fixture_async_autocomplete=false;fixture_sent.clear();
+        assert(volume(true,1)==m::AdmissionCode::accepted);run_idle(1);
+        const auto sent=[](int gpio,uint8_t opcode){return std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){return tx.gpio==gpio&&tx.frame.size>1&&tx.frame.data[1]==opcode;});};
+        assert(sent(2,0x44)==1);
+        if(waiting){++activity.generation;assert(hub.submit_owned(activity,auth));run_idle(2);assert(hub.activity_setup_in_progress());} // Behind the button's release.
+        const auto before=fixture_sent.size();const auto generation=hub.activity_generation();
+        activity.aliases={{name(member,m::Side::back,"Source"),m::EquipmentRole::source}};
+        assert(hub.submit_owned(activity,auth));run_idle(4);
+        assert(fixture_sent.size()==before&&hub.activity_generation()==generation&&hub.activity_setup_in_progress()==waiting);
+        fixture_complete_all();fixture_async_autocomplete=true;
+        if(waiting)finish();
+        else{assert(!sent(2,0x45));assert(volume(false,1)==m::AdmissionCode::accepted);run_idle(4);assert(sent(2,0x45)==1);}
+        fixture_sent.clear();fixture_incoming.push_back({2,active(4)});run_idle(6);
+        assert(!sent(2,0x36)&&!sent(1,0x82));
+        fixture_incoming.push_back({2,active(8)});run_idle(6);
+        assert(sent(2,0x36)==1&&sent(1,0x82)==1);
+        fixture_tick=100000;
+    }
 }
 
 static void distributed_source_comparison(){
@@ -225,4 +355,4 @@ static void three_owner_standby_cycles(){
     }
     fixture_peer_address={};
 }
-int main(){context_source_comparison();distributed_source_comparison();three_owner_standby_cycles();std::puts("PASS assigned-source comparison: same-name/LA cross-owner/adapter/side suppression, no foreign route repair, local absence/fallback and original global standby");}
+int main(){context_source_comparison();source_input_comparison();what_the_activity_goes_through();another_amity_disagrees();names_added_to_a_selection();distributed_source_comparison();three_owner_standby_cycles();std::puts("PASS assigned-source comparison: same-name/LA cross-owner/adapter/side suppression, no foreign route repair, local absence/fallback and original global standby");}

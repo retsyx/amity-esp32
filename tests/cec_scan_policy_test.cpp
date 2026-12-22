@@ -170,7 +170,7 @@ static void resolve_renamed_source(int gpio,const cec::Frame& frame){
     fixture_incoming.push_back({gpio,reply});
 }
 static void every_caller_uses_one_resolver(){
-    for(const auto opcode:{0x7a,0x8f,0x82,0x04}){
+    for(const auto opcode:{0x7a,0x8f}){
         reset_fixture();LocalHubService hub;assert(fixture_start(hub,1,2)==ESP_OK);
         assert(fixture_configure(hub,{{"Watch","TV","Wanted","Wanted","",0}}));run_one_command();fixture_finish_discovery(hub);
         assert(fixture_select(hub,0));run_one_command();run_idle(3);
@@ -179,9 +179,7 @@ static void every_caller_uses_one_resolver(){
         fixture_send=[](int gpio,const cec::Frame& frame){resolve_renamed_source(gpio,frame);return true;};
         cec::Frame incoming;
         if(opcode==0x7a)incoming={{0x40,0x7a,50},3};
-        else if(opcode==0x8f)incoming={{0x40,0x8f},2};
-        else if(opcode==0x82)incoming={{0x8f,0x82,0x20,0},4};
-        else incoming={{0x80,0x04},2};
+        else incoming={{0x40,0x8f},2};
         fixture_incoming.push_back({2,incoming});run_idle(1);
         assert(hub.snapshot().discovering);
         // Resolving the cold miss must suspend this operation, while ordinary
@@ -194,14 +192,24 @@ static void every_caller_uses_one_resolver(){
         // No second incoming event is sent: completion re-reads the populated
         // cache and finishes the original status/comparison operation once.
         if(opcode==0x7a){assert(hub.snapshot().audio_status_known&&hub.snapshot().volume==50);}
-        else if(opcode==0x8f){
-            assert(std::count_if(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.gpio==2&&tx.frame.size==3&&tx.frame.data[1]==0x90&&tx.frame.data[2]==0;})==1);
-        }else{
-            assert(std::count_if(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.gpio==2&&tx.frame.destination()==8&&tx.frame.size==2&&tx.frame.data[1]==0x36;})==1);
-        }
+        else assert(std::count_if(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.gpio==2&&tx.frame.size==3&&tx.frame.data[1]==0x90&&tx.frame.data[2]==0;})==1);
         fixture_sent.clear();fixture_time+=300000000;run_idle(10);
         assert(fixture_sent.empty()&&hub.snapshot().discovery_generation==generation+1);
         fixture_send={};
+    }
+}
+// Telling the current source from one that takes over never starts a scan. The
+// activity's own lookup did not find the source, so nothing here is a thief.
+static void theft_starts_no_scan(){
+    for(const auto& incoming:{cec::Frame{{0x8f,0x82,0x20,0},4},cec::Frame{{0x80,0x04},2}}){
+        reset_fixture();LocalHubService hub;assert(fixture_start(hub,1,2)==ESP_OK);
+        assert(fixture_configure(hub,{{"Watch","TV","Wanted","Wanted","",0}}));run_one_command();fixture_finish_discovery(hub);
+        assert(fixture_select(hub,0));run_one_command();run_idle(3);
+        const auto generation=hub.snapshot().discovery_generation;
+        fixture_time+=300000000;fixture_sent.clear();
+        fixture_incoming.push_back({2,{{0x80,0x47,'D','i','s','c'},6}});fixture_incoming.push_back({2,incoming});run_idle(10);
+        assert(!hub.snapshot().discovering&&hub.snapshot().discovery_generation==generation&&!polls(1)&&!polls(2));
+        assert(std::none_of(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.frame.size>1&&(tx.frame.data[1]==0x36||tx.frame.data[1]==0x86);}));
     }
 }
 static void cold_miss_still_absent_and_stale_rx(){
@@ -286,7 +294,7 @@ static void cold_switch_resumes_after_single_suppression(){
             if(frame.size==2&&frame.destination()==8&&frame.data[1]==0x36){++standby_attempts;return !dropped;}
             return true;
         };
-        fixture_incoming.push_back({2,{{0x8f,0x82,0x20,0},4}});run_idle(1);
+        fixture_incoming.push_back({2,{{0x8f,0x82,0x20,0},4}});run_idle(3);
         assert(standby_attempts==1&&hub.snapshot().discovering);
         fixture_finish_discovery(hub,generation);run_idle(2);
         assert(standby_attempts==1); // Resumption must not repeat an admitted or dropped36.
@@ -297,8 +305,10 @@ static void cold_switch_resumes_after_single_suppression(){
         const auto active=std::find_if(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.gpio==1&&tx.frame.size==4&&tx.frame.data[1]==0x82;});
         assert(poll!=fixture_sent.end());
         assert(standby!=fixture_sent.end()&&standby<poll);
-        if(found)assert(input!=fixture_sent.end()&&poll<input&&input<release&&release<active&&active!=fixture_sent.end());
-        else assert(input==fixture_sent.end()&&active==fixture_sent.end());
+        // The path is set up as at the activity's start: the display first.
+        assert(active!=fixture_sent.end()&&standby<active&&active<poll);
+        if(found)assert(input!=fixture_sent.end()&&poll<input&&input<release&&release!=fixture_sent.end());
+        else assert(input==fixture_sent.end());
         fixture_admission={};fixture_send={};
     }
 }
@@ -322,6 +332,6 @@ static void audio_query_finishes_after_opaque_lookup(){
 }
 
 int main(){
-    side_local_cooldown();no_configuration_or_rebind_scan();unrelated_scan_does_not_defer_cooldown_miss();independent_adapters();claim_maintenance_is_not_enumeration();every_caller_uses_one_resolver();cold_miss_still_absent_and_stale_rx();owned_context_fences_pending_rx();rejected_owner_work_does_not_resolve();received_continuation_uses_bounded_existing_ipc();unregistered_received_source_is_bounded();cold_switch_resumes_after_single_suppression();audio_query_finishes_after_opaque_lookup();
+    side_local_cooldown();no_configuration_or_rebind_scan();unrelated_scan_does_not_defer_cooldown_miss();independent_adapters();claim_maintenance_is_not_enumeration();every_caller_uses_one_resolver();theft_starts_no_scan();cold_miss_still_absent_and_stale_rx();owned_context_fences_pending_rx();rejected_owner_work_does_not_resolve();received_continuation_uses_bounded_existing_ipc();unregistered_received_source_is_bounded();cold_switch_resumes_after_single_suppression();audio_query_finishes_after_opaque_lookup();
     std::puts("Boot/UI/cache-miss-only HDMI discovery, independent side/adapter cooldowns, retained opposite-side cache, no deferred retry or config/rebind/claim enumeration, uniform resolver and same-event cold-miss completion passed");
 }

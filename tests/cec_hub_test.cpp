@@ -120,6 +120,8 @@ struct Transport : amity::Transport {
     struct Sent { amity::BusSide side; uint8_t destination; std::vector<uint8_t> bytes; };
     std::vector<Sent> sent;
     int reject_opcode = -1;
+    unsigned stolen = 0;
+    void path_stolen() override { ++stolen; }
     bool send(amity::BusSide side, uint8_t dest, const uint8_t *data, size_t size) override {
         if (size && data[0] == reject_opcode) return false;
         sent.push_back({side, dest, {data, data + size}}); return true;
@@ -189,7 +191,7 @@ static void hub_tests() {
     h.receive(B,frame({0x40,0x8f}));assert(t.contains(B,4,{0x90,1}));
     h.receive(B,frame({0xb0,0x8f}));assert(t.contains(B,11,{0x90,0}));
     t.sent.clear();h.receive(B,frame({0x4f,0x82,0x15,0}));
-    assert(t.contains(B,4,{0x36})&&t.contains(B,15,{0x86,0x14,0}));
+    assert(t.contains(B,4,{0x36})&&t.sent.size()==1&&t.stolen==1);
     t.sent.clear();h.receive(B,frame({0xbf,0x82,0x14,0}));assert(t.sent.empty());
     h.receive(B,frame({0xbf,0x84,0x13,0,4}));assert(t.contains(B,15,{0x86,0x13,0}));
     context(h,"");t.sent.clear();h.receive(B,frame({0x4f,0x82,0x15,0}));

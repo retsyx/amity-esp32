@@ -92,6 +92,14 @@ struct HubService::Adapter : Transport {
     uint8_t pending_scan_sides() const;
     bool request_lookup_scan(BusSide side);
     bool request_scan(BusSide side) override;
+    void path_stolen() override;
+    bool decides_activity() const override;
+    bool follows_main() const override;
+    bool own_adapter(uint8_t address, uint16_t physical) const override;
+    bool hears(const std::optional<system::QualifiedDeviceName>& device, BusSide side) const;
+    bool hears_source(BusSide side) const override;
+    bool hears_switch(BusSide side) const override;
+    bool knows_source_at(uint16_t physical) const override;
     bool receive();
     bool discovery_pending() const;
     void begin_claim(BusSide side);
@@ -613,9 +621,17 @@ struct HubService::Impl : Adapter {
     bool owner_activity_pending() const {
         const auto& root=*this;
         for(uint8_t id=0;id<amity::max_tentacles;++id)
-            if(auto* engine=const_cast<Impl&>(root).adapter(id))for(const auto& flight:engine->flights)if(flight.used&&flight.activity&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending)return true;
+            if(auto* engine=const_cast<Impl&>(root).adapter(id))for(const auto& flight:engine->flights)if(holds_activity(flight)&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending)return true;
         return false;
     }
+    // An activity step waits for the frames of the steps before it and for
+    // what received traffic had sent when the activity began. A path that is
+    // set up again follows a theft at once: it does not wait for the thief's
+    // Standby.
+    bool holds_activity(const Flight& flight)const{return flight.used&&flight.activity&&!(flight.received&&activity_hub.restoring_path());}
+    // Setting the path up again is not activity work to its user: it does not
+    // hold up buttons, and the activity stays started throughout.
+    bool activity_working()const{return (activity_hub.activity_pending()||step_pending)&&!activity_hub.restoring_path();}
     bool key_cleanup_pending()const{
         for(uint8_t id=0;id<amity::max_tentacles;++id)if(auto* engine=const_cast<Impl*>(this)->adapter(id))for(const auto& flight:engine->flights)
             if(flight.used&&flight.cleanup&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending)return true;
@@ -636,7 +652,7 @@ struct HubService::Impl : Adapter {
         return root.activity_requests.load()||root.setup_running.load();
     }
     void refresh_activity_setup() {
-        setup_running.store(setup_gates_input&&(activity_hub.activity_pending()||step_pending));
+        setup_running.store(setup_gates_input&&activity_working());
     }
 
     void continue_keys(){
@@ -650,6 +666,19 @@ struct HubService::Impl : Adapter {
                 keys[raw].waiting=true;deferred.push_back(std::move(pending));
             }
         }
+    }
+
+    // Each owner pass takes the repair after a theft one step further. A choice
+    // that still waits, for a held button's release, sets up its own path.
+    void restore_path(){
+        if(owner_activity_commands.load()||(!activity_hub.restoring_path()&&(activity_hub.activity_pending()||step_pending)))return;
+        setting_activity=true;activity_hub.restore_path();setting_activity=false;
+        splice_staged_step();
+    }
+    // A step that still waits belongs to an earlier activity instance.
+    void stop_restoring_path(){
+        if(!activity_hub.restoring_path())return;
+        ++activity_instance;activity_hub.stop_restoring_path();step_pending=false;pending_step.reset();
     }
 
     bool update_settling() {
@@ -826,6 +855,10 @@ struct HubService::Impl : Adapter {
             }
             complete_owned(command,result);return true;
         }
+        // A new selection sets up its own path. New names and a new revision
+        // reach the repair of this one when it starts over.
+        if(!command.activity_started&&(activity_request(command)||command.kind==Kind::ScopedConfigure||command.kind==Kind::OwnedBind||
+           (command.kind==Kind::Key&&command.value==0x40&&!stale_key(command))))stop_restoring_path();
         if(command.kind==Kind::ScopedConfigure){
             if(!activity_hub.configure_scoped(command.configuration().activities)){
                 finish(command.reply,{system::AdmissionCode::stale,"The current activity changed before configuration apply"});return true;
@@ -856,7 +889,9 @@ struct HubService::Impl : Adapter {
             // first command, whether or not its original transport scope
             // still lives.
             if(!activity_hub.activity_pending()){
-                owner_context=command.action().owned;
+                // The main may have added names since this one was accepted.
+                if(accepted_selection&&accepted_selection->generation==command.action().owned.generation)command.action().owned.aliases=accepted_selection->aliases;
+                owner_context=command.action().owned;activity_hub.selection_aliases(owner_context->aliases);
                 for(uint8_t id=0;id<amity::max_tentacles;++id)if(connector_configured(id))if(auto* engine=adapter(id)){
                     auto context=command.action().owned;context.kind=system::OwnedIntentKind::context;context.activity_step=false;context.source_changed=false;
                     context.target.port={consortium,octopus,id,system::Side::front};context.target.osd_name.clear();
@@ -971,9 +1006,13 @@ struct HubService::Impl : Adapter {
         // The device at address 0 is "TV" to an adapter it has not named itself to.
         return a.osd_name==b.osd_name||(here&&there&&!here->address&&!there->address&&(a.osd_name=="TV"||b.osd_name=="TV"));
     }
+    // By EquipmentRole.
+    static std::array<const std::optional<system::QualifiedDeviceName>*,system::equipment_roles> selected_equipment(const system::OwnedIntent& intent){
+        return {&intent.source,&intent.audio,&intent.display,&intent.switch_device};
+    }
     std::vector<system::EquipmentAlias> selected_aliases(const system::OwnedIntent& intent)const{
         std::vector<system::EquipmentAlias> out;
-        const std::array<const std::optional<system::QualifiedDeviceName>*,system::equipment_roles> roles{&intent.source,&intent.audio,&intent.display,&intent.switch_device};
+        const auto roles=selected_equipment(intent);
         xSemaphoreTake(lock,portMAX_DELAY);
         for(const auto& saved:active_selectors){
             if(out.size()==system::max_equipment_aliases)break;
@@ -981,6 +1020,14 @@ struct HubService::Impl : Adapter {
             const auto role=std::find_if(roles.begin(),roles.end(),[&](const auto* item){return *item&&same_equipment_locked(**item,saved.target);});
             if(role!=roles.end())out.push_back({saved.target,static_cast<system::EquipmentRole>(role-roles.begin())});
         }
+        // Saved or not, every adapter that hears the source or its switch needs
+        // to know them from a source that takes over.
+        for(size_t role=0;role<roles.size();++role)if(const auto& device=*roles[role];device&&(&device==&intent.source||&device==&Hub::switch_of(intent)))
+            for(const auto& report:owned_reports)for(const auto side:{system::Side::front,system::Side::back}){
+                const system::QualifiedDeviceName heard{{consortium,report.owner,report.adapter,side},device->osd_name};
+                if(out.size()==system::max_equipment_aliases||heard==*device||std::any_of(out.begin(),out.end(),[&](const auto& alias){return alias.name==heard;}))continue;
+                if(same_equipment_locked(*device,heard))out.push_back({heard,static_cast<system::EquipmentRole>(role)});
+            }
         xSemaphoreGive(lock);
         return out;
     }
@@ -1020,6 +1067,20 @@ struct HubService::Impl : Adapter {
         if(!owned_sender||!owned_sender(selection))return false;
         unadmitted_selection_owners.erase(std::remove(unadmitted_selection_owners.begin(),unadmitted_selection_owners.end(),owner),unadmitted_selection_owners.end());
         return true;
+    }
+    // A member that was away when the activity was chosen gets it before its
+    // own reports arrive. They can show that it knows the equipment by other
+    // names, so every owner is then offered the same selection with the names
+    // added. They stay until the next one: a member that restarts has heard
+    // nobody yet.
+    void add_selected_names(){
+        if(!shared_selection||shared_selection_receipt!=activity_selection.load())return;
+        auto& names=shared_selection->aliases;const auto known=names.size();
+        for(auto& found:selected_aliases(*shared_selection))
+            if(names.size()<system::max_equipment_aliases&&std::none_of(names.begin(),names.end(),[&](const auto& name){return name.name==found.name;}))names.push_back(std::move(found));
+        if(names.size()==known)return;
+        auto owners=activity_owners;for(const auto& item:active_selectors)owners.push_back(item.target.port.octopus_id);
+        for(const auto owner:owners)if(owner!=octopus&&std::find(unadmitted_selection_owners.begin(),unadmitted_selection_owners.end(),owner)==unadmitted_selection_owners.end())unadmitted_selection_owners.push_back(owner);
     }
     void retry_unadmitted_selection(){
         if(unadmitted_selection_owners.empty()||!local_coordinator.load()||authority_transition.load()||maintenance.load()||retiring.load())return;
@@ -1064,7 +1125,6 @@ struct HubService::Impl : Adapter {
         for(uint8_t id=0;id<amity::max_tentacles;++id)if(connector_configured(id))ports.push_back({consortium,octopus,id,system::Side::front});
         activity_hub.scoped_ports(std::move(ports));active_selectors=selectors;projection_dirty=true;
         command.value=activity_hub.stage_activity(std::move(next),std::move(selectors),selected,intent.generation,intent.reselect||intent.repair);
-        activity_hub.selection_aliases(intent.aliases);
     }
 
     void accept(Command *raw) {
@@ -1082,7 +1142,11 @@ struct HubService::Impl : Adapter {
             if(!intent.repair&&accepted_selection){
                 if(intent.generation<=accepted_selection->generation){
                     const bool duplicate=intent.generation==accepted_selection->generation&&same_selection(intent,*accepted_selection);
-                    if(duplicate)establish_input_context(command->action().auth);
+                    if(duplicate){
+                        accepted_selection->aliases=intent.aliases;
+                        if(owner_context&&owner_context->generation==intent.generation)owner_context->aliases=intent.aliases;
+                        establish_input_context(command->action().auth);
+                    }
                     finish(command->reply,duplicate?system::AdmissionResult{system::AdmissionCode::accepted,{}}:
                         system::AdmissionResult{system::AdmissionCode::stale,"Original activity was superseded or changed"});
                     free_reservation(*command);return;
@@ -1292,7 +1356,7 @@ struct HubService::Impl : Adapter {
         case C::invalid:case C::stale:error="An Amity could not complete the activity. Choose the activity again.";break;
         default:break;
         }
-        if(error){last_activity_error=error;ESP_LOGW(TAG,"Activity step failed code=%d reason=%s",static_cast<int>(result.result.code),result.result.reason.c_str());}
+        if(error&&!activity_hub.restoring_path()){last_activity_error=error;ESP_LOGW(TAG,"Activity step failed code=%d reason=%s",static_cast<int>(result.result.code),result.result.reason.c_str());}
         activity_hub.owned_step_result(actual,result.result);
         return true;
     }
@@ -1350,7 +1414,7 @@ struct HubService::Impl : Adapter {
             if(flight.used&&flight.activity&&!flight.received&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending)return true;
         return false;
     }
-    bool activity_settling(uint64_t){return activity_hub.activity_pending()||step_pending||activity_transmission_pending()||key_cleanup_roles;}
+    bool activity_settling(uint64_t){return activity_working()||(!activity_hub.restoring_path()&&activity_transmission_pending())||key_cleanup_roles;}
     void save_report(system::OwnedAdapterSnapshot report){
         auto old=std::find_if(owned_reports.begin(),owned_reports.end(),[&](const auto& r){return r.owner==report.owner&&r.adapter==report.adapter;});
         if(old==owned_reports.end())owned_reports.push_back(std::move(report));else *old=std::move(report);
@@ -1423,6 +1487,7 @@ struct HubService::Impl : Adapter {
         auto applied=configuration_changed?configuration_applied:decltype(configuration_applied){};
         if(cb)notification=cached;
         xSemaphoreGive(lock);
+        if(observations_changed)add_selected_names();
         if(applied)applied();
         if(observer)for(const auto& report:changed_reports)(*observer)(report);
         if(cb)cb(notification);
@@ -1557,6 +1622,7 @@ struct HubService::Impl : Adapter {
                     changed=received||phase!=engine->discovery.phase||generation!=engine->discovery_generation||changed;
                     pending=pending||engine->transmissions_pending()||engine->discovery_pending();
                 }
+                p.restore_path();
                 if(p.resume_discovered()){changed=true;p.publish();}
             }
             Command* command=nullptr;
@@ -1629,8 +1695,8 @@ bool HubService::Adapter::transmissions_pending() const {
     }
 bool HubService::Adapter::activity_step_pending() const {
         if(adapter_id==0&&owner.step_pending)return true;
-        return std::any_of(flights.begin(),flights.end(),[](const auto& flight){
-            return flight.used&&flight.activity&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending;
+        return std::any_of(flights.begin(),flights.end(),[&](const auto& flight){
+            return owner.holds_activity(flight)&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending;
         });
     }
 bool HubService::Adapter::send(BusSide side, uint8_t destination, const uint8_t *data, size_t size) {
@@ -1683,7 +1749,7 @@ bool HubService::Adapter::send(BusSide side, uint8_t destination, const uint8_t 
             "Source policy TX adapter=%u side=%s destination=%u opcode=%02x admitted=%d",
             adapter_id,side==BusSide::Front?"front":"back",destination,data[0],sent);
         if (flight && !sent) flight->used = false;
-        if(sent&&paced){flight->activity=setting_activity||pacing_receive;flight->received=pacing_receive&&!owner.activity_hub.activity_pending()&&!owner.step_pending;flight->cleanup=emitting_key_cleanup;}
+        if(sent&&paced){flight->activity=setting_activity||pacing_receive;flight->received=pacing_receive&&!owner.activity_working();flight->cleanup=emitting_key_cleanup;}
         if (!sent) ++dropped_tx;
         return sent;
     }
@@ -1698,6 +1764,39 @@ bool HubService::Adapter::request_lookup_scan(BusSide side) {
         return true;
     }
 bool HubService::Adapter::request_scan(BusSide side) { return request_lookup_scan(side); }
+void HubService::Adapter::path_stolen() { owner.activity_hub.path_stolen(); }
+bool HubService::Adapter::decides_activity() const { return owner.local_coordinator.load(); }
+bool HubService::Adapter::follows_main() const {
+        xSemaphoreTake(owner.lock,portMAX_DELAY);const bool connected=owner.input_context_valid;xSemaphoreGive(owner.lock);
+        return connected;
+    }
+bool HubService::Adapter::own_adapter(uint8_t address, uint16_t physical) const {
+        if(physical==0xffff)return false;
+        for(uint8_t id=0;id<amity::max_tentacles;++id)if(const auto* other=owner.adapter(id))
+            if(other!=this&&other->front_address==address&&other->hub.front_physical_address()==physical)return true;
+        return false;
+    }
+bool HubService::Adapter::knows_source_at(uint16_t physical) const {
+        for(uint8_t id=0;id<amity::max_tentacles;++id)if(const auto* other=owner.adapter(id))
+            if(other!=this&&other->hub.source_input()==physical)return true;
+        return false;
+    }
+// The main and the source's own Amity compare what both adapters hear now. Any
+// other Amity relies on what the main told it with the activity.
+bool HubService::Adapter::hears(const std::optional<system::QualifiedDeviceName>& device, BusSide side) const {
+        if(!device)return false;
+        const auto& root=owner;const auto& context=*root.owner_context;const auto roles=Impl::selected_equipment(context);
+        const system::CecPortRef here{root.consortium,root.octopus,adapter_id,side==BusSide::Front?system::Side::front:system::Side::back};
+        if(std::any_of(context.aliases.begin(),context.aliases.end(),[&](const auto& alias){return *roles[static_cast<size_t>(alias.role)]==device&&alias.name.port==here;}))return true;
+        xSemaphoreTake(root.lock,portMAX_DELAY);
+        const auto report=[&](const auto& port){return std::find_if(root.owned_reports.begin(),root.owned_reports.end(),[&](const auto& r){return r.owner==port.octopus_id&&r.adapter==port.tentacle_id;});};
+        const auto mine=report(here),theirs=report(device->port);
+        const bool heard=mine!=root.owned_reports.end()&&theirs!=root.owned_reports.end()&&Impl::WireEnd{*mine,here.side}.meets({*theirs,device->port.side});
+        xSemaphoreGive(root.lock);
+        return heard;
+    }
+bool HubService::Adapter::hears_source(BusSide side) const { return owner.owner_context&&hears(owner.owner_context->source,side); }
+bool HubService::Adapter::hears_switch(BusSide side) const { return owner.owner_context&&hears(Hub::switch_of(*owner.owner_context),side); }
 bool HubService::Adapter::receive() {
         bool received = false;
         cec::Frame frame;
@@ -1946,6 +2045,7 @@ system::AdmissionResult HubService::Adapter::execute_owned(const system::OwnedIn
         if(intent.kind==K::power||intent.kind==K::source_input||intent.kind==K::switch_input||intent.kind==K::query_audio){
             const auto* device=hub.find_device(intent.target.osd_name,intent.target.port.side==system::Side::front?BusSide::Front:BusSide::Back);
             if(hub.pending_resolution())return {system::AdmissionCode::pending,"Original owner lookup is in progress"};
+            if(!device&&intent.kind==K::source_input)hub.source_not_found();
             if(!device)return intent.kind==K::source_input?
                 system::AdmissionResult{system::AdmissionCode::unresolved,"The named source is absent from this owner",false}:
                 system::AdmissionResult{system::AdmissionCode::unresolved,"The named equipment is absent from this owner"};

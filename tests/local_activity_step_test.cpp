@@ -604,6 +604,77 @@ static void choice_during_source_lookup(const std::string& choice){
     std::puts("A choice made while its source is being looked up completes after the lookup");
 }
 
+// The switch moved to another logical address, so setting its input again after
+// a theft waits for a scan. The activity stays started meanwhile: buttons work,
+// and another choice or a saved configuration does not wait for it.
+static void stolen_path_waits_for_lookup(const std::string& meanwhile){
+    fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;
+    HubService hub;hub.set_system_identity(group,controller);hub.set_boot_identity(boot);
+    assert(fixture_start(hub,1,2)==ESP_OK);
+    const std::vector<Activity> activities{{"Records","display","","","switch",3,fixture_local::id<m::ActivityId>(100)},{"Tapes","display","","","switch",5,fixture_local::id<m::ActivityId>(101)}};
+    const std::vector<m::ScopedSelector> selectors{{"display",local_name(m::Side::front,"TV")},{"switch",local_name(m::Side::back,"Source")}};
+    assert(hub.configure_scoped(activities,selectors,{},controller,1)==ESP_OK);run_one_command();fixture_finish_discovery(hub);
+    assert(hub.request_activity(0)==ESP_OK);run_one_command();finish_recipe(hub,0);
+    fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x04},5}});run_idle(2);
+    fixture_tick=0;fixture_time+=130000000;fixture_async_autocomplete=false;fixture_sent.clear();
+    const auto scan=hub.snapshot().discovery_generation;const auto generation=hub.activity_generation();
+    const auto thief=[]{fixture_incoming.push_back({2,{{0xbf,0x82,0x13,0x00},4}});};
+    const auto announced=[]{return count(1,{0x82,0x10,0x00});};
+    thief();advance(8);
+    assert(hub.snapshot().discovering&&count(2,{0x36})==1&&announced()==1&&count(2,{0x44,0x69,3})==0);
+    assert(!hub.activity_setup_in_progress()&&!hub.snapshot().activity_settling&&hub.activity_generation()==generation);
+    assert(hub.press_key(0x41,true));run_one_command();advance(2);assert(count(1,{0x44,0x41})>0);
+    assert(hub.release_key(0x41));run_one_command();advance(2);
+    int chosen=0;
+    if(meanwhile=="theft")thief();
+    else if(meanwhile=="configuration"){
+        auto more=activities;more.insert(more.begin(),{"Radio","display","","","",0,fixture_local::id<m::ActivityId>(102)});chosen=1;
+        assert(hub.configure_scoped(more,selectors,{},controller,2)==ESP_OK);run_one_command();
+        assert(hub.snapshot().current_activity==1);
+    }else if(meanwhile=="selection"||meanwhile=="off"){
+        chosen=meanwhile=="off"?-1:1;assert(hub.request_activity(chosen)==ESP_OK);run_one_command();
+    }
+    advance(8);assert(hub.snapshot().discovering&&count(2,{0x44,0x69,3})==0&&count(2,{0x44,0x69,5})==0);
+    assert(announced()==(meanwhile=="selection"||meanwhile=="configuration"?2u:1u)&&count(1,{0x36})==(meanwhile=="off")); // They did not wait for the scan.
+    fixture_async_autocomplete=true;fixture_complete_all();fixture_finish_discovery(hub,scan);run_idle(40);
+    const auto state=hub.snapshot();
+    std::printf("meanwhile=%s current=%d announced=%zu input3=%zu input5=%zu standby=%zu\n",meanwhile.c_str(),state.current_activity,announced(),count(2,{0x44,0x69,3}),count(2,{0x44,0x69,5}),count(2,{0x36}));
+    assert(state.current_activity==chosen&&!hub.activity_setup_in_progress()&&!state.activity_settling);
+    assert(count(2,{0x44,0x69,5})==(meanwhile=="selection"));
+    // A second theft while the first one's input waited has the path set up once more.
+    assert(count(2,{0x44,0x69,3})==(chosen<0||meanwhile=="selection"?0u:meanwhile=="theft"?2u:1u));
+    assert(announced()==(meanwhile=="nothing"||meanwhile=="off"?1u:2u));
+    fixture_tick=100000;
+    std::puts("A stolen path that waits for a lookup holds up nothing else and is finished after it");
+}
+
+// A choice waits for the release of a held button, whose recipient moved and is
+// looked up by a scan. A theft that came just before has begun to set up the
+// path of the activity that ends. The choice sets up its own, so that work
+// stops for it. It must not begin again on every pass and fill the wire.
+static void stolen_path_behind_a_choice(){
+    fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;
+    HubService hub;hub.set_system_identity(group,controller);hub.set_boot_identity(boot);
+    assert(fixture_start(hub,1,2)==ESP_OK);
+    const std::vector<Activity> activities{{"Records","display","","sound","",0,fixture_local::id<m::ActivityId>(100)},{"Tapes","display","","sound","",0,fixture_local::id<m::ActivityId>(101)}};
+    const std::vector<m::ScopedSelector> selectors{{"display",local_name(m::Side::front,"TV")},{"sound",local_name(m::Side::back,"Source")}};
+    assert(hub.configure_scoped(activities,selectors,{},controller,1)==ESP_OK);run_one_command();fixture_finish_discovery(hub);
+    assert(hub.request_activity(0)==ESP_OK);run_one_command();finish_recipe(hub,0);
+    fixture_tick=0;fixture_time+=130000000;fixture_async_autocomplete=false;fixture_sent.clear();
+    const auto scan=hub.snapshot().discovery_generation;
+    const auto announced=[]{return count(1,{0x82,0x10,0x00});};
+    assert(hub.press_key(0x41,true));run_one_command();advance(2);assert(count(2,{0x44,0x41})>0);
+    fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x05},5}});
+    fixture_incoming.push_back({2,{{0xbf,0x82,0x13,0x00},4}});run_idle(2);
+    assert(announced()==1&&hub.request_activity(1)==ESP_OK);run_one_command();
+    for(unsigned pass=0;pass<20;++pass){advance(1);assert(hub.snapshot().discovering&&hub.snapshot().current_activity==0&&announced()==1);}
+    fixture_async_autocomplete=true;fixture_complete_all();fixture_finish_discovery(hub,scan);run_idle(40);
+    std::printf("current=%d announced=%zu\n",hub.snapshot().current_activity,announced());
+    assert(hub.snapshot().current_activity==1&&!hub.activity_setup_in_progress()&&announced()==2);
+    fixture_tick=100000;
+    std::puts("A choice that waits for a button's release is not held up by the last activity's path");
+}
+
 int main(int argc,char** argv){
     const std::string scenario=argc>1?argv[1]:"";
     if(scenario=="settings-commit")step_during_settings_commit();
@@ -625,5 +696,7 @@ int main(int argc,char** argv){
     else if(scenario=="press-lookup-repair")stale_input_behind_lookup("repair");
     else if(scenario=="press-lookup-selection")stale_input_behind_lookup("selection");
     else if(scenario.rfind("lookup-choice-",0)==0)choice_during_source_lookup(scenario.substr(14));
+    else if(scenario=="stolen-path-behind-a-choice")stolen_path_behind_a_choice();
+    else if(scenario.rfind("stolen-path-lookup-",0)==0)stolen_path_waits_for_lookup(scenario.substr(19));
     else{std::fprintf(stderr,"unknown scenario '%s'\n",scenario.c_str());return 2;}
 }
