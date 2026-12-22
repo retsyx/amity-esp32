@@ -1125,6 +1125,12 @@ bool connection_available(model::OctopusId peer){
     std::lock_guard<std::mutex> guard(lock);
     return std::any_of(links.begin(),links.end(),[&](const auto& link){return !link->cancelled&&link->tls&&link->tls->usable()&&(link->connection_peer==peer||link->peer==peer);});
 }
+// A link has a peer only after pinned TLS and hello identified it. An address
+// that merely accepts TCP never counts as the main.
+bool connection_authenticated(model::OctopusId peer){
+    std::lock_guard<std::mutex> guard(lock);
+    return std::any_of(links.begin(),links.end(),[&](const auto& link){return !link->cancelled&&link->tls&&link->tls->usable()&&link->peer==peer;});
+}
 void launch(std::shared_ptr<TlsLink> tls,std::string endpoint_hint={},model::OctopusId expected={}){
     auto active=std::make_shared<Active>();active->tls=std::move(tls);active->endpoint_hint=std::move(endpoint_hint);active->connection_peer=expected;
     {std::lock_guard<std::mutex> guard(lock);
@@ -1167,9 +1173,14 @@ void advertise_group_hint(const Group &current){
     if(!advertised.empty())mdns_service_remove(group_service,"_tcp");
     if(mdns_service_add(instance.c_str(),group_service,"_tcp",7443,items,2)==ESP_OK)advertised=key;else advertised.clear();
 }
-std::vector<std::string> discover_group_hints(const Group &current){
+// reported holds the last failure logged since network_loop saw the main connected.
+std::vector<std::string> discover_group_hints(const Group &current,esp_err_t &reported){
     std::vector<std::string> hints;mdns_result_t *results=nullptr;
-    if(mdns_query_ptr(group_service,"_tcp",2000,8,&results)!=ESP_OK)return hints;
+    // A member runs no Matter or administration service, so nothing else has
+    // started mDNS. It gets no hostname here: it can query, but it neither
+    // announces nor answers anything. A running responder is left unchanged.
+    auto result=mdns_init();
+    if(result==ESP_OK)result=mdns_query_ptr(group_service,"_tcp",2000,8,&results);
     size_t visited=0;
     for(auto *entry=results;entry&&visited++<8;entry=entry->next){
         if(entry->port!=7443||entry->txt_count>8||!entry->txt||!entry->txt_value_len)continue;
@@ -1178,7 +1189,10 @@ std::vector<std::string> discover_group_hints(const Group &current){
         if(duplicate||group_id!=current.consortium.str()||coordinator!=current.authority.str())continue;
         size_t addresses=0;for(auto *address=entry->addr;address&&addresses++<8&&hints.size()<2;address=address->next){if(address->addr.type!=ESP_IPADDR_TYPE_V4||!address->addr.u_addr.ip4.addr)continue;char text[16];snprintf(text,sizeof(text),IPSTR,IP2STR(&address->addr.u_addr.ip4));if(std::find(hints.begin(),hints.end(),text)==hints.end())hints.emplace_back(text);}
     }
-    mdns_query_results_free(results);return hints;
+    if(results)mdns_query_results_free(results);
+    if(result==ESP_OK&&hints.empty())result=ESP_ERR_NOT_FOUND;
+    if(result!=ESP_OK&&result!=reported){ESP_LOGW("consortium","Main discovery failed: %s",esp_err_to_name(result));reported=result;}
+    return hints;
 }
 void defer_radio_release(uint64_t generation){if(!generation)return;std::lock_guard<std::mutex> guard(lock);pending_radio_release=generation;}
 bool local_ipv4_ready(){
@@ -1186,7 +1200,7 @@ bool local_ipv4_ready(){
     return station&&esp_netif_is_netif_up(station)&&esp_netif_get_ip_info(station,&address)==ESP_OK&&address.ip.addr;
 }
 void network_loop(void*){
-    uint32_t backoff=1000;uint64_t next_discovery=0,ipv4_wait_at=0;size_t next_hint=0;std::vector<std::string> discovered;bool ipv4_waiting=false;
+    uint32_t backoff=1000;uint64_t next_discovery=0,ipv4_wait_at=0;size_t next_hint=0;std::vector<std::string> discovered;esp_err_t discovery_reported=ESP_OK;bool ipv4_waiting=false;
     while(true){Group current;Identity local;bool may_connect;{std::lock_guard<std::mutex> guard(lock);current=group;local=identity;may_connect=current.role!=Group::prepared||(candidate_passive&&gatt_candidate_transport_idle());}
         advertise_group_hint(current);
         reap_closed_links();
@@ -1197,6 +1211,10 @@ void network_loop(void*){
             // acquire its connection only if none is already available.
             const bool connected=connection_available(current.authority);
             if(connected)backoff=1000;
+            // Once this loop sees the main connected, the next outage starts with
+            // the saved address, before the blocking discovery query. A shorter
+            // connection can pass unseen and leaves the rotation where it was.
+            if(connection_authenticated(current.authority)){next_hint=0;discovery_reported=ESP_OK;}
             if(!connected&&!current.peers.empty()){
                 // DHCP may still be running after an early headless boot.
                 // Do not turn a missing local address into a failed peer hint,
@@ -1212,7 +1230,7 @@ void network_loop(void*){
                     // Try it immediately once; failure still reaches the existing
                     // bounded discovery/rotation path. Only pinned TLS grants trust.
                     const bool first_known=next_hint==0&&!current.authority_host.empty();
-                    if(!first_known&&now_ms()>=next_discovery){discovered=discover_group_hints(current);next_discovery=now_ms()+10000;}
+                    if(!first_known&&now_ms()>=next_discovery){discovered=discover_group_hints(current,discovery_reported);next_discovery=now_ms()+10000;}
                     std::vector<std::string> candidates;if(!current.authority_host.empty())candidates.push_back(current.authority_host);
                     for(const auto &hint:discovered)if(std::find(candidates.begin(),candidates.end(),hint)==candidates.end())candidates.push_back(hint);
                     const auto endpoint=candidates.empty()?std::string{}:candidates[next_hint++%candidates.size()];
