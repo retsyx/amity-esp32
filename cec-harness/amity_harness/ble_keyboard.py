@@ -34,6 +34,10 @@ from .trace import event
 # later drops may too, but prove nothing.
 MAX_LINK_DROP_REACTION_NS = 20_000_000
 
+# A woken remote advertises at the fast HID rate, and a paired main listens for
+# it continuously; the rest is encryption, discovery and UI polling.
+RECONNECT_SECONDS = 30
+
 # Keyboard usages the shipping remote translation maps to CEC keys
 # (components/ble_remote/atomic_remote.cpp). Power selects Standby instead of
 # sending a key; the remote has no Play, Pause, Stop or Play/Pause button.
@@ -202,6 +206,9 @@ class LocalKeyboard:
     def disconnect(self):
         return self._rpc("disconnect")
 
+    def advertise(self):
+        return self._rpc("advertise")
+
     def set_battery(self, level):
         return self._rpc("battery", {"level": level})
 
@@ -268,6 +275,7 @@ class PairedKeyboard:
         self._created = self._closed = self._started = self._disconnected = False
         self._pair_pending = self._unpair_pending = None
         self._pair_generation = None
+        self._restarting = self._restarted = False
         self._record = {"kind": "ble_keyboard", "device_id": dut.identity.device_id, "checks": []}
         if not hasattr(bed, "control_observations"):
             bed.control_observations = []
@@ -307,7 +315,10 @@ class PairedKeyboard:
                 or not _identifier(system.get("boot_id")) or not _identifier(system.get("consortium_id"))):
             raise KeyboardConflict("The keyboard requires the proven original main's authority")
         if self.boot is not None and (system["boot_id"] != self.boot or system["consortium_id"] != self.group):
-            raise KeyboardConflict("The original main restarted or changed identity")
+            if not self._restarting or system["consortium_id"] != self.group:
+                raise KeyboardConflict("The original main restarted or changed identity")
+            self.boot, self._restarting, self._restarted = system["boot_id"], False, True
+            self._note("main_restarted", main_boot=self.boot)
         return system
 
     def _status(self, deadline, *, check_health=True, _system=None):
@@ -322,6 +333,9 @@ class PairedKeyboard:
                        or any(type(remote.get(name)) is not bool for name in ("connected", "connecting", "unpairing"))
                        for remote in remotes)):
             raise KeyboardConflict("The remote UI returned invalid boot or pairing state")
+        if self._restarted:
+            # Each boot counts its remote generations from the start.
+            self._administration.generation, self._restarted = state["remote_generation"], False
         return state
 
     def _keyboard_remote(self, state):
@@ -589,6 +603,65 @@ class PairedKeyboard:
                 self._note("disconnected", main_boot=self.boot, bonded=True, connected=False)
                 return self
             self._pause(deadline)
+
+    def main_restarting(self):
+        """Follow the one restart this test is about to request; the bond must survive it."""
+        if not self._created or self._closed or self._siblings():
+            raise RuntimeError("Only this test's single paired keyboard can follow a restart")
+        self._restarting = True
+
+    def _await(self, deadline, reached, message):
+        """Poll the main's list of remotes until this still-paired keyboard satisfies ``reached``."""
+        try:
+            while True:
+                state = self._status(deadline)
+                remote = self._keyboard_remote(state)
+                if state["remote_generation"] != self._administration.generation or remote is None:
+                    raise KeyboardConflict("The keyboard bond changed while the remote slept or woke")
+                if reached(state, remote):
+                    return state
+                self._pause(deadline)
+        except TimeoutError as error:
+            raise AssertionError(message) from error
+
+    def sleep(self):
+        """Disconnect and stop advertising, as an idle remote does, keeping the bond.
+
+        Returns once the main lists the remote as waiting: its background
+        connection is pending, which no radio observer can see.
+        """
+        if not self._created or self._closed or self._disconnected:
+            raise RuntimeError("Only a connected test keyboard can fall asleep")
+        self._release_before_unpair()
+        receipt = self.worker.disconnect()
+        self._disconnected = True
+        if not isinstance(receipt, dict) or receipt.get("connected") is not False:
+            raise KeyboardConflict("The keyboard link did not end")
+        self._await(time.monotonic() + self.timeout,
+                    lambda state, remote: remote["connected"] is False and remote.get("waiting") is True,
+                    "The main did not start waiting for its sleeping remote")
+        self._note("asleep", main_boot=self.boot, bonded=True, connected=False, waiting=True)
+        return self
+
+    def wake(self, *, timeout=RECONNECT_SECONDS):
+        """Advertise again; the main must reconnect by itself, without another pairing."""
+        if not self._created or self._closed or not self._disconnected:
+            raise RuntimeError("Only a sleeping test keyboard can wake")
+        self.worker.advertise()
+        self._disconnected = False
+        return self.assert_reconnected(timeout=timeout)
+
+    def assert_reconnected(self, *, timeout=RECONNECT_SECONDS):
+        """Require the main's own reconnection to this awake keyboard, without another pairing."""
+        if not self._created or self._closed or self._disconnected:
+            raise RuntimeError("Only an awake test keyboard can reconnect")
+        _positive_seconds(timeout, "Remote reconnection timeout")
+        started = time.monotonic()
+        self._await(started + timeout, lambda state, remote: self._ready(state),
+                    "The main did not reconnect to its awake paired remote")
+        self._note("reconnected", main_boot=self.boot, connected=True,
+                   reconnect_ms=round((time.monotonic() - started) * 1000))
+        return self
 
     def checkpoint(self, *, kind="ble_report", _system=None):
         if not self._created or self._closed:

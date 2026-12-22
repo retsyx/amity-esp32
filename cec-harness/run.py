@@ -22,6 +22,8 @@ from functional_tests.ble_keyboard import (test_ble_keyboard_lifecycle, test_ble
                                          test_ble_keyboard_remote, test_ble_keyboard_early_link_loss,
                                          test_ble_keyboard_two_remotes, test_ble_keyboard_battery_cycles)
 from functional_tests.matter import test_matter_accessory_local, test_matter_accessory_remote
+from functional_tests.matter_pairing import (test_matter_pairing_remote_asleep, test_matter_pairing_one_remote_asleep,
+                                             test_matter_setup_at_boot_paired_remote)
 from functional_tests.homekit import test_homekit_accessory_local, test_homekit_accessory_remote
 from functional_tests.add_amity import test_add_amity
 from functional_tests.hdmi_scan import test_hdmi_scan
@@ -79,7 +81,10 @@ if __name__ == "__main__":
                                test_default_physical_address_remote, test_default_physical_address_remote_scanned),
                            "ble_keyboard": (test_ble_keyboard_lifecycle, test_ble_keyboard_local, test_ble_keyboard_remote,
                                             test_ble_keyboard_early_link_loss, test_ble_keyboard_two_remotes,
-                                            test_ble_keyboard_battery_cycles)},
+                                            test_ble_keyboard_battery_cycles),
+                           # Last: it replaces the bench's own Matter pairing.
+                           "matter_pairing": (test_matter_pairing_remote_asleep, test_matter_pairing_one_remote_asleep,
+                                              test_matter_setup_at_boot_paired_remote)},
                           opt_in_tests={"soak": test_soak,
                                         "consortium_four_duts_main4": test_consortium_four_duts_main4},
                           main_duts={"consortium_four_duts_main4": "amity-dut-4",

@@ -42,6 +42,9 @@ class FakeBackend:
         self.events.append(("disconnect",))
         self.ready = False
 
+    async def advertise(self):
+        self.events.append(("advertise",))
+
     async def forget_peer(self):
         if self.ready:
             raise RuntimeError("Peer remains connected")
@@ -291,6 +294,17 @@ class KeyboardWorkerTests(unittest.IsolatedAsyncioTestCase):
         await worker.close()
 
 
+    async def test_a_disconnected_keyboard_resumes_advertising_on_request(self):
+        worker, backend = await self.opened()
+        await worker.dispatch("disconnect", {})
+        result = await worker.dispatch("advertise", {})
+        self.assertGreater(result["advertising_monotonic_ns"], 0)
+        self.assertEqual(backend.events[1:], [("disconnect",), ("advertise",)])
+        with self.assertRaises(ValueError):
+            await worker.dispatch("advertise", {"unexpected": True})
+        await worker.close()
+
+
 class BlueZOwnershipTests(unittest.IsolatedAsyncioTestCase):
     def fixture(self, *, previous_bond=False):
         owner = BlueZKeyboard()
@@ -431,6 +445,12 @@ class BlueZOwnershipTests(unittest.IsolatedAsyncioTestCase):
         connected = False
         self.assertIs((await owner.status())["advertisement_registered"], False)
         self.assertEqual(events, [])
+        # A waking keyboard advertises at the unconnected rate, once.
+        await owner.advertise()
+        self.assertEqual(events, [advertisement])
+        self.assertIs(owner._connected_advertising, False)
+        with self.assertRaisesRegex(RuntimeError, "disconnected keyboard"):
+            await owner.advertise()
 
     def helper(self, events, *records):
         class Helper:

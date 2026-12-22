@@ -17,7 +17,7 @@ from unittest.mock import ANY, AsyncMock, Mock, patch
 from amity_harness.dut import AmityHTTPError
 from amity_harness.enrollment import main as enrollment_main
 from amity_harness.enrollment import (EnrollmentError, MatterEnrollment, _credentials,
-                                      _commission_factory, _read_credentials, _request, _verify_factory,
+                                      _commission_enrolled, _commission_factory, _read_credentials, _request, _verify_factory,
                                       _verify_factory_and_release,
                                       _worker, ensure_enrolled)
 from unit_tests.virtual_time import use_virtual_time
@@ -233,8 +233,8 @@ class EnrollmentTests(unittest.TestCase):
             if failure:
                 raise failure
             request = json.loads(options["input"])
-            result = ({"commissioned": True, "node_id": 1} if request["operation"] == "enroll"
-                      else {"factory_reset": True})
+            result = ({"factory_reset": True} if request["operation"] == "verify_factory"
+                      else {"commissioned": True, "node_id": 1})
             response = {"protocol_version": 1, "request_id": request["request_id"],
                         "device_id": request["device_id"], "operation": request["operation"], **result}
             if mutate:
@@ -269,6 +269,23 @@ class EnrollmentTests(unittest.TestCase):
         for change in (lambda r: r.update(factory_reset=False), lambda r: r.update(operation="enroll")):
             with self.subTest(change=change), self.assertRaises(EnrollmentError):
                 MatterEnrollment(runner=self.run_response([], change)).verify_factory(self.dut())
+
+    def test_enrolled_main_operations_confirm_commissioning_on_the_chosen_adapter(self):
+        for operation in ("add_controller", "replace_controller"):
+            calls = []
+            client = MatterEnrollment(credentials=self.enrollment_credentials(), ble_controller=1,
+                                      runner=self.run_response(calls))
+            with self.subTest(operation=operation):
+                self.assertEqual(getattr(client, operation)(self.dut())["node_id"], 1)
+                command, options = calls[0]
+                self.assertEqual(json.loads(options["input"])["operation"], operation)
+                self.assertEqual(command[command.index("--ble-controller") + 1], "1")
+                unconfirmed = MatterEnrollment(runner=self.run_response([], lambda r: r.update(commissioned=False)))
+                with self.assertRaises(EnrollmentError):
+                    getattr(unconfirmed, operation)(self.dut())
+
+    def test_discriminator_comes_from_the_private_credentials(self):
+        self.assertEqual(MatterEnrollment(credentials=self.enrollment_credentials()).discriminator(), 3840)
 
     def test_fourth_main_worker_requests_and_acknowledgments_remain_bound_to_its_identity(self):
         identity = "b" * 32
@@ -434,6 +451,21 @@ class EnrollmentTests(unittest.TestCase):
                     asyncio.run(_commission_factory(controller, clusters, CREDENTIALS, timeout=30))
                 self.assertEqual([call[0] for call in calls], ["pase", "read"])
 
+    def test_native_enrolled_main_keeps_its_network_and_requires_the_expected_pairings(self):
+        network = [{"networkID": b"bench"}]
+        for fabrics, replacing, joins in ((1, False, True), (0, True, True), (0, False, False),
+                                          (1, True, False), (None, False, False), (False, True, False)):
+            with self.subTest(fabrics=fabrics, replacing=replacing):
+                controller, clusters, calls = self.factory_controller(fabrics, network)
+                operation = _commission_enrolled(controller, clusters, CREDENTIALS, timeout=30, replacing=replacing)
+                if joins:
+                    asyncio.run(operation)
+                    self.assertEqual([call[0] for call in calls], ["pase", "read", "commission_wifi"])
+                else:
+                    with self.assertRaises(EnrollmentError):
+                        asyncio.run(operation)
+                    self.assertEqual([call[0] for call in calls], ["pase", "read"])
+
     def test_native_missing_factory_attributes_fail_closed(self):
         controller, clusters, calls = self.factory_controller()
 
@@ -476,13 +508,23 @@ class EnrollmentTests(unittest.TestCase):
         self.assertEqual((generations[1].parent / "current").resolve(), generations[1])
         self.assertEqual((generations[2].parent / "last-verification").resolve(), generations[2])
         self.assertTrue(generations[2].name.startswith("verification-"))
+        # An additional controller never replaces the bench's own.
+        request["operation"] = "add_controller"
+        self.assertTrue(_worker(request, args, runner=native)["commissioned"])
+        self.assertEqual((generations[1].parent / "current").resolve(), generations[1])
+        self.assertEqual((generations[3].parent / "last-additional").resolve(), generations[3])
+        request["operation"] = "replace_controller"
+        self.assertTrue(_worker(request, args, runner=native)["commissioned"])
+        self.assertEqual((generations[1].parent / "current").resolve(), generations[4])
+        self.assertFalse(generations[1].exists())
+        self.assertTrue(generations[3].exists())
 
     def test_worker_rejects_bad_request_identifiers_before_native_work(self):
         good = {"protocol_version": 1, "request_id": "1" * 32, "operation": "enroll",
                 "device_id": DEVICE_ID, "credentials": None}
         self.assertEqual(_request(io.StringIO(json.dumps(good))), good)
         for change in ({"device_id": "../escape"}, {"protocol_version": True}, {"request_id": "bad"},
-                       {"operation": "reset"}):
+                       {"operation": "reset"}, {"operation": ["enroll"]}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 _request(io.StringIO(json.dumps({**good, **change})))
 

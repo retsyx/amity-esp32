@@ -150,6 +150,10 @@ class KeyboardWorker:
             # Timestamp completed link teardown before the separate status
             # read; its latency must not extend the physical CEC budget.
             return {**status, "disconnected_monotonic_ns": disconnected}
+        if operation == "advertise":
+            _keys(arguments, ())
+            await self.backend.advertise()
+            return {"advertising_monotonic_ns": time.monotonic_ns()}
         if operation == "battery":
             _keys(arguments, ("level",))
             level = _battery_level(arguments["level"])
@@ -487,6 +491,12 @@ class BlueZKeyboard:
             objects = await self._objects()
             if objects.get(self.peer, {}).get("org.bluez.Device1", {}).get("Connected") is True:
                 await self._call(self.peer, "org.bluez.Device1", "Disconnect")
+
+    async def advertise(self):
+        """Resume the advertisement disconnect() ended, as a waking remote does."""
+        if self._advertising or not self._application or self.peer is None:
+            raise RuntimeError("Only a disconnected keyboard with an owned peer can wake")
+        await self._readvertise(False)
 
     async def forget_peer(self):
         """Forget only this fixture's disconnected peer, retaining all registrations."""

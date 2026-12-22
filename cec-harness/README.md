@@ -144,6 +144,8 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   inputs, checks keypad, playback, volume, mute and standby commands on local
   and member CEC wires, and verifies unsupported keys and an invalid input
   cause no control commands before a fresh supported key succeeds.
+- `functional_tests/matter_pairing.py` (`--test matter_pairing`): opens Matter
+  pairing beside paired remotes, asleep and awake; see [Matter pairing with sleeping remotes](#matter-pairing-with-sleeping-remotes).
 - `functional_tests/homekit.py` (`--test homekit`): pairs an aiohomekit IP
   controller through the HomeKit UI, verifies the accessory serial number,
   selects published inputs and checks remote keys, playback, volume, mute and
@@ -1311,6 +1313,40 @@ The worker releases buttons, unregisters its services and advertisement, restore
 the Pi's pairing setting and removes its new peer bond on exit. It does not
 restart Bluetooth or remove preexisting Pi bonds.
 
+## Matter pairing with sleeping remotes
+
+A paired remote spends most of its time asleep: disconnected and not
+advertising, while the main waits for it. `keyboard.sleep()` does the same and
+returns once the main lists the remote as waiting; `keyboard.wake()` advertises
+again and requires the main to reconnect without another pairing.
+`--test matter_pairing` presses the admin page's Start pairing, Stop pairing,
+Remove and Restart, and judges the result on the air. A second Pi Bluetooth
+adapter must hear the main's own setup advertisement, recognized by its
+discriminator, after Start pairing, and no longer after Stop pairing. After
+every wake, a tap must reach the source as a fresh CEC press and release.
+
+- With one remote, pairing first opens and closes while the remote is awake: the
+  control. It must then open and close while the remote sleeps. Pairing opens
+  once more during sleep, and a second Matter controller joins over Bluetooth
+  through that window, which ends it. The test then removes that controller.
+- With two remotes, pairing must open while one sleeps and the other is in use,
+  and the awake remote must keep working while pairing is open.
+- With the last Matter pairing removed and no remote paired, a restarted main
+  must open setup by itself within 30 seconds: the control. With a paired
+  remote it must not, so that the remote works straight after a restart. The
+  remote is asleep during one restart and awake during the next. Each time it
+  must reconnect and control the source, and the observer must hear no setup
+  advertisement from the restart until 30 seconds after the main is ready.
+  Start pairing must then open setup while the remote sleeps, and a new bench
+  controller joins through that window.
+
+The main keeps its Wi-Fi network when its last pairing is removed, so the admin
+page stays reachable. The new controller replaces the bench's saved one in
+`current/`, and later Matter scenarios use it. Cleanup closes open setup, removes
+the test's remotes and then restores Matter pairings, so a failed case also
+leaves the main with one working pairing. Letting a window expire is not
+covered: the admin page always opens it for five minutes.
+
 ## USB firmware update
 
 `./cec-harness/flash-duts PATH` writes one OTA partition image to every DUT
@@ -1459,6 +1495,7 @@ configuration and physical control through the replacement adapter,
 `--test hostname` for local and two-board hostname changes across reboots,
 `--test ble_keyboard` for six real BLE keyboard cases (requires an unpaired main),
 `--test matter` for Matter accessory controls with local and member equipment,
+`--test matter_pairing` for Matter pairing and setup at boot beside paired remotes (needs both Bluetooth adapters),
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,
 or `--test all` for all ordinary scenarios. The same credentials, TLS and output
 options apply. Reports with multiple entries have `passed` and `tests`; each

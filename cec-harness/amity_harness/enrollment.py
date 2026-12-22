@@ -12,6 +12,7 @@ from contextlib import contextmanager
 import ctypes
 import errno
 import fcntl
+from functools import partial
 import http.client
 import json
 import logging
@@ -46,6 +47,13 @@ _CLEANUP_ALLOWANCE = 10
 _TERMINATE_GRACE = 2
 _KILL_GRACE = 2
 _CREDENTIAL_FIELDS = {"wifi_ssid", "wifi_password", "matter_pin_code", "matter_discriminator"}
+# Each operation's private directory prefix and the link to its latest success.
+# "add_controller" and "replace_controller" join an enrolled main through a
+# pairing window it already opened; only the latter's fabric becomes current.
+_STORAGE = {"enroll": ("generation-", "current"),
+            "verify_factory": ("verification-", "last-verification"),
+            "add_controller": ("additional-", "last-additional"),
+            "replace_controller": ("generation-", "current")}
 
 
 class EnrollmentError(RuntimeError):
@@ -133,6 +141,26 @@ class MatterEnrollment:
         """Prove zero saved fabrics/networks and release the verification PASE."""
         return self._operation(dut, "verify_factory", timeout=timeout)
 
+    def add_controller(self, dut, *, timeout=None):
+        """Pair one more Matter controller through the enrolled main's open pairing window.
+
+        The bench's own controller stays the saved one. The caller removes the
+        additional pairing from the main afterwards.
+        """
+        return self._operation(dut, "add_controller", timeout=timeout)
+
+    def replace_controller(self, dut, *, timeout=None):
+        """Pair a new bench controller with a main whose last Matter pairing was removed.
+
+        The main keeps its Wi-Fi network, so this is not a factory enrollment.
+        """
+        return self._operation(dut, "replace_controller", timeout=timeout)
+
+    def discriminator(self):
+        """The main's Matter discriminator, which its setup advertisement carries."""
+        return _read_credentials(DEFAULT_CREDENTIALS if self.credentials is None
+                                 else self.credentials)["matter_discriminator"]
+
     def _operation(self, dut, operation, *, timeout=None):
         timeout = self.timeout if timeout is None else min(timeout, self.timeout)
         _positive_seconds(timeout, "Matter enrollment timeout")
@@ -142,7 +170,7 @@ class MatterEnrollment:
         request = {"protocol_version": _PROTOCOL_VERSION, "request_id": request_id, "operation": operation,
                    "device_id": dut.identity.device_id,
                    "credentials": None if self.credentials is None else _read_credentials(self.credentials)}
-        event_name = "commission" if operation == "enroll" else "verify_factory"
+        event_name = "commission" if operation == "enroll" else operation
         event("enrollment." + event_name + ".start", dut=dut.name, device_id=dut.identity.device_id,
               timeout_seconds=timeout)
         environment = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
@@ -158,7 +186,7 @@ class MatterEnrollment:
                     or reply.get("request_id") != request_id or reply.get("device_id") != dut.identity.device_id
                     or reply.get("operation") != operation):
                 raise EnrollmentError("Matter worker did not confirm the requested operation")
-            if operation == "enroll":
+            if operation != "verify_factory":
                 if (reply.get("commissioned") is not True or reply.get("node_id") != 1
                         or type(reply.get("node_id")) is not int):
                     raise EnrollmentError("Matter enrollment worker did not confirm commissioning")
@@ -380,7 +408,7 @@ def _worker(request, args, *, runner=None):
         raise ValueError("Matter controller storage must be private")
     owner = storage / request["device_id"]
     owner.mkdir(exist_ok=True, mode=0o700)
-    prefix = "generation-" if request["operation"] == "enroll" else "verification-"
+    prefix, current_name = _STORAGE[request["operation"]]
     generation = Path(tempfile.mkdtemp(prefix=prefix, dir=owner))
     (generation / "platform").mkdir(mode=0o700)
     project = Path(__file__).resolve().parents[2]
@@ -399,15 +427,14 @@ def _worker(request, args, *, runner=None):
                         stdout=log, stderr=subprocess.STDOUT, check=False, timeout=args.timeout)
         if result.returncode != 0:
             raise EnrollmentError("Native Matter commissioning failed; inspect its private generation log")
-    current_name = "current" if request["operation"] == "enroll" else "last-verification"
     current = owner / ("." + current_name + "-" + uuid4().hex)
     current.symlink_to(generation.name)
     current.replace(owner / current_name)
     for previous in owner.glob(prefix + "*"):
         if previous != generation and previous.is_dir() and not previous.is_symlink():
             shutil.rmtree(previous)
-    result = ({"commissioned": True, "node_id": 1} if request["operation"] == "enroll"
-              else {"factory_reset": True})
+    result = ({"factory_reset": True} if request["operation"] == "verify_factory"
+              else {"commissioned": True, "node_id": 1})
     return {"protocol_version": _PROTOCOL_VERSION, "request_id": request["request_id"],
             "device_id": request["device_id"], "operation": request["operation"], **result}
 
@@ -420,9 +447,8 @@ async def _bounded(operation, deadline):
     return await asyncio.wait_for(operation, remaining)
 
 
-async def _verify_factory(controller, clusters, credentials, *, timeout):
-    """Read standard commissioning state over PASE without changing networks."""
-    deadline = time.monotonic() + timeout
+async def _read_saved(controller, clusters, credentials, deadline):
+    """Saved fabric count and networks, read over PASE without changing either."""
     await _bounded(controller.EstablishPASESessionBLE(
         credentials["matter_pin_code"], credentials["matter_discriminator"], 1), deadline)
     operational = clusters.OperationalCredentials
@@ -433,7 +459,13 @@ async def _verify_factory(controller, clusters, credentials, *, timeout):
         fabrics = attributes[0][operational][operational.Attributes.CommissionedFabrics]
         networks = attributes[0][network][network.Attributes.Networks]
     except (KeyError, TypeError):
-        raise EnrollmentError("Matter could not verify that the selected DUT is factory reset") from None
+        raise EnrollmentError("Matter could not verify the selected DUT's saved fabrics and networks") from None
+    return fabrics, networks
+
+
+async def _verify_factory(controller, clusters, credentials, *, timeout):
+    """Read standard commissioning state over PASE without changing networks."""
+    fabrics, networks = await _read_saved(controller, clusters, credentials, time.monotonic() + timeout)
     if (not isinstance(fabrics, int) or isinstance(fabrics, bool) or fabrics != 0
             or not isinstance(networks, list) or networks):
         raise EnrollmentError("The selected DUT must be factory reset; saved Matter fabrics or networks remain")
@@ -443,6 +475,10 @@ async def _commission_factory(controller, clusters, credentials, *, timeout):
     """Reject saved fabrics/networks over PASE before supplying Wi-Fi settings."""
     deadline = time.monotonic() + timeout
     await _verify_factory(controller, clusters, credentials, timeout=timeout)
+    await _commission_wifi(controller, credentials, deadline)
+
+
+async def _commission_wifi(controller, credentials, deadline):
     # The Python SDK's bare Commission() starts with empty network parameters.
     # CommissionWiFi supplies them and reuses this same node's established PASE.
     node = await _bounded(controller.CommissionWiFi(
@@ -450,6 +486,17 @@ async def _commission_factory(controller, clusters, credentials, *, timeout):
         credentials["wifi_ssid"], credentials["wifi_password"]), deadline)
     if not isinstance(node, int) or isinstance(node, bool) or node != 1:
         raise EnrollmentError("Matter controller did not confirm the assigned node")
+
+
+async def _commission_enrolled(controller, clusters, credentials, *, timeout, replacing):
+    """Join an enrolled main over BLE; it already uses the supplied Wi-Fi network."""
+    deadline = time.monotonic() + timeout
+    fabrics, _ = await _read_saved(controller, clusters, credentials, deadline)
+    if (not isinstance(fabrics, int) or isinstance(fabrics, bool)
+            or (fabrics != 0 if replacing else fabrics < 1)):
+        raise EnrollmentError("The main still has a Matter pairing" if replacing
+                              else "The main has no Matter pairing to add a controller to")
+    await _commission_wifi(controller, credentials, deadline)
 
 
 async def _verify_factory_and_release(controller, clusters, credentials, *, timeout):
@@ -494,7 +541,9 @@ def _native_worker(request, args):
         controller = admin.NewController(nodeId=112233, paaTrustStorePath=str(args.paa_path))
         credentials = _credentials(request["credentials"])
 
-        operation = _commission_factory if request["operation"] == "enroll" else _verify_factory_and_release
+        operation = {"enroll": _commission_factory, "verify_factory": _verify_factory_and_release,
+                     "add_controller": partial(_commission_enrolled, replacing=False),
+                     "replace_controller": partial(_commission_enrolled, replacing=True)}[request["operation"]]
         asyncio.run(operation(controller, Clusters, credentials, timeout=args.timeout))
     finally:
         if controller is not None:
@@ -509,7 +558,7 @@ def _request(stream):
     value = json.loads(stream.read(_MAX_REQUEST + 1))
     if (not isinstance(value, dict) or set(value) != {"protocol_version", "request_id", "device_id", "credentials", "operation"}
             or type(value["protocol_version"]) is not int or value["protocol_version"] != _PROTOCOL_VERSION
-            or value["operation"] not in ("enroll", "verify_factory")
+            or not isinstance(value["operation"], str) or value["operation"] not in _STORAGE
             or not isinstance(value["request_id"], str) or re.fullmatch(r"[0-9a-f]{32}", value["request_id"]) is None
             or not isinstance(value["device_id"], str) or re.fullmatch(r"[0-9a-f]{32}", value["device_id"]) is None):
         raise ValueError("Invalid Matter enrollment request")
