@@ -28,12 +28,12 @@ fixture=dict(hostname='amity-dut',boot_id=BOOT,hostname_probes=0,hostname_ready=
              settings_fail=False,settings_outcome='applied',settings_http500=False,hostname_fail=False,hostname_http500=False,hostname_after_adapter=None,remote_status='ready',named=True,operations={},next_id=100)
 editor=dict(version=1,activities=[],device_choices=[],expected_config_revision='1',expected_presentation_revision='1')
 configuration=dict(version=4,controller_octopus_id=MAIN,config_revision='1',presentation_revision='1',activities=[],
-                   octopuses=[dict(octopus_id=MAIN,supported_tentacles=1),dict(octopus_id=MEMBER,supported_tentacles=4)])
+                   octopuses=[dict(octopus_id=MAIN,supported_tentacles=4),dict(octopus_id=MEMBER,supported_tentacles=4)])
 def adapter(slot,configured=True,default='1.0.0.0',observed=None):
     return dict(tentacle_id=slot,name=f'HDMI adapter {slot+1}',configured=configured,
                 default_front_physical_address=default,observed_front_physical_address=observed,
                 effective_front_physical_address=(observed or default) if configured else None)
-settings={MAIN:dict(hostname='amity-dut',boot_id=BOOT,hostname_revision='1',settings_revision='1',adapters=[adapter(0)]),
+settings={MAIN:dict(hostname='amity-dut',boot_id=BOOT,hostname_revision='1',settings_revision='1',adapters=[adapter(slot) for slot in range(4)]),
           MEMBER:dict(hostname='amity-bedroom',boot_id=REMOTE_BOOT,hostname_revision='9007199254740995',settings_revision='9007199254740993',adapters=[
               adapter(0,default='2.0.0.0',observed='3.0.0.0'),adapter(1,default='4.0.0.0'),
               adapter(2,configured=False),adapter(3,default='A.B.0.0')])}
@@ -136,7 +136,7 @@ def main():
                 page.locator('[data-tab=amityDevices]').click();expect(page.locator('#managedAmityList > article')).to_have_count(2)
             def open_settings(index=1):
                 manage();page.locator('#managedAmityList > article').nth(index).get_by_role('button',name='Settings',exact=True).click()
-                d=page.locator('dialog.adapter-settings:visible');expect(d.get_by_role('table')).to_have_count(1);expect(d.locator('tbody tr')).to_have_count(1 if index==0 else 4);return d
+                d=page.locator('dialog.adapter-settings:visible');expect(d.get_by_role('table')).to_have_count(1);expect(d.locator('tbody tr')).to_have_count(4);return d
             def close(d):d.get_by_role('button',name='Cancel',exact=True).click();expect(d).to_have_count(0)
             def input_for(d,slot):return d.get_by_role('textbox',name=f'Default address for adapter {slot+1}',exact=True)
             def settings_posts():return [(path,body) for path,body in fixture['calls'] if path.endswith('/settings')]
@@ -161,11 +161,12 @@ def main():
             enter();expect(page.locator('#frontPhysicalAddress')).to_have_count(0);expect(page.locator('#changeFrontPhysicalAddress')).to_have_count(0)
             expect(page.locator('#diagnostics')).to_contain_text('Firmware 0.1.73');expect(page.locator('#diagnostics')).to_contain_text('Remote Not paired')
             expect(page.locator('#advanced')).not_to_contain_text('Front physical address');passed('global address control moved out of Advanced; firmware and remote diagnostics retained')
-            before=deepcopy(fixture['calls']);d=open_settings(0);expect(d.locator('h3')).to_have_text('living-room settings');expect(input_for(d,0)).to_be_enabled()
+            before=deepcopy(fixture['calls']);d=open_settings(0);expect(d.locator('h3')).to_have_text('living-room settings')
+            for slot in range(4):expect(input_for(d,slot)).to_be_enabled()
             expect(d.get_by_role('columnheader')).to_have_text(['Adapter','Default','Detected Address','Selected Address'])
-            expect(d.get_by_role('rowheader')).to_have_text(['1']);expect(d.locator('tbody td').nth(1)).to_have_text('—');expect(d.locator('tbody td').nth(2)).to_have_text('1.0.0.0');assert fixture['calls']==before
+            expect(d.get_by_role('rowheader')).to_have_text(['1','2','3','4']);expect(d.locator('tbody td').nth(1)).to_have_text('—');expect(d.locator('tbody td').nth(2)).to_have_text('1.0.0.0');assert fixture['calls']==before
             expect(d).not_to_contain_text('front');expect(d).not_to_contain_text('Configured HDMI adapters can be edited.');expect(d).not_to_contain_text('restart')
-            passed('fixed adapter remains editable; opening named device settings sends no mutation or scan');close(d)
+            passed('every adapter of the main is editable; opening named device settings sends no mutation or scan');close(d)
             d=open_settings();expect(d.locator('h3')).to_have_text('amity-bedroom settings');expect(d.get_by_role('rowheader').last).to_have_text('4')
             for slot in (0,1,3):expect(input_for(d,slot)).to_be_enabled()
             expect(input_for(d,2)).to_be_disabled()

@@ -35,7 +35,7 @@ def main():
     fixture = {}
     checks, errors = [], []
     config = dict(version=4, controller_octopus_id=MAIN, config_revision='1', presentation_revision='1',
-                  octopuses=[dict(octopus_id=n, supported_tentacles=1) for n in (MAIN, MEMBER, OFFLINE)],
+                  octopuses=[dict(octopus_id=n, supported_tentacles=4) for n in (MAIN, MEMBER, OFFLINE)],
                   activities=[])
     editor = dict(version=1, expected_config_revision='1', expected_presentation_revision='1', activities=[], device_choices=[])
 

@@ -710,8 +710,13 @@ def main(argv=None):
                 expect(connection).to_have_value('0:front')
                 connection.select_option('2:front')
                 expect(connection).to_have_value('2:front')
+                system['membership']['peers'] = []
+                page.evaluate('() => window.amityInterface.refresh()')
+                expect(replacement_dialog).to_contain_text('amity-replacement is not connected.')
+                expect(connection.locator('option')).to_have_count(8)
+                expect(connection).to_have_value('2:front')
                 replacement_dialog.get_by_role('button', name='Cancel', exact=True).click()
-                passed('management loads canonical saved owners and components while the activity editor keeps its projection, and Replace offers every adapter')
+                passed('management loads canonical saved owners and components while the activity editor keeps its projection, and Replace offers every adapter, also of an Amity it lost')
             finally:
                 fixture['config'].clear()
                 fixture['config'].update(saved_configuration)

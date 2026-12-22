@@ -133,7 +133,7 @@ class UpgradeFixture:
             self.members.append(member)
         self.config = dict(version=4, consortium_id=GROUP, controller_octopus_id=self.main.identity.device_id,
             config_revision='7', presentation_revision='4',
-            octopuses=[{'octopus_id': owner, 'supported_tentacles': 1} for owner in self.ids],
+            octopuses=[{'octopus_id': owner, 'supported_tentacles': 4} for owner in self.ids],
             adapter_settings=[{'octopus_id': owner, 'tentacle_id': 0, 'default_front_physical_address': '1.0.0.0'} for owner in self.ids],
             components=[{'component_id': '5'*32, 'label': 'Saved player', 'kind': 'source',
                 'qualified_name': {'octopus_id': self.members[0].device_id,

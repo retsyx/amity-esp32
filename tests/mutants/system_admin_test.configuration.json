@@ -96,22 +96,15 @@
       "id": "initial-expects-revisions",
       "check": "a first configuration is staged as the first record",
       "file": "components/web_admin/system_admin.cpp",
-      "find": "const auto expected=initialize?config_store::RevisionPair{}:candidate.revisions();",
-      "replace": "const auto expected=candidate.revisions();"
+      "find": "stage_system_configuration(std::move(candidate),{},message)",
+      "replace": "stage_system_configuration(candidate,candidate.revisions(),message)"
     },
     {
       "id": "always-staged",
       "check": "an unchanged record is published without staging",
       "file": "components/web_admin/system_admin.cpp",
-      "find": "const bool staged_configuration=initialize||hardware_changed;",
-      "replace": "const bool staged_configuration=true;"
-    },
-    {
-      "id": "hardware-change-not-staged",
-      "check": "more hardware capacity is staged",
-      "file": "components/web_admin/system_admin.cpp",
-      "find": "const bool staged_configuration=initialize||hardware_changed;",
-      "replace": "const bool staged_configuration=initialize;"
+      "find": "    if(initialize){\n        result=config_store::stage_system_configuration(",
+      "replace": "    if(true){\n        result=config_store::stage_system_configuration("
     },
     {
       "id": "staged-snapshot-not-read",
@@ -138,7 +131,7 @@
       "id": "unchanged-record-deferred",
       "check": "an unchanged record is never deferred",
       "file": "components/web_admin/system_admin.cpp",
-      "find": "if(staged_configuration&&running&&esp_ota_get_state_partition(",
+      "find": "if(initialize&&running&&esp_ota_get_state_partition(",
       "replace": "if(running&&esp_ota_get_state_partition("
     },
     {
@@ -173,15 +166,15 @@
       "id": "staged-commit-dropped",
       "check": "a staged configuration is committed",
       "file": "components/web_admin/system_admin.cpp",
-      "find": "staged_configuration?std::function<esp_err_t()>([&]{return config_store::activate_system_configuration(configuration,message);}):std::function<esp_err_t()>{}",
+      "find": "initialize?std::function<esp_err_t()>([&]{return config_store::activate_system_configuration(configuration,message);}):std::function<esp_err_t()>{}",
       "replace": "std::function<esp_err_t()>{}"
     },
     {
       "id": "configure-result-ignored",
       "check": "a failed activation fails the load",
       "file": "components/web_admin/system_admin.cpp",
-      "find": "result=service.configure(configuration,staged_configuration?",
-      "replace": "(void)service.configure(configuration,staged_configuration?"
+      "find": "result=service.configure(configuration,initialize?",
+      "replace": "(void)service.configure(configuration,initialize?"
     },
     {
       "id": "activation-without-deferral",

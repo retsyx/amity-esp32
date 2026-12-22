@@ -54,9 +54,5 @@ bool propose_octopus_removal(const Configuration &previous, model::OctopusId own
 bool validate_configuration(const Configuration &configuration, std::string &error) {
     return AMITY_SEAM(config_store::validate_configuration, configuration, error);
 }
-bool reconcile_hardware_profile(Configuration &configuration, model::OctopusId owner, uint8_t capacity, bool &changed,
-                                std::string &error) {
-    return AMITY_SEAM(config_store::reconcile_hardware_profile, configuration, owner, capacity, changed, error);
-}
 
 }  // namespace config_store

@@ -44,7 +44,7 @@ if(AMITY_TEST_TIER STREQUAL sdk)
             adapter_settings_seams group_firmware_update_seams config_store_nvs_seams hub_service_seams core_fakes
             httpd_fake amity_model amity_consortium cjson OpenSSL::Crypto
         REGISTRY
-        SCENARIOS error-response rejection-before-body retained retained-pending-image hardware-change
+        SCENARIOS error-response rejection-before-body retained retained-pending-image
             initial-configuration pending-image pending-image-healthy pending-initial-healthy reservation-failure
             commit-failure read-failure foreign-controller deferred-load passive-states config-read config-unavailable
             admission-contract admission-start admission-completes admission-wrong-name admission-scan-change

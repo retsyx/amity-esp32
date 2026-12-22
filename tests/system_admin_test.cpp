@@ -141,7 +141,7 @@ struct System {
     // Runs while a response is sent, after its bytes are fixed.
     std::function<void()> during_send;
 
-    explicit System(uint8_t tentacles = 1) {
+    System() {
         status.initialized = status.coordinator = status.authority_ready = true;
         status.membership_revision = 7;
         install_hub();
@@ -164,10 +164,8 @@ struct System {
                 return false;
             });
         control.set_identity(id<m::ConsortiumId>(1), id<m::OctopusId>(2));
-        if (tentacles != control.supported_tentacles()) {
-            const cec::BoardProfile profile{cec::BoardProfileId::Development4Tentacle, 1, tentacles, {}, -1, -1};
-            CHECK(control.start(profile, device_settings::default_adapter_physical_addresses()) == ESP_OK);
-        }
+        const cec::BoardProfile profile{cec::BoardProfileId::Development4Tentacle, 1, amity::max_tentacles, {}, -1, -1};
+        CHECK(control.start(profile, device_settings::default_adapter_physical_addresses()) == ESP_OK);
     }
 
     void install_hub() {
@@ -346,50 +344,32 @@ void retained_configuration(bool pending_image) {
 void retained() { retained_configuration(false); }
 void retained_pending_image() { retained_configuration(true); }
 
-// More hardware capacity is staged and committed before it is published.
-void hardware_change() {
-    System system(4);
-    system.save(direct_configuration());
-    const auto old = system.saved;
+// First boot creates the configuration for this controller and its adapters.
+// It is staged and committed before it is published.
+void initial_configuration() {
+    System system;
     ConfigurationSnapshot staged;
     system.on_commit = [&] {
         staged = system.journal->staged();
         CHECK(staged && !system.control.configuration_snapshot());
     };
-    amity_seam::clear_calls();
-    CHECK(web_admin::load_configuration(system.control) == ESP_OK);
-    CHECK(stages() == 1 && commits() == 1);
-    CHECK(system.events == std::vector<std::string>({"reserve", "commit", "publish"}));
-    const auto published = system.control.configuration_snapshot();
-    CHECK(published == staged && published == system.saved && published != old);
-    CHECK(old->configuration.octopuses.front().supported_tentacles == 1);
-    CHECK(published->configuration.octopuses.front().supported_tentacles == 4);
-    CHECK(!web_admin::deferred_configuration && !web_admin::configuration_passive);
-}
-
-// First boot creates the configuration for this controller and publishes the
-// committed record.
-void initial_configuration() {
-    System system;
-    ConfigurationSnapshot staged;
-    system.on_commit = [&] { staged = system.journal->staged(); };
     CHECK(web_admin::load_configuration(system.control) == ESP_OK);
     CHECK(stages() == 1 && commits() == 1);
     const auto published = system.control.configuration_snapshot();
     CHECK(published && published == system.saved && published == staged);
     CHECK(published->configuration.controller_octopus_id == system.control.octopus_id());
     CHECK(published->configuration.consortium_id == system.control.consortium_id());
+    CHECK(published->configuration.octopuses.front().supported_tentacles == 4);
     CHECK(system.events == std::vector<std::string>({"reserve", "commit", "publish"}));
+    CHECK(!web_admin::deferred_configuration && !web_admin::configuration_passive);
 }
 
-// A staged configuration waits for an updated image's health. Coordinator
+// A first configuration waits for an updated image's health. Coordinator
 // authority is withdrawn first, the candidate is published only as passive
-// metadata and the saved record keeps its revision. Until the image is
-// healthy, activation changes nothing.
+// metadata and nothing is saved. Until the image is healthy, activation
+// changes nothing.
 void pending_image() {
-    System system(4);
-    system.save(direct_configuration());
-    const auto old = system.saved;
+    System system;
     system.pending_image = true;
     system.healthy = false;
     amity_seam::clear_calls();
@@ -399,10 +379,9 @@ void pending_image() {
     CHECK(system.events == std::vector<std::string>({"disable"}));
     CHECK(web_admin::configuration_passive && web_admin::configuration_is_passive() && !system.control.accepts_local_input());
     CHECK(web_admin::deferred_configuration == candidate && system.control.configuration_snapshot() == candidate);
-    CHECK(candidate->configuration.octopuses.front().supported_tentacles == 4);
-    CHECK(system.saved == old && old->configuration.octopuses.front().supported_tentacles == 1);
+    CHECK(!system.saved);
     CHECK(web_admin::finish_configuration_activation() == ESP_ERR_INVALID_STATE);
-    CHECK(commits() == 0 && system.saved == old && system.events.size() == 1);
+    CHECK(commits() == 0 && !system.saved && system.events.size() == 1);
     CHECK(web_admin::deferred_configuration == candidate && web_admin::configuration_passive);
 }
 
@@ -411,9 +390,7 @@ void pending_image() {
 // and changes are accepted again. A failed commit withdraws authority again
 // and keeps the record for the next activation. Activation happens once.
 void pending_image_healthy() {
-    System system(4);
-    system.save(direct_configuration());
-    const auto old = system.saved;
+    System system;
     system.pending_image = true;
     system.healthy = false;
     amity_seam::clear_calls();
@@ -424,7 +401,7 @@ void pending_image_healthy() {
     system.commit_error = ESP_FAIL;
     system.events.clear();
     CHECK(web_admin::finish_configuration_activation() == ESP_FAIL);
-    CHECK(commits() == 1 && system.saved == old && system.hub.applied_config_revision == 0);
+    CHECK(commits() == 1 && !system.saved && system.hub.applied_config_revision == 0);
     CHECK(system.events == std::vector<std::string>({"enable", "reserve", "commit", "disable"}));
     CHECK(web_admin::configuration_passive && web_admin::deferred_configuration == candidate);
     CHECK(system.control.configuration_snapshot() == candidate && !system.control.accepts_local_input());
@@ -437,10 +414,9 @@ void pending_image_healthy() {
     CHECK(!web_admin::configuration_is_passive() && system.control.accepts_local_input());
     CHECK(system.hub.applied_config_revision == candidate->configuration.config_revision);
     CHECK(web_admin::finish_configuration_activation() == ESP_OK && commits() == 2 && system.events.size() == 3);
-    CHECK(old->configuration.octopuses.front().supported_tentacles == 1);
 }
 
-// The same for a first configuration staged on an updated image.
+// The same when the first activation succeeds.
 void pending_initial_healthy() {
     System system;
     system.pending_image = true;
@@ -456,18 +432,14 @@ void pending_initial_healthy() {
     CHECK(system.hub.applied_config_revision == candidate->configuration.config_revision);
 }
 
-// A failed reservation or commit keeps the snapshot already published and
-// the saved record.
+// A failed reservation or commit publishes and saves nothing.
 void failed_activation(bool reservation) {
-    System system(4);
-    system.save(direct_configuration());
-    const auto old = system.saved;
-    CHECK(system.control.configure(old) == ESP_OK && system.control.configuration_snapshot() == old);
+    System system;
     if (reservation) system.reservation = ESP_FAIL;
     else system.commit_error = ESP_FAIL;
     amity_seam::clear_calls();
     CHECK(web_admin::load_configuration(system.control) == ESP_FAIL);
-    CHECK(system.control.configuration_snapshot() == old && system.saved == old);
+    CHECK(!system.control.configuration_snapshot() && !system.saved);
     CHECK(stages() == 1 && commits() == (reservation ? 0u : 1u));
 }
 void reservation_failure() { failed_activation(true); }
@@ -1394,7 +1366,6 @@ int main(int argc, char **argv) {
                                {"rejection-before-body", rejection_before_body},
                                {"retained", retained},
                                {"retained-pending-image", retained_pending_image},
-                               {"hardware-change", hardware_change},
                                {"initial-configuration", initial_configuration},
                                {"pending-image", pending_image},
                                {"pending-image-healthy", pending_image_healthy},

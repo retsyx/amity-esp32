@@ -291,23 +291,19 @@ esp_err_t load_configuration(amity::SystemControl& service,bool defer_configurat
     }else if(result!=ESP_OK)return result;
     else candidate=configuration->configuration;
     if(candidate.controller_octopus_id!=controller)return ESP_ERR_INVALID_STATE;
-    const auto expected=initialize?config_store::RevisionPair{}:candidate.revisions();
-    bool hardware_changed=false;
-    if(!config_store::reconcile_hardware_profile(candidate,service.octopus_id(),service.supported_tentacles(),hardware_changed,message))return ESP_ERR_INVALID_STATE;
-    const bool staged_configuration=initialize||hardware_changed;
-    if(staged_configuration){
-        result=config_store::stage_system_configuration(std::move(candidate),expected,message);if(result!=ESP_OK)return result;
+    if(initialize){
+        result=config_store::stage_system_configuration(std::move(candidate),{},message);if(result!=ESP_OK)return result;
         result=config_store::staged_system_configuration(configuration);if(result!=ESP_OK)return result;
     }
     esp_ota_img_states_t boot_state{};const auto* running=esp_ota_get_running_partition();
-    if(staged_configuration&&running&&esp_ota_get_state_partition(running,&boot_state)==ESP_OK&&boot_state==ESP_OTA_IMG_PENDING_VERIFY){
-        // Initial or hardware configuration writes wait for this image's
-        // protected local health before replacing the current active record.
+    if(initialize&&running&&esp_ota_get_state_partition(running,&boot_state)==ESP_OK&&boot_state==ESP_OTA_IMG_PENDING_VERIFY){
+        // The first configuration waits for this image's protected local
+        // health before it becomes the active record.
         result=service.transition_coordinator_authority(false);if(result!=ESP_OK)return result;
         result=service.configure_passive_metadata(configuration);if(result!=ESP_OK)return result;
         deferred_configuration=configuration;configuration_passive=true;return ESP_OK;
     }
-    result=service.configure(configuration,staged_configuration?std::function<esp_err_t()>([&]{return config_store::activate_system_configuration(configuration,message);}):std::function<esp_err_t()>{});
+    result=service.configure(configuration,initialize?std::function<esp_err_t()>([&]{return config_store::activate_system_configuration(configuration,message);}):std::function<esp_err_t()>{});
     return result;
 }
 

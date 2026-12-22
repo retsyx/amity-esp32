@@ -46,7 +46,7 @@ std::shared_ptr<Active> connection(bool server,bool matching,bool provisional){
  HelloFrame peer;peer.consortium_id=group.consortium;peer.octopus_id=active->tls->authenticated;
  peer.boot_id=ident<model::BootId>(server?5:4);peer.config_revision=server?2:7;
  peer.firmware_identity=matching?hex(std::string(32,char(0xab))):std::string(64,'c');
- peer.supported_tentacles=1;peer.configured_tentacles_mask=1;
+ peer.supported_tentacles=4;peer.configured_tentacles_mask=15;
  if(provisional){group.join_id=ident<model::JoinId>(8);group.join_digest=std::string(64,'d');group.joining_id=member;group.join_hostname="member";peer.pending_join_id=group.join_id;peer.join_digest=group.join_digest;}
  active->tls->incoming.push_back(hello_json(peer));
  if(!server)active->tls->incoming.push_back("{\"type\":\"link\",\"link_id\":\""+ident<model::LinkId>(9).str()+"\"}");

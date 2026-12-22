@@ -188,13 +188,13 @@ void journal(){
     auto peer=active->configuration;const auto owner=id<model::OctopusId>(70);peer.octopuses.push_back({owner,1});peer.components[0].record.qualified_name->port.octopus_id=owner;assert(cleanup.stage(peer,active->configuration.revisions(),error)==ConfigResult::ok);
 }
 void ownership_and_slots(){
-    auto c=direct_configuration();std::string error;bool changed=false;assert(validate_configuration(c,error));
+    auto c=direct_configuration();std::string error;assert(validate_configuration(c,error));
     auto unbound=c;unbound.controller_octopus_id.reset();assert(!validate_configuration(unbound,error));
     Memory memory;ConfigurationStore store(memory);ConfigurationSnapshot active;commit(store,c,{},active);
     auto foreign=active->configuration;const auto other_owner=id<model::OctopusId>(80);foreign.octopuses.push_back({other_owner,1});foreign.controller_octopus_id=other_owner;assert(validate_configuration(foreign,error)&&store.stage(foreign,active->configuration.revisions(),error)==ConfigResult::invalid);
     auto candidate=c;auto other=c.activities[0];other.activity_id=id<model::ActivityId>(71);other.label="Other";candidate.activities.push_back(other);candidate.activity_order.push_back(other.activity_id);reconcile_external_slots(c,candidate);assert(candidate.external_slots.size()==2);
     auto deleted=candidate;deleted.activities.erase(deleted.activities.begin());deleted.activity_order.erase(deleted.activity_order.begin());reconcile_external_slots(candidate,deleted);assert(deleted.external_slots[0].tombstone&&deleted.external_slots[1].activity_id==other.activity_id);
-    auto hardware=c;assert(reconcile_hardware_profile(hardware,*c.controller_octopus_id,4,changed,error)&&changed&&hardware.octopuses[0].supported_tentacles==4);assert(serialize_configuration(hardware).find("domains")==std::string::npos);
+    assert(serialize_configuration(c).find("domains")==std::string::npos);
 }
 void explicit_owner_removal(){
     auto previous=direct_configuration();std::string error;const auto removed=id<model::OctopusId>(70),other=id<model::OctopusId>(71);

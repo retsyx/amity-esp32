@@ -117,7 +117,7 @@ def main():
         order = [row['activity_id'] for row in rows]
         return dict(version=4, consortium_id=group, controller_octopus_id=controller,
                     config_revision=str(fixture['config_revision']), presentation_revision=str(fixture['presentation_revision']),
-                    octopuses=[dict(octopus_id=controller, supported_tentacles=1)],
+                    octopuses=[dict(octopus_id=controller, supported_tentacles=4)],
                     components=[dict(component_id=c['value'].removeprefix('component:'), label=c['title'],
                                      kind='display' if 'display' in c['roles'] else 'receiver' if 'audio' in c['roles'] else 'switch' if 'switch' in c['roles'] else 'source',
                                      qualified_name=dict(octopus_id=controller, tentacle_id=0,

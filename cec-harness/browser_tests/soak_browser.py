@@ -85,7 +85,7 @@ class LocalInterface:
                 front_address=4, back_address=0, tx_errors=0, rx_dropped=0),
             "/api/config": dict(version=4, controller_octopus_id=MAIN_ID,
                                 config_revision="7", presentation_revision="3",
-                                octopuses=[dict(octopus_id=owner, supported_tentacles=1)
+                                octopuses=[dict(octopus_id=owner, supported_tentacles=4)
                                            for owner in self.identities], activities=[]),
             "/api/system": self.system(),
             "/api/remotes": dict(ready=True, max_remotes=2, remotes=[]),

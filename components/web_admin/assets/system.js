@@ -166,7 +166,7 @@ window.amityInterface=(()=>{
   localRow.dataset.octopusId=system.octopus_id;localActions.append(button('Settings',()=>deviceSettings({octopus_id:system.octopus_id})));
   rows.push(localRow);
   const boards=[...(configuration.octopuses||[])];
-  for(const peer of system.membership?.peers||[])if((peer.enrolled||peer.provisional)&&!boards.some(board=>board.octopus_id===peer.octopus_id))boards.push({octopus_id:peer.octopus_id,supported_tentacles:peer.supported_tentacles||1});
+  for(const peer of system.membership?.peers||[])if((peer.enrolled||peer.provisional)&&!boards.some(board=>board.octopus_id===peer.octopus_id))boards.push({octopus_id:peer.octopus_id});
   for(const known of system.named_devices||[])if(!boards.some(board=>board.octopus_id===known.octopus_id))boards.push({octopus_id:known.octopus_id});
   for(const board of boards){
    if(board.octopus_id===original)continue;
@@ -460,7 +460,7 @@ window.amityInterface=(()=>{
   function plan(){
    const snapshot=configuration,current=system;if(!snapshot||!current)return null;
    const peer=(current.membership?.peers||[]).find(p=>p.octopus_id===replacementId),name=boardName({octopus_id:replacementId},current);
-   const connectors=[];for(let t=0;t<(peer?.supported_tentacles||1);t++)if((peer?.configured_tentacles_mask??1)&(1<<t))for(const side of ['front','back'])connectors.push({tentacle_id:t,side});
+   const connectors=[],wired=peer?.configured_tentacles_mask??15;for(let t=0;t<4;t++)if(wired&(1<<t))for(const side of ['front','back'])connectors.push({tentacle_id:t,side});
    const available=port=>connectors.some(c=>samePort(c,port));
    const seen=(current.observations||[]).filter(o=>o.resolved&&o.qualified_name?.octopus_id===replacementId).map(o=>o.qualified_name);
    const rows=[];

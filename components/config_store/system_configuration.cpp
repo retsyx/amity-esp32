@@ -370,20 +370,5 @@ bool validate_configuration(const Configuration& c,std::string& error) {
     if(counter.size()>configuration_payload_limit)return fail("Configuration exceeds saved payload capacity");
     error.clear();return true;
 }
-bool reconcile_hardware_profile(Configuration& configuration, model::OctopusId owner, uint8_t capacity,
-    bool& changed, std::string& error) {
-    changed = false;
-    if (!owner || !capacity || capacity > amity::max_tentacles || !validate_configuration(configuration,error)) {
-        if(error.empty())error="Invalid HDMI adapter capacity";
-        return false;
-    }
-    auto board=std::find_if(configuration.octopuses.begin(),configuration.octopuses.end(),[&](const auto& b){return b.octopus_id==owner;});
-    if(board==configuration.octopuses.end()){error="Hardware profile has no configured Amity device identity";return false;}
-    // Detachable adapter availability stays with the live owner. The saved
-    // roster records only the hardware profile capacity.
-    if(board->supported_tentacles<capacity){board->supported_tentacles=capacity;changed=true;}
-    error.clear();return true;
-}
-
 
 } // namespace config_store
