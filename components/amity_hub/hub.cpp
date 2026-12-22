@@ -335,10 +335,14 @@ void Hub::discovered(BusSide side, uint8_t address, uint8_t reported) {
     auto &typed = type_requested_[side == BusSide::Front ? 0 : 1][address];
     if (const auto *known = discovery_device(side, address)) {
         // A request still inside CEC's 1 s reply time stands. Active Source
-        // carries no device type; Report Physical Address does.
-        if (known->name.empty() && (reported == 0x82 || reported == 0x84) && now_us_ - asked >= 1000000 &&
+        // carries no device type; Report Physical Address does. A scan also
+        // finds devices that introduced themselves before this adapter had an
+        // address to ask from. "TV" is then only assumed as the name of a TV.
+        const bool scanned = reported == 0;
+        if ((known->name.empty() || (scanned && address == 0 && known->name == "TV")) &&
+            (scanned || reported == 0x82 || reported == 0x84) && now_us_ - asked >= 1000000 &&
             send(side, address, {0x46})) asked = now_us_;
-        if (known->type == 0xff && reported == 0x82 && now_us_ - typed >= 1000000 &&
+        if (known->type == 0xff && (scanned || reported == 0x82) && now_us_ - typed >= 1000000 &&
             send(side, address, {0x83})) typed = now_us_;
         return;
     }

@@ -8,7 +8,8 @@
 #include <set>
 using namespace joined;using amity::Activity;
 
-static const char* const tv_name="TV";
+// An adapter assumes "TV" for a TV that has not told its name.
+static const char* const tv_name="LG TV";
 // Line 0 is the display's. Adapter n has its Display side there on GPIO 2n+1
 // and its own player on line n+1 behind GPIO 2n+2.
 static std::vector<Line> wiring(unsigned adapters){
@@ -103,6 +104,54 @@ static void used_while_claiming(){
         t.select(-1);CHECK(!lines[0].device(tv_name).on);
     }
 }
+// One activity per adapter, each with the display, a soundbar beside it and
+// the player behind the adapter.
+static void check_every_adapter(Theater& t,unsigned adapters){
+    for(unsigned n=0;n<adapters;++n){
+        t.select(static_cast<int>(n));
+        CHECK(lines[0].device(tv_name).on&&lines[0].device("Soundbar").on&&lines[n+1].device("Player").on);
+        t.select(-1);
+        CHECK(!lines[0].device(tv_name).on&&!lines[0].device("Soundbar").on&&!lines[n+1].device("Player").on);
+    }
+}
+// Adapters that wait for an address overhear what the display's devices tell
+// the first one, but not their names. Each must still ask for them, also when
+// all of them scan the display at once.
+static void every_adapter_knows_the_display(){
+    for(const unsigned adapters:{2u,3u,4u})for(const int gap:{10,40}){
+        submission_gap_us=gap;Theater t(wiring(adapters));add_main(t,adapters);
+        std::vector<Activity> activities;std::vector<m::ScopedSelector> names;
+        for(uint8_t n=0;n<adapters;++n){
+            const auto id=std::to_string(n);activities.push_back({"Play "+id,"tv"+id,"player"+id,"bar"+id,"",0});
+            names.push_back({"tv"+id,t.main->name(n,m::Side::front,tv_name)});names.push_back({"bar"+id,t.main->name(n,m::Side::front,"Soundbar")});
+            names.push_back({"player"+id,t.main->name(n,m::Side::back,"Player")});
+        }
+        t.configure(std::move(activities),std::move(names));
+        t.boot();check_every_adapter(t,adapters);
+        t.scan();check_every_adapter(t,adapters);
+    }
+}
+// A device tells its vendor, or its type, before the adapter has an address to
+// ask it from. The scan then asks for all that is still missing, and asks once.
+static void introduced_before_the_scan(){
+    for(const bool typed:{false,true}){
+        Theater t(wiring(1));t.add_main({{1,2}});configure(t);t.run_ms(500);CHECK(address_of(1)==15);
+        lines[0].from_devices={frame({0x0f,0x87,0,0,0x10}),typed?physical_report(lines[0].device("Soundbar")):frame({0x5f,0x87,0,0,0x10})};
+        t.boot();
+        CHECK(count(1,{0x45,0x46},0)==1&&count(1,{0x45,0x83},0)==(typed?0:1)&&count(1,{0x40,0x46},0)==1);
+        t.select(0);CHECK(lines[0].device(tv_name).on);
+    }
+}
+// A TV may really be called "TV". Only a scan asks it again.
+static void tv_called_tv(){
+    auto wired=wiring(2);wired[0].devices[0].name="TV";
+    Theater t(std::move(wired));add_main(t,2);configure(t);t.boot();
+    auto& tv=lines[0].device("TV");const auto asked=[](int gpio){return count(gpio,{static_cast<uint8_t>(address_of(gpio)<<4),0x46},0);};
+    passed.clear();
+    for(unsigned i=0;i<5;++i){say(tv,physical_report(tv));t.run_ms(1500);say(tv,active_source(0,0));t.run_ms(1500);}
+    CHECK(asked(1)==0&&asked(3)==0);
+    t.scan();CHECK(asked(1)>=1&&asked(1)<=2&&asked(3)>=1&&asked(3)<=2);
+}
 // Adapters on two displays share nothing. While those of one take turns for
 // its line, or find it busy all the time, the others get their addresses.
 static void separate_displays(){
@@ -157,6 +206,6 @@ static void isolating_adapters_fall_quiet(){
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"one-display",one_display},{"display-gets-power",display_gets_power},{"nothing-attached",nothing_attached},
         {"plugged-in-later",plugged_in_later},{"used-while-claiming",used_while_claiming},
-        {"separate-displays",separate_displays},
+        {"every-adapter-knows-the-display",every_adapter_knows_the_display},{"introduced-before-the-scan",introduced_before_the_scan},{"tv-called-tv",tv_called_tv},{"separate-displays",separate_displays},
         {"falls-quiet",falls_quiet},{"isolating-adapters-fall-quiet",isolating_adapters_fall_quiet}});
 }
