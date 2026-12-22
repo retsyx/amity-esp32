@@ -452,6 +452,8 @@ bool has_fabric() { amity_test::fail(__FILE__, __LINE__, "has_fabric"); }
 bool station_provisioned() { amity_test::fail(__FILE__, __LINE__, "station_provisioned"); }
 bool station_connected() { amity_test::fail(__FILE__, __LINE__, "station_connected"); }
 bool commit_wifi() { amity_test::fail(__FILE__, __LINE__, "commit_wifi"); }
+bool station_has_address() { amity_test::fail(__FILE__, __LINE__, "station_has_address"); }
+bool release_stored_network() { amity_test::fail(__FILE__, __LINE__, "release_stored_network"); }
 void stop_dns_sd() { amity_test::fail(__FILE__, __LINE__, "stop_dns_sd"); }
 void unregister_attribute_access() { amity_test::fail(__FILE__, __LINE__, "unregister_attribute_access"); }
 void shutdown_server() { amity_test::fail(__FILE__, __LINE__, "shutdown_server"); }

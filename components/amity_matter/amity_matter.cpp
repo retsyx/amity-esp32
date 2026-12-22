@@ -274,6 +274,12 @@ void event_callback(const chip::DeviceLayer::ChipDeviceEvent *event, intptr_t)
         // Queue after all current event handlers, including SDK network commit.
         (void) amity_matter_controller_enrollment_complete();
         break;
+    case DeviceEventType::kCommissioningSessionStarted:
+        commissioning_session_started();
+        break;
+    case DeviceEventType::kFailSafeTimerExpired:
+        chip_port::end_connect_attempt();
+        break;
     case DeviceEventType::kCommissioningWindowOpened:
         ESP_LOGI(tag, "Commissioning window opened");
         break;

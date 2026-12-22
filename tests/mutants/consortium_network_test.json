@@ -498,6 +498,48 @@
       "file": "components/amity_matter/consortium_network.cpp",
       "find": "if(!transaction||!completed)return ESP_ERR_NO_MEM;",
       "replace": "if(!transaction&&!completed)return ESP_ERR_NO_MEM;"
+    },
+    {
+      "id": "release-keeps-network",
+      "check": "a home app's session takes the stored network out of the driver",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "bool release_stored_network(){return remove_other(nc::ESPWiFiDriver::GetInstance(),{});}",
+      "replace": "bool release_stored_network(){return true;}"
+    },
+    {
+      "id": "release-ignores-driver",
+      "check": "a driver that keeps the network is reported",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "bool release_stored_network(){return remove_other(nc::ESPWiFiDriver::GetInstance(),{});}",
+      "replace": "bool release_stored_network(){remove_other(nc::ESPWiFiDriver::GetInstance(),{});return true;}"
+    },
+    {
+      "id": "address-always",
+      "check": "commissioning reads the station's address",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "bool station_has_address(){return usable_ip();}",
+      "replace": "bool station_has_address(){return true;}"
+    },
+    {
+      "id": "address-never",
+      "check": "commissioning reads the station's address",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "bool station_has_address(){return usable_ip();}",
+      "replace": "bool station_has_address(){return false;}"
+    },
+    {
+      "id": "connect-timeout-stays",
+      "check": "an abandoned connect's timeout does not take the old network",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}",
+      "replace": "void end_connect_attempt(){\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}"
+    },
+    {
+      "id": "connect-stays-pending",
+      "check": "another attempt works at once after an abandoned connect",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}",
+      "replace": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n}"
     }
   ]
 }

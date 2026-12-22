@@ -1,0 +1,79 @@
+{
+  "include": "matter_wifi_driver_sdk.h",
+  "functions": [
+    {
+      "file": "src/platform/ESP32/ESP32Utils.cpp",
+      "name": "ESP32Utils::IsStationProvisioned"
+    },
+    {
+      "file": "src/platform/ESP32/ESP32Utils.cpp",
+      "name": "ESP32Utils::IsStationConnected"
+    },
+    {
+      "file": "src/platform/ESP32/ESP32Utils.cpp",
+      "name": "ESP32Utils::ClearWiFiStationProvision"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "GetConfiguredNetwork"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::NetworkMatch"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::BackupConfiguration"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::ConnectWiFiNetwork"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::Init"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::CommitConfiguration"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::RevertConfiguration"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::AddOrUpdateNetwork"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::RemoveNetwork"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::ConnectNetwork"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::OnConnectWiFiNetwork"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::OnConnectWiFiNetworkFailed",
+      "parameters": "()"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::OnConnectWiFiNetworkFailed",
+      "parameters": "(chip::System::Layer * aLayer, void * aAppState)"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::WiFiNetworkIterator::Count"
+    },
+    {
+      "file": "src/platform/ESP32/NetworkCommissioningDriver.cpp",
+      "name": "ESPWiFiDriver::WiFiNetworkIterator::Next"
+    }
+  ]
+}

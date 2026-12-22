@@ -257,6 +257,13 @@ Status ESPWiFiDriver::AddOrUpdateNetwork(ByteSpan ssid, ByteSpan credentials, Mu
     return AMITY_SEAM(chip::DeviceLayer::NetworkCommissioning::ESPWiFiDriver::AddOrUpdateNetwork, *this, ssid,
                       credentials, outDebugText, outNetworkIndex);
 }
+void ESPWiFiDriver::OnConnectWiFiNetworkFailed() {
+    AMITY_SEAM_AS(void (ESPWiFiDriver::*)(),
+                  chip::DeviceLayer::NetworkCommissioning::ESPWiFiDriver::OnConnectWiFiNetworkFailed, *this);
+}
+void ESPWiFiDriver::OnConnectWiFiNetworkFailed(chip::System::Layer *, void *) {
+    fail("the connect timeout, which clears the station's network");
+}
 
 }  // namespace NetworkCommissioning
 }  // namespace DeviceLayer

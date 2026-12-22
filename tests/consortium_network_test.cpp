@@ -418,6 +418,49 @@ void exported_credentials() {
     CHECK(!hooks.export_credentials(ssid, password) && ssid == "kept" && password == "kept");
 }
 
+// Commissioning reads the same address, and takes the stored network, whatever
+// its name, out of the driver once. It reports a driver that keeps it.
+void replaceable_network() {
+    using namespace amity_matter::chip_port;
+    begin();
+    CHECK(!station_has_address());
+    ip_at = 0;
+    CHECK(station_has_address());
+    const auto release = [] {
+        bool released = false;
+        amity_fake::run_as_chip_task([&] { released = release_stored_network(); });
+        return released;
+    };
+    CHECK(release() && driver.removes == 0);
+    driver.networks = {"home"};
+    CHECK(release() && driver.removes == 1 && driver.removed == "home");
+    driver.remove_status = wifi::Status::kUnknownError;
+    CHECK(!release() && driver.removes == 2 && driver.iterators == driver.releases);
+    driver.null_iterator = true;
+    CHECK(!release() && driver.removes == 2);
+    CHECK(driver.adds == 0 && driver.connects == 0 && commits() == 0 && reverts() == 0 && !staged);
+}
+
+// The connect of a home app that gave up ends without the driver's timeout,
+// which would clear the station's network. Other timers stay.
+void abandoned_connect() {
+    using wifi::ESPWiFiDriver;
+    begin();
+    unsigned ended = 0;
+    amity_seam::install<static_cast<void (ESPWiFiDriver::*)()>(&ESPWiFiDriver::OnConnectWiFiNetworkFailed)>(
+        [&](ESPWiFiDriver &) { ++ended; });
+    int other = 0;
+    amity_fake::run_as_chip_task([&] {
+        auto &timers = chip::DeviceLayer::SystemLayer();
+        timers.StartTimer(chip::System::Clock::Timeout(30000), ESPWiFiDriver::OnConnectWiFiNetworkFailed, nullptr);
+        timers.StartTimer(chip::System::Clock::Timeout(1), [](chip::System::Layer *, void *) {}, &other);
+        amity_matter::chip_port::end_connect_attempt();
+    });
+    CHECK(ended == 1 && amity_fake::chip_timers().size() == 1 && amity_fake::chip_timers()[0].context == &other);
+    amity_fake::run_as_chip_task([] { amity_matter::chip_port::end_connect_attempt(); });
+    CHECK(ended == 2 && amity_fake::chip_timers().size() == 1 && driver.removes == 0 && reverts() == 0);
+}
+
 // The hostname hooks delegate to the device settings: reading the hostname,
 // and applying an enrollment hostname exactly once with its error returned,
 // without touching the network interface.
@@ -467,6 +510,8 @@ int main(int argc, char **argv) {
                             {"transaction-busy", transaction_busy},
                             {"driver-calls", driver_calls},
                             {"exported-credentials", exported_credentials},
+                            {"replaceable-network", replaceable_network},
+                            {"abandoned-connect", abandoned_connect},
                             {"hostname-hooks", hostname_hooks},
                             {"install-failure", install_failure}});
 }

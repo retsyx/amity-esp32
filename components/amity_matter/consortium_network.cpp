@@ -1,11 +1,13 @@
 // Copyright 2026. SPDX-License-Identifier: GPL-3.0-or-later
 #include "amity/consortium/runtime.hpp"
+#include "controller.hpp"
 #include "device_settings.hpp"
 #include "esp_wifi.h"
 #include "esp_netif.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_matter.h"
+#include "platform/CHIPDeviceLayer.h"
 #include "platform/ESP32/NetworkCommissioningDriver.h"
 #include "platform/PlatformManager.h"
 #include "esp_memory_utils.h"
@@ -84,6 +86,14 @@ esp_err_t rollback(){
     const auto result=driver_call([]{return nc::ESPWiFiDriver::GetInstance().RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});
     if(result==ESP_OK)staged=false;
     xSemaphoreGive(transaction);return result;
+}
+}
+namespace amity_matter::chip_port {
+bool station_has_address(){return usable_ip();}
+bool release_stored_network(){return remove_other(nc::ESPWiFiDriver::GetInstance(),{});}
+void end_connect_attempt(){
+    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);
+    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();
 }
 }
 esp_err_t install_consortium_network_hooks(){transaction=xSemaphoreCreateMutex();completed=xSemaphoreCreateBinary();if(!transaction||!completed)return ESP_ERR_NO_MEM;

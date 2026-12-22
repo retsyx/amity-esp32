@@ -9,9 +9,10 @@
 #pragma once
 // The Matter controller logic that needs no CHIP SDK, in controller.cpp: the
 // enable and revocation latch, the enrollment check, taking the radio for a
-// commissioning window, state publication, input listing and key dispatch.
-// amity_matter.cpp holds the CHIP glue. It shares the state below and
-// implements chip_port, the SDK calls the logic makes.
+// commissioning window, letting a home app replace an unreachable network, state
+// publication, input listing and key dispatch. amity_matter.cpp holds the CHIP
+// glue. It shares the state below and, with consortium_network.cpp for the
+// network, implements chip_port, the SDK calls the logic makes.
 #include "amity_matter.h"
 #include <atomic>
 #include <cstddef>
@@ -35,6 +36,9 @@ void report(Attribute attribute);
 esp_err_t dispatch_key(uint8_t key);
 // Inputs are read from the saved configuration when used, never retained.
 size_t current_inputs();
+// A home app has proven the setup code and can now configure this board. Runs
+// on the CHIP task, before the app's first request.
+void commissioning_session_started();
 
 // The CHIP SDK calls the controller logic makes, one SDK operation each.
 namespace chip_port {
@@ -52,6 +56,16 @@ bool station_provisioned();
 bool station_connected();
 // Commits the commissioned Wi-Fi configuration, on the CHIP task.
 bool commit_wifi();
+// Whether the station has an IPv4 address.
+bool station_has_address();
+// Takes the stored network, if any, out of the Wi-Fi driver's working copy, on
+// the CHIP task. The driver saves a backup first and goes back to it when the
+// fail-safe expires or at the next boot, unless commissioning completes.
+bool release_stored_network();
+// Ends a connect the Wi-Fi driver still waits for, on the CHIP task, once the
+// fail-safe expired. The driver goes back to its backup then, but leaves the
+// connect's timeout running, which would clear the network it went back to.
+void end_connect_attempt();
 // The commissioning window, holding the stack lock. Opening one that is open
 // already succeeds.
 bool commissioning_open();

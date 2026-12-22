@@ -29,6 +29,7 @@ public:
     constexpr bool empty() const { return size() == 0; }
     constexpr pointer begin() const { return data(); }
     constexpr pointer end() const { return data() + size(); }
+    void reduce_size(size_t new_size) { mDataLen = new_size; }
 
 private:
     pointer mDataBuf = nullptr;

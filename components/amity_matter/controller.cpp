@@ -91,6 +91,19 @@ size_t current_inputs()
     return count <= AMITY_MATTER_MAX_INPUTS ? count : 0;
 }
 
+void commissioning_session_started()
+{
+    if (!controller_enabled.load() || !started.load()) return;
+    // The Wi-Fi driver holds one network and refuses one with another name. Let
+    // the first home replace a network that is out of reach, as after a move. A
+    // working connection stays, and so does the network of a paired home. Only
+    // an armed fail-safe brings the old network back if this home app gives up.
+    if (chip_port::fail_safe_disarmed() || chip_port::has_fabric() || chip_port::station_connected() ||
+        chip_port::station_has_address()) return;
+    if (!chip_port::release_stored_network())
+        ESP_LOGW(tag, "Stored Wi-Fi network could not be released; Matter setup accepts no other network");
+}
+
 }
 
 using namespace amity_matter;

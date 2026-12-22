@@ -10,6 +10,7 @@
 // The ESP32 Wi-Fi commissioning driver. Its members are strict seams.
 #include "esp_wifi.h"
 #include "platform/NetworkCommissioning.h"
+#include "system/SystemLayer.h"
 
 namespace chip {
 namespace DeviceLayer {
@@ -26,6 +27,8 @@ public:
     void ConnectNetwork(ByteSpan networkId, ConnectCallback *callback);
     Status AddOrUpdateNetwork(ByteSpan ssid, ByteSpan credentials, MutableCharSpan &outDebugText,
                               uint8_t &outNetworkIndex);
+    void OnConnectWiFiNetworkFailed();
+    static void OnConnectWiFiNetworkFailed(chip::System::Layer *aLayer, void *aAppState);
 
     static ESPWiFiDriver &GetInstance() {
         static ESPWiFiDriver instance;

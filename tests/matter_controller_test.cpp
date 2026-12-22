@@ -49,6 +49,7 @@ std::function<void()> during_report;
 // The commissioning state the enrollment check reads, and the calls it made.
 struct Commissioning {
     bool disarmed = true, fabric = true, provisioned = true, connected = true, commit = true;
+    bool address = true, release = true;
     std::vector<std::string> calls;
 } commissioning;
 
@@ -196,6 +197,16 @@ bool commit_wifi() {
     CHECK(chip_task);
     commissioning.calls.push_back("commit_wifi");
     return commissioning.commit;
+}
+bool station_has_address() {
+    CHECK(chip_task);
+    commissioning.calls.push_back("station_has_address");
+    return commissioning.address;
+}
+bool release_stored_network() {
+    CHECK(chip_task);
+    commissioning.calls.push_back("release_stored_network");
+    return commissioning.release;
 }
 
 void stop_dns_sd() {
@@ -505,6 +516,34 @@ void enrollment_fenced() {
     CHECK(commissioning.calls.empty());
 }
 
+// A home app that starts to configure the board may replace its stored network
+// only while a controller without a paired home is out of reach of it. The
+// armed fail-safe is what brings the old network back.
+void replaceable_network() {
+    const auto released = [] {
+        commissioning.calls.clear();
+        run_as_chip_task([](intptr_t) { commissioning_session_started(); });
+        const auto &calls = commissioning.calls;
+        return std::find(calls.begin(), calls.end(), "release_stored_network") != calls.end();
+    };
+    commissioning.disarmed = commissioning.fabric = commissioning.connected = commissioning.address = false;
+    CHECK(!released() && commissioning.calls.empty());
+    started.store(true);
+    CHECK(released() && !amity_fake::logged("could not be released"));
+    for (bool Commissioning::*kept : {&Commissioning::disarmed, &Commissioning::fabric, &Commissioning::connected,
+                                      &Commissioning::address}) {
+        commissioning.*kept = true;
+        CHECK(!released());
+        commissioning.*kept = false;
+        CHECK(released());
+    }
+    controller_enabled.store(false);
+    CHECK(!released() && commissioning.calls.empty());
+    controller_enabled.store(true);
+    commissioning.release = false;
+    CHECK(released() && amity_fake::logged("Stored Wi-Fi network could not be released"));
+}
+
 // Disabling revokes the controller and latches the revocation. A running
 // controller stops DNS-SD and attribute access and Apple cleanup before the
 // server shuts down, all under the stack lock, and the shared host stays.
@@ -643,6 +682,7 @@ int main(int argc, char **argv) {
                             {"fenced-entry-points", fenced_entry_points},
                             {"enrollment", enrollment},
                             {"enrollment-fenced", enrollment_fenced},
+                            {"replaceable-network", replaceable_network},
                             {"revocation", revocation},
                             {"revocation-before-start", revocation_before_start},
                             {"revocation-during-startup", revocation_during_startup},

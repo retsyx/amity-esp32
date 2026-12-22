@@ -1,0 +1,64 @@
+{
+  "ctest": "^matter_network_change_test\\.",
+  "targets": [
+    "matter_network_change_test"
+  ],
+  "mutants": [
+    {
+      "id": "stub-session-return",
+      "check": "a home app's session reaches the stored network",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "void commissioning_session_started()\n{",
+      "replace": "void commissioning_session_started()\n{return;"
+    },
+    {
+      "id": "release-with-home",
+      "check": "a paired home's network stays",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "if (chip_port::fail_safe_disarmed() || chip_port::has_fabric() || chip_port::station_connected() ||\n        chip_port::station_has_address()) return;",
+      "replace": "if (chip_port::fail_safe_disarmed() || chip_port::station_connected() ||\n        chip_port::station_has_address()) return;"
+    },
+    {
+      "id": "release-while-connected",
+      "check": "a connection that waits for its address stays",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "if (chip_port::fail_safe_disarmed() || chip_port::has_fabric() || chip_port::station_connected() ||\n        chip_port::station_has_address()) return;",
+      "replace": "if (chip_port::fail_safe_disarmed() || chip_port::has_fabric() ||\n        chip_port::station_has_address()) return;"
+    },
+    {
+      "id": "release-keeps-network",
+      "check": "a home app's session takes the stored network out of the driver",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "bool release_stored_network(){return remove_other(nc::ESPWiFiDriver::GetInstance(),{});}",
+      "replace": "bool release_stored_network(){return true;}"
+    },
+    {
+      "id": "release-drops-backup",
+      "check": "the old network survives until the home completes",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "bool release_stored_network(){return remove_other(nc::ESPWiFiDriver::GetInstance(),{});}",
+      "replace": "bool release_stored_network(){return remove_other(nc::ESPWiFiDriver::GetInstance(),{})&&nc::ESPWiFiDriver::GetInstance().CommitConfiguration()==CHIP_NO_ERROR;}"
+    },
+    {
+      "id": "release-disconnects",
+      "check": "the old network stays the station's until another one connects",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "bool release_stored_network(){return remove_other(nc::ESPWiFiDriver::GetInstance(),{});}",
+      "replace": "bool release_stored_network(){wifi_config_t none{};return remove_other(nc::ESPWiFiDriver::GetInstance(),{})&&esp_wifi_set_config(WIFI_IF_STA,&none)==ESP_OK;}"
+    },
+    {
+      "id": "connect-timeout-stays",
+      "check": "an abandoned connect's timeout does not take the old network",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}",
+      "replace": "void end_connect_attempt(){\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}"
+    },
+    {
+      "id": "connect-stays-pending",
+      "check": "another attempt works at once after an abandoned connect",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}",
+      "replace": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n}"
+    }
+  ]
+}

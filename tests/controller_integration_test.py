@@ -34,6 +34,12 @@ attributes=block((ROOT/'components/amity_matter/controller.hpp').read_text(),'en
 s=(ROOT/matter).read_text();start=s[s.index('extern "C" esp_err_t amity_matter_start('):]
 assert start.index('if (!controller_enabled.load()) return start_actuator_substrate();')<start.index('amity_matter_prepare_credentials()')<start.index('node::create(')
 assert 'Server::GetInstance().Init' not in body(matter,'esp_err_t start_actuator_substrate(')
+# A home app's session reaches the controller before the app's first request.
+assert '''case DeviceEventType::kCommissioningSessionStarted:
+        commissioning_session_started();''' in body(matter,'void event_callback(')
+# The end of one that gave up ends the Wi-Fi driver's pending connect.
+assert '''case DeviceEventType::kFailSafeTimerExpired:
+        chip_port::end_connect_attempt();''' in body(matter,'void event_callback(')
 disable=body(controller,'extern "C" esp_err_t amity_matter_set_controller_enabled(')+''.join(body(matter,s) for s in [
     'void stop_dns_sd(', 'void unregister_attribute_access(', 'void shutdown_server('])
 assert 'PlatformMgr().StopEventLoopTask' not in disable

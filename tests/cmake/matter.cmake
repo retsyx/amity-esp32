@@ -5,19 +5,22 @@
 # License, or (at your option) any later version.
 
 # Matter, the radio handoff and the consortium network hooks.
-if(AMITY_TEST_TIER STREQUAL standalone)
-    amity_test(diagnostics_test SOURCES "${T}/diagnostics_test.cpp" INCLUDES "${C}/amity_matter/include")
-    amity_test(apple_fabric_cleanup_test SOURCES "${T}/apple_fabric_cleanup_test.cpp"
-        INCLUDES "${C}/amity_matter/include")
 
-    # The CHIP fakes: the CHIP task and its stack lock, System Layer timers, and
-    # strict seams for the SDK calls that answer questions. Tests list
-    # matter_includes first among their INCLUDES.
+# The CHIP fakes: the CHIP task and its stack lock, System Layer timers, and
+# strict seams for the SDK calls that answer questions. Tests list
+# matter_includes first among their INCLUDES.
+if(NOT TARGET amity_matter_fakes)
     add_library(amity_matter_fakes OBJECT "${T}/amity_matter_fakes/amity_matter_fakes.cpp")
     target_include_directories(amity_matter_fakes PRIVATE "${T}/core_fakes" "${T}/amity_matter_fakes" "${T}")
     target_compile_options(amity_matter_fakes PRIVATE ${amity_seam_warnings})
     target_link_libraries(amity_matter_fakes PRIVATE strict)
-    set(matter_includes "${T}/core_fakes" "${T}/amity_matter_fakes")
+endif()
+set(matter_includes "${T}/core_fakes" "${T}/amity_matter_fakes")
+
+if(AMITY_TEST_TIER STREQUAL standalone)
+    amity_test(diagnostics_test SOURCES "${T}/diagnostics_test.cpp" INCLUDES "${C}/amity_matter/include")
+    amity_test(apple_fabric_cleanup_test SOURCES "${T}/apple_fabric_cleanup_test.cpp"
+        INCLUDES "${C}/amity_matter/include")
 
     amity_host_compile(apple_fabrics
         SOURCES "${C}/amity_matter/apple_fabrics.cpp"
@@ -75,8 +78,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
 
     # As in the firmware build, the hooks' aggregate initializer may leave the
     # hostname hooks to the assignments that follow it.
-    set(network_includes ${matter_includes} "${T}/crypto_fakes" "${C}/consortium/include" "${C}/amity_system/include"
-        "${C}/device_settings/include")
+    set(network_includes ${matter_includes} "${T}/crypto_fakes" "${C}/amity_matter/include"
+        "${C}/consortium/include" "${C}/amity_system/include" "${C}/device_settings/include")
     set_source_files_properties("${C}/amity_matter/consortium_network.cpp" "${T}/consortium_network_test.cpp"
         PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
     amity_host_compile(consortium_network
@@ -91,7 +94,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SCENARIOS address-at-6s address-at-34900ms immediate-address failed-association absent-callback address-never
             address-at-deadline address-after-deadline single-budget deadline-between-polls remove-failure add-failure
             stored-networks refused commit-and-rollback transaction-busy driver-calls exported-credentials
-            hostname-hooks install-failure)
+            replaceable-network abandoned-connect hostname-hooks install-failure)
 
     # The CHIP-free controller logic of amity_matter, built against a port the
     # test implements.
@@ -104,7 +107,38 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         LIBS core_fakes
         REGISTRY
         SCENARIOS before-start coalesced refused-publication reentrant-publication revoked-publication revoked-retry
-            input-list fenced-entry-points enrollment enrollment-fenced revocation revocation-before-start
-            revocation-during-startup open-commissioning open-commissioning-open open-commissioning-busy
-            open-commissioning-twice)
+            input-list fenced-entry-points enrollment enrollment-fenced replaceable-network revocation
+            revocation-before-start revocation-during-startup open-commissioning open-commissioning-open
+            open-commissioning-busy open-commissioning-twice)
+elseif(AMITY_TEST_TIER STREQUAL sdk)
+    # Amity's network change on the pinned SDK's Wi-Fi driver, whose functions
+    # are cut with #line directives that name their SDK files.
+    if(DEFINED ENV{ESP_MATTER_PATH})
+        set(matter_sdk "$ENV{ESP_MATTER_PATH}")
+    else()
+        set(matter_sdk "$ENV{HOME}/.espressif/v6.1/esp-matter")
+    endif()
+    set(matter_sdk "${matter_sdk}/connectedhomeip/connectedhomeip")
+    set(matter_sdk_functions "${CMAKE_CURRENT_BINARY_DIR}/matter_wifi_driver_sdk.cpp")
+    add_custom_command(OUTPUT "${matter_sdk_functions}"
+        COMMAND "${PYTHON3}" "${T}/extract_sdk_functions.py" "${T}/matter_wifi_driver_sdk.json"
+            "${matter_sdk_functions}" --idf "${matter_sdk}"
+        DEPENDS "${T}/extract_sdk_functions.py" "${T}/matter_wifi_driver_sdk.json"
+            "${matter_sdk}/src/platform/ESP32/NetworkCommissioningDriver.cpp"
+            "${matter_sdk}/src/platform/ESP32/ESP32Utils.cpp"
+        VERBATIM)
+    set_source_files_properties("${T}/matter_network_change_test.cpp"
+        PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
+    set_source_files_properties("${matter_sdk_functions}" PROPERTIES COMPILE_OPTIONS -Wno-unused-parameter)
+    amity_test(matter_network_change_test PTHREAD
+        SOURCES "${T}/matter_network_change_test.cpp" "${matter_sdk_functions}" "${C}/amity_matter/controller.cpp"
+        INCLUDES ${matter_includes} "${T}/crypto_fakes" "${T}" "${C}/amity_matter/include" "${C}/consortium/include"
+            "${C}/amity_system/include" "${C}/device_settings/include" "${C}/radio_control/include"
+        LIBS amity_matter_fakes core_fakes crypto_fakes consortium_runtime_seams device_settings_seams amity_consortium
+            amity_model
+        REGISTRY
+        SCENARIOS another-network abandoned abandoned-connecting power-loss connected briefly-away new-password
+            paired-home first-network no-backup)
+    unset(matter_sdk)
+    unset(matter_sdk_functions)
 endif()

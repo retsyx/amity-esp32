@@ -550,6 +550,55 @@
       "file": "components/amity_matter/controller.cpp",
       "find": "started.store(false);\n        ESP_LOGI",
       "replace": "ESP_LOGI"
+    },
+    {
+      "id": "stub-session-return",
+      "check": "a home app's session reaches the stored network",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "void commissioning_session_started()\n{",
+      "replace": "void commissioning_session_started()\n{return;"
+    },
+    {
+      "id": "session-after-revocation",
+      "check": "a disabled or stopped controller ignores a session",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "if (!controller_enabled.load() || !started.load()) return;\n    // The Wi-Fi driver",
+      "replace": "// The Wi-Fi driver"
+    },
+    {
+      "id": "release-without-fail-safe",
+      "check": "the network is released only while the fail-safe can bring it back",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "if (chip_port::fail_safe_disarmed() || chip_port::has_fabric() || chip_port::station_connected() ||\n        chip_port::station_has_address()) return;",
+      "replace": "if (chip_port::has_fabric() || chip_port::station_connected() ||\n        chip_port::station_has_address()) return;"
+    },
+    {
+      "id": "release-with-home",
+      "check": "a paired home's network stays",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "if (chip_port::fail_safe_disarmed() || chip_port::has_fabric() || chip_port::station_connected() ||\n        chip_port::station_has_address()) return;",
+      "replace": "if (chip_port::fail_safe_disarmed() || chip_port::station_connected() ||\n        chip_port::station_has_address()) return;"
+    },
+    {
+      "id": "release-with-address",
+      "check": "a working connection stays",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "if (chip_port::fail_safe_disarmed() || chip_port::has_fabric() || chip_port::station_connected() ||\n        chip_port::station_has_address()) return;",
+      "replace": "if (chip_port::fail_safe_disarmed() || chip_port::has_fabric() || chip_port::station_connected()) return;"
+    },
+    {
+      "id": "release-while-connected",
+      "check": "a connection that waits for its address stays",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "if (chip_port::fail_safe_disarmed() || chip_port::has_fabric() || chip_port::station_connected() ||\n        chip_port::station_has_address()) return;",
+      "replace": "if (chip_port::fail_safe_disarmed() || chip_port::has_fabric() ||\n        chip_port::station_has_address()) return;"
+    },
+    {
+      "id": "release-failure-silent",
+      "check": "a network that stays is logged",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "if (!chip_port::release_stored_network())",
+      "replace": "chip_port::release_stored_network();\n    if (false)"
     }
   ]
 }

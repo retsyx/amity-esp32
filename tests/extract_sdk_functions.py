@@ -10,7 +10,8 @@ The spec names the header the output includes first and the functions to cut:
                     "replace": [["esp_tls_conn_write", "__real_esp_tls_conn_write"]]}]}
 
 Each function is found by its definition, which must be unique in its file,
-and copied whole. Each replacement swaps every occurrence of a text that is
+and copied whole. "parameters", such as "()", picks one of several overloads.
+Each replacement swaps every occurrence of a text that is
 not part of a longer identifier, and must occur at least once. A #line
 directive before each function names its SDK file and line, so diagnostics,
 sanitizer reports and coverage point at the SDK source. A function that
@@ -33,10 +34,11 @@ def quoted(path):
     return '"' + str(path).replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def definition(text, name, where):
+def definition(text, name, where, parameters=None):
     """Return (start, end) of the definition of the C function name in text."""
     # A definition starts in the first column, unlike a call or a declaration in a body.
-    pattern = re.compile(r'^(?=\S)[^\n;{}#]*\b' + re.escape(name) + r'\s*\([^;{}]*\)\s*\{', re.M)
+    parameters = r'\([^;{}]*\)' if parameters is None else re.escape(parameters)
+    pattern = re.compile(r'^(?=\S)[^\n;{}#]*\b' + re.escape(name) + r'\s*' + parameters + r'\s*\{', re.M)
     matches = list(pattern.finditer(text))
     if len(matches) != 1:
         raise ValueError(f'{where}: {len(matches)} definitions of {name}()')
@@ -59,7 +61,7 @@ def extract(spec, idf, output):
         path = Path(idf) / function['file']
         where = f'$IDF_PATH/{function["file"]}'
         text = path.read_text()
-        start, end = definition(text, function['name'], where)
+        start, end = definition(text, function['name'], where, function.get('parameters'))
         body = text[start:end]
         for old, new in function.get('replace', []):
             pattern = re.compile(r'(?<!\w)' + re.escape(old) + r'(?!\w)')
