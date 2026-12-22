@@ -1079,7 +1079,20 @@ void set_up_remote(int index) {
     log_link_up(index, serial);
     auto stage = ble::PairingStage::Securing;
     begin_procedure(Procedure::Security, handle);
-    int err = wait_procedure(ble_gap_security_initiate(handle), 30000);
+    int err = ble_gap_security_initiate(handle);
+    if (err == BLE_HS_EALREADY) {
+        // The remote has already asked for security, so NimBLE is encrypting
+        // the link. The refused request made NimBLE forget that and report no
+        // result: let the encryption finish, then ask again.
+        ble_gap_conn_desc desc{};
+        for (int waited = 0; !(err = ble_gap_conn_find(handle, &desc)) && !desc.sec_state.encrypted && waited < 5000; waited += 20)
+            vTaskDelay(pdMS_TO_TICKS(20));
+        if (!err) {
+            begin_procedure(Procedure::Security, handle);
+            err = ble_gap_security_initiate(handle);
+        }
+    }
+    err = wait_procedure(err, 30000);
     if (!err) stage = ble::PairingStage::Secured;
     Profile profile = new_profile(index);
     ble::GattLayout layout;
@@ -1147,7 +1160,7 @@ void set_up_remote(int index) {
 // A remote being paired is never a saved one, so a bond the host still keeps
 // for it is stale: left by earlier firmware or by a removal that failed.
 // Security would reuse that key, which the remote may have discarded.
-int remove_stale_bond(uint16_t handle) {
+int remove_stale_bond(uint16_t handle, bool &removed) {
     Guard lock;
     ble_gap_conn_desc desc{};
     if (ble_gap_conn_find(handle, &desc)) return BLE_HS_ENOTCONN;
@@ -1158,6 +1171,7 @@ int remove_stale_bond(uint16_t handle) {
     ble_store_value_sec value{};
     if (ble_store_read_peer_sec(&key, &value)) return 0;
     ESP_LOGI(kTag, "Removing an earlier bond of the remote being paired");
+    removed = true;
     const int err = remove_peer(desc.peer_id_addr);
     if (err) ESP_LOGW(kTag, "Removing remote bond: %d", err);
     return err;
@@ -1193,10 +1207,16 @@ void finish_setup(int err, ble::SiriGeneration advertised) {
     if (!err) {
         log_link_up(index, serial);
         stage = ble::PairingStage::Securing;
-        err = remove_stale_bond(handle);
+        bool stale = false;
+        err = remove_stale_bond(handle, stale);
         if (!err) {
             begin_procedure(Procedure::Security, handle);
-            err = wait_procedure(ble_gap_security_initiate(handle), 30000);
+            err = ble_gap_security_initiate(handle);
+            // The remote has already asked for security, so NimBLE is pairing
+            // and will report the result. Only with a stale bond is it reusing
+            // that key instead; the next attempt pairs without it.
+            if (err == BLE_HS_EALREADY && !stale) err = 0;
+            err = wait_procedure(err, 30000);
         }
         if (!err) stage = ble::PairingStage::Secured;
     }

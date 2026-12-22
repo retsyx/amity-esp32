@@ -145,7 +145,9 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             stop-pairing-search stop-pairing-connect stop-pairing-security saved-layout disconnect-held-key
             changed-layout lost-layout-validation layout-without-hash two-remotes unpair-one-keeps-other
             unpair-beside-sleeping unpair-first-order pairing-full pairing-while-connected
-            pairing-resumes-background restart-order earlier-firmware-bond remote-backoff unpair-while-searching reconnect-setup-loss late-due)
+            pairing-resumes-background restart-order earlier-firmware-bond remote-backoff unpair-while-searching reconnect-setup-loss
+            reconnect-remote-asks-first reconnect-encryption-fails reconnect-encryption-stuck
+            pairing-remote-asks-first pairing-remote-asks-first-fails pairing-remote-asks-first-stale-bond late-due)
     amity_test(ble_transport_no_privacy_test
         SOURCES ${ble_transport_sources}
         INCLUDES "${T}/ble_transport_fakes" "${C}/ble_remote/include"
