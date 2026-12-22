@@ -94,7 +94,7 @@ ConfigResult ConfigurationStore::stage(Configuration candidate, RevisionPair exp
         const auto& current=active_->configuration;
         if (candidate.consortium_id != current.consortium_id) { error = "A configuration from another Amity system cannot be imported"; return ConfigResult::invalid; }
         if (candidate.controller_octopus_id != current.controller_octopus_id) { error = "The main Amity cannot be replaced"; return ConfigResult::invalid; }
-        if (!reconcile_external_slots(current, candidate, error)) return ConfigResult::invalid;
+        reconcile_external_slots(current, candidate);
     }
     // These projections exclude revision counters. Prepare each once after
     // slot reconciliation and retain them with the shared immutable value.
@@ -110,8 +110,8 @@ ConfigResult ConfigurationStore::stage(Configuration candidate, RevisionPair exp
     canonicalize(candidate);
     auto payload=serialize_configuration(candidate);
     if(payload.empty()){error="Candidate encoding failed";return ConfigResult::storage_error;}
-    // Reconciliation only adds validated existing slots; its possible growth
-    // and the assigned revision widths are checked on the final saved bytes.
+    // Reconciliation can add slots. That growth and the assigned revision
+    // widths are checked on the final saved bytes.
     if(payload.size()>configuration_payload_limit){error="Configuration exceeds saved payload capacity";return ConfigResult::invalid;}
     const auto complete_record = record(candidate,payload); const auto inactive = active_slot_ ? 0u : 1u;
     if(complete_record.empty()){error="Candidate encoding failed";return ConfigResult::storage_error;}

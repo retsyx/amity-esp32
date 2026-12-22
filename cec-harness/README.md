@@ -722,9 +722,10 @@ Returning each selected activity to standby requires fresh CEC Standby on its
 three components and leaves all six in Standby. Both temporary activities and
 their unreferenced fixture equipment are cleaned up before the member is
 removed with a scheduled reset, while component responders remain available.
-Normal reserved activity-slot tombstones are retained; cleanup accepts only
-new default-metadata tombstones tied to successfully created and removed
-fixture activity IDs, preserving existing slots and user metadata.
+Deleted activities leave free home-app slots (tombstones). Cleanup accepts only
+default-metadata tombstones tied to successfully created and removed fixture
+activity IDs, in never used slots or, once every slot was used, in slots that
+were already free. Slots of saved activities and their user metadata stay.
 
 `test_consortium_three_duts()` adds `amity-dut-2` and `amity-dut-3` to the
 original main `amity-dut` in the same bed, with both candidates listed in

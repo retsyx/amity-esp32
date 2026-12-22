@@ -106,6 +106,6 @@ elseif(AMITY_TEST_TIER STREQUAL sdk)
         INCLUDES ${main_includes} "${json}"
         LIBS ${main_libs} cjson OpenSSL::Crypto
         REGISTRY
-        SCENARIOS inputs-follow-saves inputs-playback inputs-tombstone inputs-capacity inputs-slot-order
+        SCENARIOS inputs-follow-saves inputs-slot-reuse inputs-playback inputs-tombstone inputs-capacity inputs-slot-order
             inputs-unconfigured state-audio state-while-disabled)
 endif()

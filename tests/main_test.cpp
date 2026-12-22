@@ -314,7 +314,7 @@ config_store::ConfigurationSnapshot saved(const config_store::Configuration &val
     using namespace config_store;
     static unsigned policies = 0;
     install<&validate_configuration>([](const Configuration &, std::string &) { return true; });
-    install<&reconcile_external_slots>([](const Configuration &, Configuration &, std::string &) { return true; });
+    install<&reconcile_external_slots>([](const Configuration &, Configuration &) {});
     install<&executable_policy_hash>([](const Configuration &) { return "policy " + std::to_string(++policies); });
     install<&presentation_hash>([](const Configuration &) { return std::string("presentation"); });
     install<&serialize_configuration>([](const Configuration &saved, bool) {

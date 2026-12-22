@@ -18,6 +18,7 @@ from .trace import event
 
 # Ten seconds on FW RESET is the factory reset; release after it has begun.
 FACTORY_RESET_SECONDS = 10.5
+HOME_SLOTS = 16  # The home-app inputs of one main: external_slot_count.
 
 
 class MembershipConflict(RuntimeError):
@@ -197,12 +198,19 @@ class AddedAmity:
         return config
 
     def _owned_retired_slots(self, before, after):
-        """Allow only completed fixture activities' newly retired home slots."""
+        """Allow only completed fixture activities' newly freed home slots.
+
+        A new activity takes the lowest slot that was never used. Once every
+        slot was used it takes a free one, which then names the fixture's.
+        """
         if not isinstance(before, list) or not isinstance(after, list):
             return False
         if after == before:
             return True
-        if after[:len(before)] != before:
+        fields = {"slot", "activity_id", "tombstone", "hidden", "alias"}
+        if (any(not isinstance(slot, dict) or set(slot) != fields or type(slot["slot"]) is not int for slot in after)
+                or len({slot["slot"] for slot in after}) != len(after)
+                or len({slot["activity_id"] for slot in after}) != len(after)):
             return False
         bed = self.main._testbed
         start = getattr(bed, "_initial_activity_counts", {}).get(id(self.main), 0)
@@ -212,15 +220,18 @@ class AddedAmity:
         removed = {op.get("activity_id") for op in operations if op.get("phase") == "cleanup"
                    and op.get("removed_activity") is True and not op.get("retained_equipment")}
         owned = {identity for identity in created & removed if _identifier(identity)}
-        extras = after[len(before):]
-        next_slot = max((slot.get("slot", -1) for slot in before), default=-1) + 1
-        return (len({slot.get("slot") for slot in after if isinstance(slot, dict)}) == len(after)
-                and len({slot.get("activity_id") for slot in extras if isinstance(slot, dict)}) == len(extras)
-                and all(isinstance(slot, dict) and set(slot) == {"slot", "activity_id", "tombstone", "hidden", "alias"}
-                        and type(slot["slot"]) is int and slot["slot"] == next_slot + index and slot["slot"] < 16
-                        and slot.get("activity_id") in owned
-                        and slot.get("tombstone") is True and slot.get("hidden") is False
-                        and slot.get("alias") == "" for index, slot in enumerate(extras)))
+        original = {slot["slot"]: slot for slot in before}
+        changed = [slot for slot in after if slot != original.get(slot["slot"])]
+        if any(slot["activity_id"] not in owned or slot["tombstone"] is not True
+               or slot["hidden"] is not False or slot["alias"] != "" for slot in changed):
+            return False
+        unused = [number for number in range(HOME_SLOTS) if number not in original]
+        numbers = {slot["slot"] for slot in after}
+        added = numbers - set(original)
+        reused = [slot["slot"] for slot in changed if slot["slot"] in original]
+        return (set(original) <= numbers and added == set(unused[:len(added)])
+                and all(original[number]["tombstone"] is True for number in reused)
+                and (not reused or added == set(unused)))
 
     def _preserved_members(self, system, *, added, later=True):
         active = self._active(system)

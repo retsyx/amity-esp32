@@ -770,6 +770,51 @@ class MembershipTests(unittest.TestCase):
                 with self.assertRaises(MembershipConflict):
                     member._config(deadline=time.monotonic() + 1)
 
+    def test_retired_fixture_slots_may_reuse_free_slots_only_when_every_slot_was_used(self):
+        first, second = "7" * 32, "8" * 32
+
+        def slot(number, identity=None, tombstone=True, alias=""):
+            return {"slot": number, "activity_id": identity or f"{160 + number:032x}", "tombstone": tombstone,
+                    "hidden": False, "alias": alias}
+
+        def put(rows, *changes):
+            merged = {row["slot"]: row for row in (*rows, *changes)}
+            return [merged[number] for number in sorted(merged)]
+
+        f = Fixture()
+        member = f.added().create()
+        for identity in (first, second):
+            f.main.activity_operations.extend([
+                {"phase": "create", "activity_id": identity, "operation": {"stage": "applied"}},
+                {"phase": "cleanup", "activity_id": identity, "removed_activity": True, "retained_equipment": []}])
+        # Slots 0 and 3 belong to saved activities; every other slot is free.
+        full = [slot(number, tombstone=number not in (0, 3), alias="Saved" if number == 0 else "") for number in range(16)]
+        sparse = [full[0], full[5]]
+        for before, after, allowed in (
+                (full, full, True),
+                (full, put(full, slot(1, first)), True),
+                (full, put(full, slot(1, first), slot(2, second)), True),
+                # Never used slots go first, from the lowest number.
+                (sparse, put(sparse, slot(1, first)), True),
+                (sparse, put(sparse, slot(6, first)), False),
+                (sparse, put(sparse, slot(5, first)), False),
+                (sparse, put(sparse, slot(1, second), slot(5, first)), False),
+                (full[:15], put(full[:15], slot(15, first), slot(1, second)), True),
+                # A saved activity's slot, a foreign activity, a slot still in
+                # use, a kept name, a repeated activity or a lost slot.
+                (full, put(full, slot(3, first)), False),
+                (full, put(full, slot(1, "9" * 32)), False),
+                (full, put(full, slot(1, first, tombstone=False)), False),
+                (full, put(full, slot(1, first, alias="Name")), False),
+                (full, put(full, slot(1, first), slot(2, first)), False),
+                (full, put(full[2:], full[0]), False),
+                # A hidden input, a slot listed twice or an unknown field.
+                (full, put(full, {**slot(1, first), "hidden": True}), False),
+                (full, [*full, slot(1, first)], False),
+                (full, put(full, {**slot(1, first), "name": "Fixture"}), False)):
+            with self.subTest(before=before, after=after):
+                self.assertIs(member._owned_retired_slots(before, after), allowed)
+
     def test_wrong_main_role_or_existing_target_is_rejected_before_gpio_or_mutations(self):
         cases = ("member", "no_authority", "wrong_main_id", "preexisting_target", "preexisting_name")
         for change in cases:

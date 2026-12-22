@@ -202,6 +202,53 @@ void inputs_follow_saves() {
     CHECK(inputs().empty());
 }
 
+// Once every slot was used, a new activity takes a deleted one's slot. Matter then
+// republishes the list, which names only the new activity at that index; playing
+// it publishes the index, and selecting the index starts it.
+void inputs_slot_reuse() {
+    start_hub();
+    static std::vector<model::ActivityId> requested;
+    install<static_cast<esp_err_t (amity::HubService::*)(int, uint32_t *, std::optional<model::ActivityId>)>(
+        &amity::HubService::request_activity)>(
+        [](amity::HubService &, int index, uint32_t *, std::optional<model::ActivityId> expected) {
+            CHECK(expected && index >= 0 && running.at(size_t(index)).activity_id == *expected);
+            requested.push_back(*expected);
+            return ESP_OK;
+        });
+    save(first_configuration());
+    // Fourteen more activities use every other slot. Then Watch is deleted.
+    auto full = current();
+    for (unsigned n = 0; n < 14; ++n)
+        full.activities.push_back(activity(id<model::ActivityId>(0xb0 + n), ("Extra " + std::to_string(n)).c_str()));
+    save(full);
+    applied();
+    CHECK(inputs().size() == 16 && (inputs()[2] == ListedInput{2, "Watch"}));
+    auto presented = current();
+    slot(presented, 2).alias = "Film";
+    slot(presented, 2).hidden = true;
+    save(presented);
+    auto deleted = current();
+    slot(deleted, 2).tombstone = true;
+    const auto is_watch = [](const auto &each) { return each.activity_id == watch; };
+    deleted.activities.erase(std::remove_if(deleted.activities.begin(), deleted.activities.end(), is_watch),
+                             deleted.activities.end());
+    save(deleted);
+    const auto without = publish(applied());
+    CHECK(inputs().size() == 15 && inputs()[2].index == 3);
+    CHECK(::activity(2, nullptr) == ESP_ERR_INVALID_ARG && requested.empty());
+    auto added = current();
+    added.activities.push_back(activity(play, "Play"));
+    save(added);
+    const auto listed = publish(applied());
+    CHECK(listed.config_revision == without.config_revision + 1);
+    CHECK(inputs().size() == 16 && (inputs()[2] == ListedInput{2, "Play"}));
+    const auto at = std::find_if(running.begin(), running.end(), [](const auto &each) { return each.activity_id == play; });
+    CHECK(at != running.end());
+    const auto playing = publish(applied(int(at - running.begin())));
+    CHECK(playing.power && playing.current_input == 2);
+    CHECK(::activity(2, nullptr) == ESP_OK && (requested == std::vector<model::ActivityId>{play}));
+}
+
 // Playback publishes the current input, the slot of the playing activity, with
 // the saved revisions unchanged, so Matter does not republish the input list.
 void inputs_playback() {
@@ -296,6 +343,7 @@ void state_while_disabled() {
 int main(int argc, char **argv) {
     return amity_test::run(argc, argv, {
         {"inputs-follow-saves", inputs_follow_saves},
+        {"inputs-slot-reuse", inputs_slot_reuse},
         {"inputs-playback", inputs_playback},
         {"inputs-tombstone", inputs_tombstone},
         {"inputs-capacity", inputs_capacity},

@@ -44,8 +44,8 @@ bool retains_activity(const Configuration &previous, const Configuration &candid
 std::vector<model::ActivityId> ordered_activities(const Configuration &configuration) {
     return AMITY_SEAM(config_store::ordered_activities, configuration);
 }
-bool reconcile_external_slots(const Configuration &previous, Configuration &candidate, std::string &error) {
-    return AMITY_SEAM(config_store::reconcile_external_slots, previous, candidate, error);
+void reconcile_external_slots(const Configuration &previous, Configuration &candidate) {
+    return AMITY_SEAM(config_store::reconcile_external_slots, previous, candidate);
 }
 bool propose_octopus_removal(const Configuration &previous, model::OctopusId owner, Configuration &candidate,
                              std::vector<model::ActivityId> &affected, std::string &error) {

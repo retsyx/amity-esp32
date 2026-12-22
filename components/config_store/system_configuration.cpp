@@ -219,7 +219,7 @@ bool parse_configuration(const std::string& input, Configuration& out, std::stri
     if(!list(root.get(),"octopuses",c.octopuses,64,[](cJSON* o,ConfiguredOctopus& b){uint64_t capacity=0;return keys(o,{"octopus_id","supported_tentacles"})&&identifier(o,"octopus_id",b.octopus_id)&&number(o,"supported_tentacles",capacity,amity::max_tentacles)&&(b.supported_tentacles=static_cast<uint8_t>(capacity),true);})||
        !list(root.get(),"components",c.components,64,[&](cJSON* o,ConfiguredComponent& v){return keys(o,{"component_id","label","kind","qualified_name"})&&identifier(o,"component_id",v.record.component_id)&&text(o,"label",v.record.label)&&text(o,"kind",v.kind,32)&&optional_name(o,"qualified_name",c.consortium_id,v.record.qualified_name);})||
        !list(root.get(),"activities",c.activities,max_configured_activities,[&](cJSON* o,ConfiguredActivity& a){uint64_t input=0;if(!keys(o,{"activity_id","label","source","display","audio","switch_device","switch_input"})||!identifier(o,"activity_id",a.activity_id)||!text(o,"label",a.label)||!optional_id(o,"source",a.source)||!optional_id(o,"display",a.display)||!optional_id(o,"audio",a.audio)||!optional_id(o,"switch_device",a.switch_device)||!number(o,"switch_input",input,255))return false;a.switch_input=static_cast<uint8_t>(input);return true;})||
-       !list(root.get(),"external_slots",c.external_slots,16,[](cJSON* o,ExternalSlot& s){uint64_t index;if(!keys(o,{"slot","activity_id","tombstone","hidden","alias"})||!number(o,"slot",index,15)||!identifier(o,"activity_id",s.activity_id)||!boolean(o,"tombstone",s.tombstone)||!boolean(o,"hidden",s.hidden)||!text(o,"alias",s.alias))return false;s.slot=static_cast<uint16_t>(index);return true;}))return fail();
+       !list(root.get(),"external_slots",c.external_slots,external_slot_count,[](cJSON* o,ExternalSlot& s){uint64_t index;if(!keys(o,{"slot","activity_id","tombstone","hidden","alias"})||!number(o,"slot",index,external_slot_count-1)||!identifier(o,"activity_id",s.activity_id)||!boolean(o,"tombstone",s.tombstone)||!boolean(o,"hidden",s.hidden)||!text(o,"alias",s.alias))return false;s.slot=static_cast<uint16_t>(index);return true;}))return fail();
     if(field(root.get(),"controller_octopus_id")){model::OctopusId controller;if(!identifier(root.get(),"controller_octopus_id",controller))return fail();c.controller_octopus_id=controller;}
     if(!c.controller_octopus_id)return fail();
     if(field(root.get(),"activity_order")&&!id_list(root.get(),"activity_order",c.activity_order,max_configured_activities))return fail();
@@ -286,26 +286,33 @@ std::vector<model::ActivityId> ordered_activities(const Configuration& c) {
     for(const auto& a:c.activities)add(a.activity_id);
     return result;
 }
-bool reconcile_external_slots(const Configuration& previous, Configuration& candidate, std::string& error) {
-    // A fresh installation has no external identities to protect. A deliberate
-    // portable restore may initialize its exact sparse slots and tombstones.
-    if(previous.activities.empty()&&previous.external_slots.empty()&&!candidate.external_slots.empty())return true;
-    auto slots = previous.external_slots;
-    for (auto& slot : slots) {
-        bool exists = false; for (const auto& a : candidate.activities) if (a.activity_id == slot.activity_id) exists = true;
-        if (!exists) slot.tombstone = true;
-        for (const auto& desired : candidate.external_slots) if (desired.slot == slot.slot) {
-            if (desired.activity_id != slot.activity_id) { error = "External selectors and tombstones cannot be reused"; return false; }
-            if (exists) slot.tombstone = desired.tombstone;
-            slot.alias = desired.alias; slot.hidden = desired.hidden;
+void reconcile_external_slots(const Configuration& previous, Configuration& candidate) {
+    // One entry per slot number; an entry without an activity was never used.
+    std::vector<ExternalSlot> slots(external_slot_count);
+    const auto find = [](const auto& values, model::ActivityId id) { return std::find_if(values.begin(), values.end(), [&](const auto& v) { return v.activity_id == id; }); };
+    const auto place = [&](const Configuration& from, bool live) {
+        for (const auto& slot : from.external_slots) {
+            const auto id = slot.activity_id;
+            const bool configured = find(candidate.activities, id) != candidate.activities.end();
+            if (configured != live || slots[slot.slot].activity_id || find(slots, id) != slots.end()) continue;
+            const auto edited = find(candidate.external_slots, id);
+            const auto& shown = edited == candidate.external_slots.end() ? slot : *edited;
+            slots[slot.slot] = live ? ExternalSlot{slot.slot, id, false, shown.hidden, shown.alias} : ExternalSlot{slot.slot, id, true, false, {}};
         }
+    };
+    // Saved slots come first, so an activity that stays never moves. A restored
+    // activity returns to its slot. Then come the slots of deleted activities.
+    place(previous, true); place(candidate, true); place(previous, false); place(candidate, false);
+    // Home apps can still remember what a used slot showed. A new activity takes
+    // the lowest slot that was never used, or else the lowest free one. There is
+    // one, because a configuration has no more activities than slots.
+    for (const auto& a : candidate.activities) if (find(slots, a.activity_id) == slots.end()) {
+        auto slot = std::find_if(slots.begin(), slots.end(), [](const auto& s) { return !s.activity_id; });
+        if (slot == slots.end()) slot = std::find_if(slots.begin(), slots.end(), [](const auto& s) { return s.tombstone; });
+        *slot = {static_cast<uint16_t>(slot - slots.begin()), a.activity_id, false, false, {}};
     }
-    uint32_t next = 0; for (const auto& slot : slots) next = std::max(next, static_cast<uint32_t>(slot.slot) + 1);
-    for (const auto& a : candidate.activities) {
-        bool assigned = false; for (const auto& slot : slots) if (slot.activity_id == a.activity_id) assigned = true;
-        if (!assigned && next < 16 && slots.size() < 16) slots.push_back({static_cast<uint16_t>(next++), a.activity_id, false, false, {}});
-    }
-    candidate.external_slots = std::move(slots); return true;
+    slots.erase(std::remove_if(slots.begin(), slots.end(), [](const auto& s) { return !s.activity_id; }), slots.end());
+    candidate.external_slots = std::move(slots);
 }
 
 bool propose_octopus_removal(const Configuration& previous,model::OctopusId owner,
@@ -328,14 +335,14 @@ bool propose_octopus_removal(const Configuration& previous,model::OctopusId owne
     out.activities.erase(std::remove_if(out.activities.begin(),out.activities.end(),[&](const auto& activity){return removed.count(activity.activity_id);}),out.activities.end());
     const auto prune=[&](auto& order){order.erase(std::remove_if(order.begin(),order.end(),[&](auto id){return removed.count(id);}),order.end());};
     prune(out.activity_order);
-    for(auto& slot:out.external_slots)if(removed.count(slot.activity_id)){slot.tombstone=true;slot.hidden=false;slot.alias.clear();}
+    reconcile_external_slots(previous,out);
     if(!validate_configuration(out,error))return false;
     candidate=std::move(out);error.clear();return true;
 }
 
 bool validate_configuration(const Configuration& c,std::string& error) {
     const auto fail=[&](const char* reason){error=reason;return false;};
-    if(!c.consortium_id||!c.config_revision||!c.presentation_revision||c.components.size()>64||c.activities.size()>max_configured_activities||c.external_slots.size()>16||c.octopuses.empty()||c.octopuses.size()>64)return fail("Configuration identifiers, revisions or capacity invalid");
+    if(!c.consortium_id||!c.config_revision||!c.presentation_revision||c.components.size()>64||c.activities.size()>max_configured_activities||c.external_slots.size()>external_slot_count||c.octopuses.empty()||c.octopuses.size()>64)return fail("Configuration identifiers, revisions or capacity invalid");
     const auto valid_label=[](const std::string& value){return value.size()<=128&&std::none_of(value.begin(),value.end(),[](unsigned char byte){return byte<32||byte==127;});};
     std::set<model::OctopusId> owners;std::set<model::ComponentId> components;std::set<model::ActivityId> activities;std::set<std::string> selectors;
     for(const auto& b:c.octopuses)if(!b.octopus_id||!owners.insert(b.octopus_id).second||!b.supported_tentacles||b.supported_tentacles>amity::max_tentacles)return fail("Invalid Amity identity or adapter capacity");
@@ -358,7 +365,7 @@ bool validate_configuration(const Configuration& c,std::string& error) {
     if(c.activity_order.size()>max_configured_activities)return fail("Activity order exceeds capacity");
     for(auto id:c.activity_order)if(!activities.count(id)||!global.insert(id).second)return fail("Invalid activity presentation order");
     std::set<uint16_t> slots;std::set<model::ActivityId> assigned;
-    for(const auto& s:c.external_slots)if(s.slot>=16||!s.activity_id||!slots.insert(s.slot).second||!assigned.insert(s.activity_id).second||(!s.tombstone&&!activities.count(s.activity_id))||!valid_label(s.alias))return fail("Invalid external selector registry");
+    for(const auto& s:c.external_slots)if(s.slot>=external_slot_count||!s.activity_id||!slots.insert(s.slot).second||!assigned.insert(s.activity_id).second||(!s.tombstone&&!activities.count(s.activity_id))||!valid_label(s.alias))return fail("Invalid external selector registry");
     ConfigurationWriter counter;encode_configuration(counter,c,Projection::saved);
     if(counter.size()>configuration_payload_limit)return fail("Configuration exceeds saved payload capacity");
     error.clear();return true;

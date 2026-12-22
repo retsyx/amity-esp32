@@ -209,8 +209,8 @@ bool edit(const cs::Configuration& previous,const std::vector<Row>& rows,const s
     const auto removed=[&](m::ActivityId id){return contains(projection,id)&&!retained.count(id);};
     candidate.activities.erase(std::remove_if(candidate.activities.begin(),candidate.activities.end(),[&](const auto& a){return removed(a.activity_id);}),candidate.activities.end());
     candidate.activity_order=order;for(const auto& id:cs::ordered_activities(previous))if(!contains(projection,id)&&!contains(candidate.activity_order,id))candidate.activity_order.push_back(id);
-    for(auto& slot:candidate.external_slots)if(removed(slot.activity_id))slot.tombstone=true;
-    if(!cs::reconcile_external_slots(previous,candidate,error)||!cs::validate_configuration(candidate,error))return false;
+    cs::reconcile_external_slots(previous,candidate);
+    if(!cs::validate_configuration(candidate,error))return false;
     out=std::move(candidate);error.clear();return true;
 }
 }

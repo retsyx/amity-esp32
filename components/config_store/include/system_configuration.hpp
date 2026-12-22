@@ -21,6 +21,8 @@ struct ConfiguredActivity {
     std::optional<model::ComponentId> source, display, audio, switch_device;
     uint8_t switch_input = 0;
 };
+// The number home apps know an activity by. A tombstone is a free slot that a
+// deleted activity used.
 struct ExternalSlot {
     uint16_t slot = 0;
     model::ActivityId activity_id;
@@ -64,6 +66,9 @@ constexpr unsigned current_configuration_version = 4;
 constexpr size_t configuration_payload_limit = 16384;
 // The activity editor's limit; it also bounds activity_order.
 constexpr size_t max_configured_activities = 16;
+// Every configured activity has a slot, so home apps can show all of them.
+constexpr size_t external_slot_count = 16;
+static_assert(external_slot_count >= max_configured_activities);
 bool validate_configuration(const Configuration&, std::string& error);
 bool parse_configuration(const std::string&, Configuration&, std::string& error);
 std::string serialize_configuration(const Configuration&, bool executable_policy_only = false);
@@ -85,8 +90,9 @@ std::vector<model::ActivityId> ordered_activities(const Configuration&);
 // A running activity keeps its saved recipe and selected equipment targets.
 // Presentation order and changes to other activities do not change that intent.
 bool retains_activity(const Configuration& previous,const Configuration& candidate,model::ActivityId);
-// Preserve slots and tombstones independently of presentation ordering.
-bool reconcile_external_slots(const Configuration& previous, Configuration& candidate, std::string& error);
+// Give each candidate activity its slot and free the slots of deleted ones. An
+// activity keeps its slot while it exists. Repeating this changes nothing.
+void reconcile_external_slots(const Configuration& previous, Configuration& candidate);
 // Explicit user removal deletes every recipe referring to this owner's saved
 // equipment. Ordinary missing/offline equipment keeps its saved selections.
 bool propose_octopus_removal(const Configuration&, model::OctopusId,

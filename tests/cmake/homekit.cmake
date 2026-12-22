@@ -101,7 +101,7 @@ elseif(AMITY_TEST_TIER STREQUAL sdk)
             OpenSSL::Crypto
         REGISTRY
         SCENARIOS saved-names cheap-refresh presentation-edits replacement-and-tombstone display-order home-app-edits
-            edits-refused rejected-save no-request-id input-selection)
+            edits-refused rejected-save no-request-id input-selection slot-reuse)
 
     amity_python_tests(
         homekit_crypto_test.py

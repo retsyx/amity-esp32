@@ -338,6 +338,70 @@ void input_selection() {
     CHECK(configured(3).number() == 0 && name(3).text == "Unused 4");
 }
 
+// Once every slot was used, a new activity takes a deleted one's slot. Its input
+// notifies controllers of the new name and becomes visible again, playing it
+// selects the input, and selecting the input reaches the hub.
+void slot_reuse() {
+    auto configuration = empty_configuration();
+    for (unsigned n = 0; n < 16; ++n) add(configuration, 10 + n, "Activity " + std::to_string(n));
+    configuration.external_slots[6].alias = "Film";
+    // Each save goes through the real store, which assigns the slots.
+    static Memory memory;
+    static ConfigurationStore store(memory);
+    ConfigurationSnapshot stored;
+    commit(store, configuration, {}, stored);
+    setup(stored->configuration);
+    auto &s = saved();
+    const auto save = [&](auto change) {
+        auto next = stored->configuration;
+        change(next);
+        commit(store, next, stored->configuration.revisions(), stored);
+        s.configuration = stored->configuration;
+        s.publish();
+        refresh();
+    };
+    const auto remove = [](Configuration &c, unsigned n) {
+        c.activities.erase(std::remove_if(c.activities.begin(), c.activities.end(),
+                                          [&](const auto &each) { return each.activity_id == activity(n); }),
+                           c.activities.end());
+        for (auto &slot : c.external_slots)
+            if (slot.activity_id == activity(n)) slot.tombstone = true;
+    };
+    const auto insert = [](Configuration &c, unsigned n) {
+        ConfiguredActivity value;
+        value.activity_id = activity(n);
+        value.label = "New " + std::to_string(n);
+        c.activities.push_back(value);
+    };
+    const auto shows = [&](const std::string &text, bool used) {
+        return name(6).text == text && label(6).text == text && configured(6).number() == unsigned(used) &&
+               visible(6).number() == unsigned(!used) && target_visible(6).number() == unsigned(!used);
+    };
+    auto &active = television().characteristic("E7");
+    CHECK(shows("Film", true));
+    save([&](Configuration &c) { remove(c, 16); });
+    CHECK(shows("Unused 7", false) && hap::write(active, integer(7)) == HAP_STATUS_VAL_INVALID && s.selected.empty());
+    const unsigned names = name(6).notifications, visibility = visible(6).notifications;
+    save([&](Configuration &c) { insert(c, 40); });
+    CHECK(shows("New 40", true) && name(6).notifications == names + 1 && visible(6).notifications == visibility + 1);
+    CHECK(hap::write(active, integer(7)) == HAP_STATUS_SUCCESS && (s.selected == std::vector<unsigned>{6}));
+    CHECK(s.hub.external_activity(6)->activity_id == activity(40));
+    // The replacement can also arrive in the save that deletes the activity.
+    save([&](Configuration &c) {
+        remove(c, 40);
+        insert(c, 41);
+    });
+    CHECK(shows("New 41", true) && name(6).notifications == names + 2 && visible(6).notifications == visibility + 1);
+    state().playback.current_activity = 15;
+    state().playback.activity_id = activity(41);
+    refresh();
+    CHECK(active.number() == 7);
+    // A playback state of the deleted activity selects no input.
+    state().playback.activity_id = activity(40);
+    refresh();
+    CHECK(active.number() == 0);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -351,5 +415,6 @@ int main(int argc, char **argv) {
                             {"edits-refused", edits_refused},
                             {"rejected-save", rejected_save},
                             {"no-request-id", no_request_id},
-                            {"input-selection", input_selection}});
+                            {"input-selection", input_selection},
+                            {"slot-reuse", slot_reuse}});
 }

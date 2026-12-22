@@ -2,6 +2,7 @@
 #include "../components/web_admin/activity_editor_model.hpp"
 #include "../components/web_admin/include/json_input.hpp"
 #include <iostream>
+#include <set>
 namespace ae=web_admin::activity_editor;
 ae::Row row(const ConfiguredActivity& a){return {a.activity_id,a.label,ae::component_value(a.display),ae::component_value(a.source),ae::component_value(a.audio),ae::component_value(a.switch_device),a.switch_input};}
 void test_current_activity_retention(){
@@ -115,8 +116,36 @@ void test_untransportable_main_local_name(){
     for(const auto& name:{std::string("T\xe9l\xe9"),std::string("Wohnzimmer \xc3"),std::string("AVR\xff\xff")})assert(!offered(name)&&!saves(name));
     for(const auto& name:{std::string("T\xc3\xa9l\xc3\xa9"),std::string("Apple TV")})assert(offered(name)&&saves(name));
 }
+// The editor and the store both assign slots in one save. A new activity gets one
+// however many were created before it, and its row keeps it when edited.
+void test_new_activities_get_slots(){
+    auto first=direct_configuration();Memory memory;ConfigurationStore store(memory);ConfigurationSnapshot active;commit(store,first,{},active);
+    const auto kept=first.activities[0].activity_id;std::set<unsigned> used;
+    for(unsigned n=1;n<=40;++n){
+        const auto& saved=active->configuration;const auto available=ae::choices(saved,{});
+        std::vector<ae::Row> rows;for(const auto& a:saved.activities)if(a.activity_id==kept)rows.push_back(row(a));
+        ae::Row fresh=rows[0];fresh.activity_id.reset();fresh.name="Activity "+std::to_string(n);rows.push_back(fresh);
+        Configuration edited;std::vector<std::string> unresolved;std::string error;
+        assert(ae::edit(saved,rows,available,random_source(),edited,unresolved,error)&&unresolved.empty());
+        const auto proposed=external_inputs(edited);commit(store,edited,saved.revisions(),active);
+        const auto inputs=external_inputs(active->configuration);assert(inputs.size()==2&&proposed.size()==2);
+        for(size_t i=0;i<2;++i)assert(inputs[i].slot==proposed[i].slot&&inputs[i].activity_id==proposed[i].activity_id);
+        const auto added=std::find_if(inputs.begin(),inputs.end(),[&](const auto& input){return input.activity_id!=kept;});
+        assert(added!=inputs.end()&&added->name==fresh.name&&!added->hidden&&activity_for_slot(active->configuration,0)->activity_id==kept);
+        used.insert(added->slot);
+    }
+    assert(used.size()==15&&!used.count(0));
+    // Renaming it later keeps the slot, and deleting it frees the slot.
+    std::vector<ae::Row> rows;for(const auto& a:active->configuration.activities)rows.push_back(row(a));for(auto& each:rows)if(*each.activity_id!=kept)each.name="Renamed";
+    const auto before=external_inputs(active->configuration);Configuration edited;std::vector<std::string> unresolved;std::string error;
+    assert(ae::edit(active->configuration,rows,ae::choices(active->configuration,{}),random_source(),edited,unresolved,error));commit(store,edited,active->configuration.revisions(),active);
+    const auto after=external_inputs(active->configuration);assert(after.size()==2&&after[1].slot==before[1].slot&&after[1].activity_id==before[1].activity_id&&after[1].name=="Renamed");
+    rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& each){return *each.activity_id!=kept;}),rows.end());
+    assert(ae::edit(active->configuration,rows,ae::choices(active->configuration,{}),random_source(),edited,unresolved,error));commit(store,edited,active->configuration.revisions(),active);
+    assert(external_inputs(active->configuration).size()==1&&!activity_for_slot(active->configuration,before[1].slot));
+}
 int main(){
-    test_current_activity_retention();test_restore_rejection_text();test_untransportable_main_local_name();
+    test_new_activities_get_slots();test_current_activity_retention();test_restore_rejection_text();test_untransportable_main_local_name();
     auto c=direct_configuration();auto avr=switch_configuration(c,"Play Wii");std::vector<std::string> unresolved;std::string error;
     // No equipment observations or path approval are required to retain or save
     // local and remote selections, including AVR volume and switching.

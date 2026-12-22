@@ -1,4 +1,5 @@
 #include "intent_configuration_fixture.hpp"
+#include "configuration_replacement.hpp"
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -191,9 +192,8 @@ void ownership_and_slots(){
     auto unbound=c;unbound.controller_octopus_id.reset();assert(!validate_configuration(unbound,error));
     Memory memory;ConfigurationStore store(memory);ConfigurationSnapshot active;commit(store,c,{},active);
     auto foreign=active->configuration;const auto other_owner=id<model::OctopusId>(80);foreign.octopuses.push_back({other_owner,1});foreign.controller_octopus_id=other_owner;assert(validate_configuration(foreign,error)&&store.stage(foreign,active->configuration.revisions(),error)==ConfigResult::invalid);
-    auto candidate=c;auto other=c.activities[0];other.activity_id=id<model::ActivityId>(71);other.label="Other";candidate.activities.push_back(other);candidate.activity_order.push_back(other.activity_id);assert(reconcile_external_slots(c,candidate,error)&&candidate.external_slots.size()==2);
-    auto deleted=candidate;deleted.activities.erase(deleted.activities.begin());deleted.activity_order.erase(deleted.activity_order.begin());assert(reconcile_external_slots(candidate,deleted,error)&&deleted.external_slots[0].tombstone&&deleted.external_slots[1].activity_id==other.activity_id);
-    auto reused=deleted;reused.external_slots[0].activity_id=other.activity_id;assert(!reconcile_external_slots(deleted,reused,error));
+    auto candidate=c;auto other=c.activities[0];other.activity_id=id<model::ActivityId>(71);other.label="Other";candidate.activities.push_back(other);candidate.activity_order.push_back(other.activity_id);reconcile_external_slots(c,candidate);assert(candidate.external_slots.size()==2);
+    auto deleted=candidate;deleted.activities.erase(deleted.activities.begin());deleted.activity_order.erase(deleted.activity_order.begin());reconcile_external_slots(candidate,deleted);assert(deleted.external_slots[0].tombstone&&deleted.external_slots[1].activity_id==other.activity_id);
     auto hardware=c;assert(reconcile_hardware_profile(hardware,*c.controller_octopus_id,4,changed,error)&&changed&&hardware.octopuses[0].supported_tentacles==4);assert(serialize_configuration(hardware).find("domains")==std::string::npos);
 }
 void explicit_owner_removal(){
@@ -218,13 +218,100 @@ void explicit_owner_removal(){
     assert(serialize_configuration(candidate).find(removed.str())==std::string::npos);
     assert(candidate.octopuses.size()==2&&candidate.octopuses.back().octopus_id==other);
     assert(candidate.components.size()==2&&candidate.external_slots.front().alias=="Keep this shortcut"&&candidate.external_slots.front().hidden);
-    // Reserved integration slots retain no device/equipment metadata and cannot
-    // be reassigned to an unrelated activity when a device is deleted.
+    // The freed slots keep nothing of the deleted activities' names or visibility.
     for(size_t index=1;index<candidate.external_slots.size();++index){const auto& slot=candidate.external_slots[index];assert(slot.activity_id==doomed[index-1]&&slot.tombstone&&!slot.hidden&&slot.alias.empty());}
     Memory memory;ConfigurationStore store(memory);ConfigurationSnapshot active;commit(store,previous,{},active);
     assert(store.stage(candidate,active->configuration.revisions(),error)==ConfigResult::ok&&store.commit(active,error)==ConfigResult::ok);
     assert(active->canonical.find(removed.str())==std::string::npos&&active->configuration.activities.size()==1);
     for(size_t index=1;index<active->configuration.external_slots.size();++index)assert(active->configuration.external_slots[index].tombstone&&active->configuration.external_slots[index].alias.empty());
+}
+// Home apps know an activity by its slot number. These follow each number through
+// saves of the real store.
+struct SlotFixture {
+    Memory memory;ConfigurationStore store{memory};ConfigurationSnapshot active;std::string error;
+    explicit SlotFixture(const Configuration& first){commit(store,first,{},active);}
+    const Configuration& saved()const{return active->configuration;}
+    static model::ActivityId activity(unsigned n){return id<model::ActivityId>(100+n);}
+    static void add(Configuration& c,unsigned n){auto value=ConfiguredActivity{};value.activity_id=activity(n);value.label="Activity "+std::to_string(n);c.activities.push_back(value);}
+    static void remove(Configuration& c,unsigned n){c.activities.erase(std::remove_if(c.activities.begin(),c.activities.end(),[&](const auto& a){return a.activity_id==activity(n);}),c.activities.end());for(auto& slot:c.external_slots)if(slot.activity_id==activity(n))slot.tombstone=true;}
+    // The slot that shows an activity in home apps, or -1.
+    int slot(unsigned n)const{for(const auto& input:external_inputs(saved()))if(input.activity_id==activity(n)){assert(activity_for_slot(saved(),input.slot)->activity_id==activity(n));return input.slot;}return -1;}
+    ExternalSlot record(int number)const{for(const auto& slot:saved().external_slots)if(slot.slot==number)return slot;return {};}
+    void save(const Configuration& next){
+        const auto before=saved();commit(store,next,before.revisions(),active);
+        // Every activity is shown, and one that stayed did not move.
+        assert(external_inputs(saved()).size()==saved().activities.size());
+        for(const auto& old:external_inputs(before))for(const auto& now:external_inputs(saved()))if(old.activity_id==now.activity_id)assert(old.slot==now.slot);
+        // Saving the result again changes nothing, and it loads from storage.
+        assert(store.stage(saved(),saved().revisions(),error)==ConfigResult::ok&&store.staged()->canonical==active->canonical);store.cancel_stage();
+        ConfigurationStore reboot(memory);ConfigurationSnapshot loaded;assert(reboot.recover(loaded,error)==ConfigResult::ok&&loaded->canonical==active->canonical);
+    }
+    template<class F>void edit(F change){auto next=saved();change(next);save(next);}
+};
+Configuration slot_start(unsigned activities){auto c=empty_configuration();for(unsigned n=0;n<activities;++n){SlotFixture::add(c,n);c.external_slots.push_back({uint16_t(n),SlotFixture::activity(n),false,false,{}});}return c;}
+void slot_reuse(){
+    // Activity 0 stays in slot 4 while another is replaced again and again. New
+    // ones use each other slot once, then the lowest free slot.
+    auto start=slot_start(1);start.external_slots[0].slot=4;SlotFixture f(start);std::vector<int> used;
+    for(unsigned n=1;n<=40;++n){f.edit([&](auto& c){SlotFixture::remove(c,n-1?n-1:999);SlotFixture::add(c,n);});used.push_back(f.slot(n));assert(f.slot(0)==4);}
+    assert((std::vector<int>(used.begin(),used.begin()+15)==std::vector<int>{0,1,2,3,5,6,7,8,9,10,11,12,13,14,15}));
+    assert(std::all_of(used.begin()+15,used.end(),[](int slot){return slot==0;}));
+    // With every slot in use, each deletion makes room for exactly one more.
+    SlotFixture full(slot_start(16));
+    full.edit([](auto& c){SlotFixture::remove(c,9);SlotFixture::remove(c,6);});assert(full.record(6).tombstone&&full.record(9).tombstone&&external_inputs(full.saved()).size()==14);
+    full.edit([](auto& c){SlotFixture::add(c,16);});assert(full.slot(16)==6&&full.record(9).tombstone);
+    full.edit([](auto& c){SlotFixture::add(c,17);});assert(full.slot(17)==9&&full.slot(9)==-1&&full.slot(6)==-1);
+    // A deleted activity's own slot serves its replacement in the same save.
+    full.edit([](auto& c){SlotFixture::remove(c,12);SlotFixture::add(c,18);});assert(full.slot(18)==12);
+    auto over=full.saved();SlotFixture::add(over,19);assert(full.store.stage(over,full.saved().revisions(),full.error)==ConfigResult::invalid);
+    // A reused slot shows only the new activity's name and visibility, also
+    // when the free slot was saved with the old one's.
+    const auto present=[&](unsigned n){full.edit([&](auto& c){for(auto& slot:c.external_slots)if(slot.activity_id==SlotFixture::activity(n)){slot.alias="Old name";slot.hidden=true;}});};
+    present(3);assert(external_inputs(full.saved())[3].name=="Old name"&&external_inputs(full.saved())[3].hidden);
+    full.edit([](auto& c){SlotFixture::remove(c,3);});assert(full.record(3).tombstone&&full.record(3).alias.empty()&&!full.record(3).hidden);
+    full.edit([](auto& c){SlotFixture::add(c,20);});assert(external_inputs(full.saved())[3].name=="Activity 20"&&!external_inputs(full.saved())[3].hidden);
+    auto named=slot_start(16);SlotFixture::remove(named,5);named.external_slots[5]={5,SlotFixture::activity(5),true,true,"Old name"};
+    SlotFixture stale(named);stale.edit([](auto& c){SlotFixture::add(c,21);});
+    assert(stale.slot(21)==5&&external_inputs(stale.saved())[5].name=="Activity 21"&&!external_inputs(stale.saved())[5].hidden);
+    // Removing an Amity frees the slots of the activities it takes with it.
+    auto shared=slot_start(16);const auto member=id<model::OctopusId>(70);shared.octopuses.push_back({member,1});
+    const auto player=fixture_equipment(shared,"Player","source",model::Side::back);shared.components.back().record.qualified_name->port.octopus_id=member;
+    for(unsigned n:{2u,8u})shared.activities[n].source=player;
+    SlotFixture removal(shared);Configuration remaining;std::vector<model::ActivityId> affected;
+    assert(propose_octopus_removal(removal.saved(),member,remaining,affected,removal.error)&&affected.size()==2);
+    removal.save(remaining);assert(removal.record(2).tombstone&&removal.record(8).tombstone);
+    removal.edit([](auto& c){SlotFixture::add(c,22);SlotFixture::add(c,23);});assert(removal.slot(22)==2&&removal.slot(23)==8);
+}
+void restored_slots(){
+    // A backup brings deleted activities back to their slots, whatever uses them
+    // now, with the names and visibility it holds.
+    auto start=slot_start(16);start.external_slots[7].alias="Film";start.external_slots[7].hidden=true;SlotFixture f(start);const auto backup=f.saved();
+    f.edit([](auto& c){SlotFixture::remove(c,7);SlotFixture::remove(c,11);});f.edit([](auto& c){SlotFixture::add(c,16);SlotFixture::add(c,17);});assert(f.slot(16)==7&&f.slot(17)==11);
+    Configuration restored;std::vector<std::string> tasks;assert(restore_main_configuration(backup,f.saved(),true,restored,tasks,f.error));f.save(restored);
+    for(unsigned n=0;n<16;++n)assert(f.slot(n)==int(n));
+    assert(f.slot(16)==-1&&f.slot(17)==-1&&f.record(7).alias=="Film"&&f.record(7).hidden&&f.record(11).alias.empty());
+    // A slot first used after the backup counts as used once it is restored.
+    SlotFixture later(slot_start(2));const auto early=later.saved();later.edit([](auto& c){SlotFixture::add(c,2);});assert(later.slot(2)==2);
+    later.save(early);assert(later.record(2).tombstone);later.edit([](auto& c){SlotFixture::add(c,3);});assert(later.slot(3)==3);
+    // An edited backup cannot move an activity that is still here. One whose slot
+    // is taken, or that has none, gets a free slot instead of no slot.
+    SlotFixture edited(slot_start(4));auto file=edited.saved();
+    std::swap(file.external_slots[0].activity_id,file.external_slots[1].activity_id);file.external_slots[0].alias="One";edited.save(file);
+    assert(edited.slot(0)==0&&edited.slot(1)==1&&edited.record(1).alias=="One");
+    file=edited.saved();SlotFixture::add(file,5);file.external_slots[2].activity_id=SlotFixture::activity(5);edited.save(file);assert(edited.slot(2)==2&&edited.slot(5)==4);
+    file=edited.saved();SlotFixture::add(file,6);file.external_slots.clear();edited.save(file);assert(edited.slot(5)==4&&edited.slot(6)==5&&edited.record(1).alias=="One");
+    file=edited.saved();file.external_slots[5].tombstone=true;edited.save(file);assert(edited.slot(6)==5);
+    // Nor can it list a deleted activity in two slots.
+    edited.edit([](auto& c){SlotFixture::remove(c,3);});file=edited.saved();for(auto& slot:file.external_slots)if(slot.slot==3)slot.slot=9;edited.save(file);assert(edited.record(3).tombstone&&!edited.record(9).activity_id);
+    // A new main takes the backup's slot numbers, and still gives a slot to an
+    // activity saved without one. An activity deleted before does not matter.
+    for(const bool used:{false,true}){
+        auto fresh=empty_configuration();fresh.consortium_id=id<model::ConsortiumId>(89);SlotFixture main(fresh);
+        if(used){main.edit([](auto& c){SlotFixture::add(c,50);});main.edit([](auto& c){SlotFixture::remove(c,50);});assert(main.record(0).tombstone);}
+        auto sparse=slot_start(3);sparse.external_slots={{0,SlotFixture::activity(0),false,false,{}},{15,SlotFixture::activity(1),false,true,"Den"},{6,SlotFixture::activity(40),true,false,{}}};
+        assert(restore_main_configuration(sparse,main.saved(),true,restored,tasks,main.error));main.save(restored);
+        assert(main.slot(0)==0&&main.slot(1)==15&&main.record(15).alias=="Den"&&main.record(15).hidden&&main.slot(2)==1&&main.record(6).tombstone&&main.saved().external_slots.size()==4);
+    }
 }
 // The repository example is a saved configuration in the current format.
 void example_configuration(const char* path){
@@ -232,4 +319,4 @@ void example_configuration(const char* path){
     Configuration c;std::string error;assert(parse_configuration(text,c,error));
     auto* example=cJSON_Parse(text.c_str());assert(example);assert(serialize_configuration(c)==json_text(example));cJSON_Delete(example);
 }
-int main(int argc,char** argv){assert(argc==2);example_configuration(argv[1]);canonical_bytes_and_projections();saved_text_and_staged_record_integrity();codecs();current_format_only();activity_capacity();initialization();journal();ownership_and_slots();explicit_owner_removal();std::cout<<"PASS intent-only configuration: canonical bytes/hash projections, saved-text invariants, staged-record tampering, scoped selectors, current-format rejection, sixteen activities, AVR/switch selections without discovery, explicit all-role owner deletion, preserved slots/authority, 80 storage interruptions, current-format example\n";}
+int main(int argc,char** argv){assert(argc==2);example_configuration(argv[1]);canonical_bytes_and_projections();saved_text_and_staged_record_integrity();codecs();current_format_only();activity_capacity();initialization();journal();ownership_and_slots();explicit_owner_removal();slot_reuse();restored_slots();std::cout<<"PASS intent-only configuration: canonical bytes/hash projections, saved-text invariants, staged-record tampering, scoped selectors, current-format rejection, sixteen activities, AVR/switch selections without discovery, explicit all-role owner deletion, kept, freed, reused and restored slots, 80 storage interruptions, current-format example\n";}
