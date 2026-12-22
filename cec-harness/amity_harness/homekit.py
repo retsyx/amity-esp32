@@ -35,6 +35,9 @@ _BASE_UUID = "-0000-1000-8000-0026BB765291"
 
 HAP_RESOURCE_ABSENT = -70409
 
+HOME_OPERATIONS = ("home_open", "home_reopen", "home_report", "home_open_idle", "home_close_idle",
+                   "home_notified", "home_remove")
+
 
 class HomeKitError(RuntimeError):
     """Controller diagnostics remain in its private HomeKit worker log."""
@@ -170,6 +173,18 @@ class _Session:
             raise HomeKitError("HomeKit could not read the requested observed state")
         return {location: values[location]["value"] for location in locations}
 
+    async def home(self, operation, arguments):
+        """Continue this pairing as a home whose devices each keep a connection."""
+        from .homekit_devices import HomeDevices
+
+        if self.layout is None:
+            raise HomeKitError("HomeKit has no verified pairing")
+        if not isinstance(self.pairing, HomeDevices):
+            pairing, watched = self.pairing, ("active", "current_input")
+            self.pairing = HomeDevices(pairing.pairing_data, {name: self.layout.chars[name] for name in watched})
+            await pairing.shutdown()
+        return await self.pairing.perform(operation, arguments)
+
     async def operation(self, operation, arguments):
         if self.layout is None:
             raise HomeKitError("HomeKit has no verified pairing")
@@ -205,7 +220,8 @@ class _Session:
         names = {"select_input": "current_input", "send_key": "key", "power": "active",
                  "mute": "mute", "volume": "volume"}
         location = chars[names[operation]]
-        result = await self.pairing.put_characteristics([(*location, arguments["value"])])
+        sender = self.pairing.device(arguments["device"]) if "device" in arguments else self.pairing
+        result = await sender.put_characteristics([(*location, arguments["value"])])
         if not isinstance(result, dict) or any(key != location for key in result):
             raise HomeKitError("HomeKit returned a result for an unrelated characteristic")
         if location in result and (not isinstance(result[location], dict) or "status" not in result[location]):
@@ -384,10 +400,10 @@ class HomeKitAccessory:
                 event("homekit.cleanup.failed", dut=self.dut.name, error_type=type(cleanup).__name__)
             raise
 
-    def _operation(self, operation, value=None):
+    def _operation(self, operation, value=None, **sender):
         if self._closed or not self._paired:
             raise HomeKitError("HomeKit has no active fixture pairing")
-        result = self.worker.rpc(operation, {} if value is None else {"value": value})
+        result = self.worker.rpc(operation, {} if value is None else {"value": value, **sender})
         if operation == "read_inputs":
             if (not isinstance(result, dict) or set(result) != {"inputs", "current_input"}
                     or type(result["current_input"]) is not int or not 0 <= result["current_input"] <= 16
@@ -409,7 +425,7 @@ class HomeKitAccessory:
                 raise HomeKitError("HomeKit returned invalid observed activity characteristics")
         elif type(result) is not int:
             raise HomeKitError("HomeKit returned no characteristic status")
-        event("homekit.command", dut=self.dut.name, operation=operation,
+        event("homekit.command", dut=self.dut.name, operation=operation, **sender,
               **({"status": result} if type(result) is int else {}))
         return result
 
@@ -508,6 +524,8 @@ async def _worker_main(storage, timeout, output):
                 elif operation in ("read_inputs", "read_state", "read_battery", "select_input", "send_key", "power",
                                    "mute", "volume"):
                     result = await asyncio.wait_for(session.operation(operation, arguments), timeout)
+                elif operation in HOME_OPERATIONS:
+                    result = await asyncio.wait_for(session.home(operation, arguments), timeout)
                 else:
                     raise ValueError("Unknown HomeKit worker operation")
                 reply = {"id": identifier, "ok": True, "result": result}

@@ -158,6 +158,9 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   selects published inputs and checks remote keys, playback, volume, mute and
   power with local/member equipment. Unsupported keys and an invalid input
   must be dropped without CEC control frames. Cleanup removes the owned pairing.
+- `functional_tests/homekit_devices.py` (`--test homekit_devices`): eight devices
+  of one HomeKit home use Amity at the same time; see
+  [Several HomeKit devices](#several-homekit-devices).
 - `functional_tests/home_inputs.py` (`--test saved_configuration`): saves sixteen
   activities, deletes all but one and creates another. The new activity must have
   its own input in Matter and HomeKit and start its own player from both; the
@@ -985,6 +988,23 @@ broadcasts and the returned main's multicast DNS.
 `.harness-python/bin/python-hci`, the `CAP_NET_RAW` interpreter of the
 [BLE link drops](#ble-keyboard-input), and exits with the harness.
 
+## Several HomeKit devices
+
+The phones, tablets and home hubs of a home share one pairing, and each keeps
+its own connection. `functional_tests/homekit_devices.py` pairs once and
+connects two devices, then eight. Each device switches the activity and presses
+a key, judged on the CEC wires, and every other device must be told of each
+change on the connection it already has. Idle connections that never prove a
+pairing must disconnect none of them, nor keep out a device that left and came
+back. Removing Amity on one device must close every connection, after which it
+can be paired again.
+
+`HomeKitHome` opens all connections from the Pi to the main alone, one after
+another, and closes them on exit. aiohomekit would reconnect by itself and hide
+a lost connection, so `homekit_devices.py` keeps each connection as opened and
+records its loss. The report's `homekit_home` observations hold every
+connection's history and the reason of a failure.
+
 ## Dual-display activity scenario
 
 `functional_tests/dual_display.py` uses `amity-dut` as the original main and
@@ -1543,6 +1563,7 @@ configuration and physical control through the replacement adapter,
 `--test matter` for Matter accessory controls with local and member equipment,
 `--test matter_pairing` for Matter pairing and setup at boot beside paired remotes (needs both Bluetooth adapters),
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,
+`--test homekit_devices` for eight simultaneous devices of one HomeKit home,
 `--test saved_configuration` for home app inputs after sixteen activities have been created
 and for restoring the main's own backup after a factory reset,
 or `--test all` for all ordinary scenarios. The same credentials, TLS and output
