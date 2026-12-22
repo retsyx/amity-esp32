@@ -65,6 +65,13 @@
       "replace": "\"scan_unavailable\",\"The search could not start. Close this window and try again.\",\"409 Conflict\")"
     },
     {
+      "id": "unfinished-addition-unexplained",
+      "check": "a search refused for an unfinished Add explains it",
+      "file": "components/web_admin/system_admin.cpp",
+      "find": "if(!unfinished.empty()){result=error(req,\"addition_unfinished\"",
+      "replace": "if(false){result=error(req,\"addition_unfinished\""
+    },
+    {
       "id": "scan-refusal-ignored",
       "check": "a search the runtime refused is not reported as started",
       "file": "components/web_admin/system_admin.cpp",

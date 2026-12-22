@@ -58,6 +58,13 @@ int main(){
  records.clear();assert(save_group(group)==ESP_OK);const auto full=records["amity_group/state"];
  assert(full.size()>6144&&load_group(loaded)==ESP_OK&&loaded.peers.size()==3);
  for(size_t n=0;n<3;++n)assert(loaded.peers[n].id==group.peers[n].id&&loaded.peers[n].der==group.peers[n].der&&loaded.peers[n].pin==group.peers[n].pin);
+ // A pending join keeps its revision while removals of other Amities advance
+ // the membership; it is never more than one ahead.
+ {auto pending=group;pending.join_id=ident<model::JoinId>(11);pending.joining_id=group.peers[2].id;pending.join_digest=std::string(64,'f');pending.join_revision=5;pending.peers[2].active=false;
+  for(uint64_t revision=3;revision<9;++revision){pending.revision=revision;assert(save_group(pending)==ESP_OK&&load_group(loaded)==(revision>=4?ESP_OK:ESP_ERR_INVALID_STATE));}
+  assert(loaded.revision==8&&loaded.join_revision==5&&loaded.joining_id==pending.joining_id);
+  pending.joining_id=ident<model::OctopusId>(99);assert(save_group(pending)==ESP_OK&&load_group(loaded)==ESP_ERR_INVALID_STATE);
+  records["amity_group/state"]=full;}
  group.peers.push_back({ident<model::OctopusId>(23),"leaf",std::string(64,'a'),true});
  assert(save_group(group)==ESP_ERR_INVALID_ARG&&records["amity_group/state"]==full);
  auto overfull=full;overfull.pop_back();overfull.pop_back();

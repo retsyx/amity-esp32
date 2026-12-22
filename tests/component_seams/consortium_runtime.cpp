@@ -37,6 +37,7 @@ esp_err_t amity::consortium::runtime_register_gatt() { return AMITY_SEAM(amity::
 auto amity::consortium::runtime_admission_status() -> RuntimeAdmissionStatus {
     return AMITY_SEAM(amity::consortium::runtime_admission_status);
 }
+std::string amity::consortium::runtime_unfinished_addition() { return AMITY_SEAM(amity::consortium::runtime_unfinished_addition); }
 esp_err_t amity::consortium::runtime_scan_admission(model::MessageId scan_id) {
     return AMITY_SEAM(amity::consortium::runtime_scan_admission, scan_id);
 }

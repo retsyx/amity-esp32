@@ -61,7 +61,8 @@ void complete() {
                 &consortium::runtime_original_setup_eligible, &consortium::runtime_open_enrollment,
                 &consortium::runtime_close_enrollment, &consortium::runtime_cancel_radio_workflows,
                 &consortium::runtime_register_gatt, &consortium::runtime_admission_status,
-                &consortium::runtime_scan_admission, &consortium::runtime_cancel_admission,
+                &consortium::runtime_unfinished_addition, &consortium::runtime_scan_admission,
+                &consortium::runtime_cancel_admission,
                 &consortium::runtime_add_octopus, &consortium::runtime_remove_octopus,
                 &consortium::runtime_removal_operation, &consortium::runtime_forget_removed_octopus,
                 &consortium::runtime_radio_hooks, &consortium::runtime_network_hooks, &consortium::runtime_control_hooks,
@@ -72,7 +73,7 @@ void complete() {
                 &consortium::runtime_send_update, &consortium::runtime_stage_update, &consortium::runtime_peers,
                 &consortium::runtime_known_hostnames, &consortium::runtime_send_owned,
                 &consortium::runtime_send_owned_result, &consortium::runtime_fence_owned_link,
-                &consortium::runtime_owned_authorized) == 39);
+                &consortium::runtime_owned_authorized) == 40);
     CHECK(seams(&platform::sha256, &platform::random_hex, &platform::now_ms, &platform::read_record, &platform::write_record,
                 &platform::load_identity, &platform::certificate, &platform::certificate_binding, &platform::load_group,
                 &platform::save_group) == 10);

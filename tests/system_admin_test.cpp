@@ -137,6 +137,7 @@ struct System {
     std::vector<c::RuntimePeerStatus> peers;
     std::vector<std::pair<m::OctopusId, std::string>> names;
     c::RuntimeAdmissionStatus admission;
+    std::string unfinished;
 
     // Runs while a response is sent, after its bytes are fixed.
     std::function<void()> during_send;
@@ -150,6 +151,7 @@ struct System {
         install<&c::runtime_peers>([this] { return peers; });
         install<&c::runtime_known_hostnames>([this] { return names; });
         install<&c::runtime_admission_status>([this] { return admission; });
+        install<&c::runtime_unfinished_addition>([this] { return unfinished; });
         install<&system_services::boot_id>([] { return boot_identity; });
         install<&system_services::firmware_ready>([this] { return healthy; });
         install<&esp_ota_get_running_partition>([] { return &running_partition; });
@@ -844,7 +846,14 @@ void scan_refusals() {
         CHECK(rejected(reply, "scan_unavailable", "409 Conflict", true));
         CHECK(reply.text("message") == "The search could not start. Close this window and try again.");
     }
-    CHECK(amity_seam::count("amity::consortium::runtime_scan_admission") == 4 && web_admin::operations.empty());
+    // An Add that has not finished explains itself, but only when it is why.
+    system.unfinished = "bedroom has not finished joining.";
+    refusal = ESP_ERR_INVALID_STATE;
+    reply = scan();
+    CHECK(rejected(reply, "addition_unfinished", "409 Conflict", true) && reply.text("message") == system.unfinished);
+    refusal = ESP_ERR_INVALID_SIZE;
+    CHECK(rejected(scan(), "capacity_reached", "409 Conflict"));
+    CHECK(amity_seam::count("amity::consortium::runtime_scan_admission") == 6 && web_admin::operations.empty());
 }
 
 // Removing and replacing an added Amity

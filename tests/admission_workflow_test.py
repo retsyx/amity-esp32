@@ -112,7 +112,52 @@ void wifi_join_precedes_membership(){
     assert(phases.back()=="wifi"&&!saves&&!group.join_id&&admission.view.phase=="cancelled");
     std::cout<<"PASS Wi-Fi join precedes saved membership; a failed or cancelled join saves nothing and the same Amity can be added again\n";
 }
+// A join can complete at any time. The person adding it learns in the meantime
+// which entry waits and how to clear it.
+void unfinished_join_is_explained(){
+    const auto scan=ident<model::MessageId>(1);
+    const auto explained=[](const std::string& text){return text.find("room has not finished joining.")==0&&text.find("Amity devices list")!=std::string::npos&&text.find("Reset button")!=std::string::npos;};
+    for(bool confirmed:{true,false}){
+        reset();assert(runtime_unfinished_addition().empty());
+        if(!confirmed)fail_phase="prepare";
+        assert(runtime_scan_admission(scan)==ESP_OK);during_wait=select;run();during_wait={};
+        // An unconfirmed step is reported at once, a slow join after a minute.
+        if(confirmed){
+            const auto since=clock_ms;assert(runtime_admission_status().phase=="finishing"&&runtime_admission_status().error.empty());
+            clock_ms=since+59999;assert(runtime_admission_status().error.empty());
+            clock_ms=since+60000;
+        }
+        for(unsigned poll=0;poll<2;++poll){const auto waiting=runtime_admission_status();assert(waiting.phase=="finishing"&&explained(waiting.error));clock_ms+=400;}
+        // Another Add waits for this one and says so, also after a new search or a restart cleared the view.
+        assert(runtime_scan_admission(ident<model::MessageId>(2))==ESP_ERR_INVALID_STATE&&explained(runtime_unfinished_addition()));
+        // The Amity joins late, restarts and connects.
+        group.join_id={};group.joining_id={};group.join_digest.clear();group.join_hostname.clear();group.join_revision=0;group.peers.back().active=true;
+        assert(runtime_unfinished_addition().empty());
+        auto joined=runtime_admission_status();assert(joined.phase=="finishing"&&joined.error.empty());
+        auto link=std::make_shared<Active>();link->peer=group.peers.back().id;link->ready=link->status.ready=true;link->status.hostname="room";links={link};
+        joined=runtime_admission_status();assert(joined.phase=="complete"&&joined.error.empty());
+    }
+    std::cout<<"PASS an Add that does not finish names its Amity and the steps to clear it, and still completes when the Amity joins late\n";
+}
+// Removing the new Amity on another page ends its Add, before and after the
+// explanation, whether it had joined or not.
+void removed_addition_ends(){
+    const auto scan=ident<model::MessageId>(1);
+    for(bool joined:{false,true})for(unsigned waited:{0u,59999u,60000u}){
+        reset();assert(runtime_scan_admission(scan)==ESP_OK);during_wait=select;run();during_wait={};
+        clock_ms+=waited;const auto waiting=runtime_admission_status();
+        assert(waiting.phase=="finishing"&&waiting.error.empty()==(waited<60000));
+        group.join_id={};group.joining_id={};group.join_digest.clear();group.join_hostname.clear();group.join_revision=0;
+        if(joined){group.peers.back().active=true;assert(runtime_admission_status().phase=="finishing");}
+        group.peers.pop_back();
+        for(unsigned poll=0;poll<2;++poll){const auto ended=runtime_admission_status();assert(ended.phase=="cancelled"&&ended.error=="This Amity was removed."&&ended.scan_id==scan&&ended.candidate_id==waiting.candidate_id);clock_ms+=60000;}
+        assert(runtime_scan_admission(ident<model::MessageId>(2))==ESP_OK&&runtime_admission_status().phase=="scanning"&&runtime_admission_status().error.empty());
+    }
+    std::cout<<"PASS removing the new Amity ends an unfinished Add and says so\n";
+}
 int run_tests(){
+    unfinished_join_is_explained();
+    removed_addition_ends();
     wifi_join_precedes_membership();
     rename_name_reservation();
     proposal_record_lifetime();
@@ -173,7 +218,7 @@ int main(){return amity::consortium::run_tests();}
 
 def main():
     source = (ROOT / 'components/consortium/runtime.cpp').read_text()
-    names = ['std::string proposal_json(', 'void admission_failed(', 'void invite_worker_work(', 'RuntimeAdmissionStatus runtime_admission_status(',
+    names = ['std::string proposal_json(', 'std::string unfinished_addition(', 'std::string runtime_unfinished_addition(', 'void admission_failed(', 'void invite_worker_work(', 'RuntimeAdmissionStatus runtime_admission_status(',
              'esp_err_t runtime_scan_admission(', 'esp_err_t runtime_cancel_admission(', 'esp_err_t runtime_add_octopus(']
     actual = function((ROOT / 'components/consortium/settings_runtime.inc').read_text(), 'bool settings_hostname_pending(') + ''.join(function(source, name) for name in names)
     with tempfile.TemporaryDirectory(prefix='amity-admission-workflow-') as directory:

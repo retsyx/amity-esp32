@@ -41,6 +41,10 @@ void checks(){
     connecting->tls->authenticated=owner;group.peers.front().der="replacement credential";output=runtime_peers();assert(!output.front().boot_id);
     connecting->tls->allowed=group.peers;group.peers.front().active=false;output=runtime_peers();assert(output.front().id==owner&&!output.front().enrolled&&output.front().provisional);
     connecting->retiring=true;output=runtime_peers();assert(output.front().id==owner&&!output.front().boot_id);
+    // An Amity that has not confirmed its name yet is listed under the chosen one.
+    links.clear();hostnames={};group.peers={{owner,"certificate","pin",false},{other,"certificate-9","pin-9",true}};
+    group.join_id=ident<model::JoinId>(8);group.joining_id=owner;group.join_hostname="bedroom";
+    output=runtime_peers();assert(output.size()==2&&output[0].hostname=="bedroom"&&output[0].provisional&&output[1].hostname.empty());
     std::cout<<"PASS actual runtime peer projection: stable roster identity, authenticated exact-boot metadata, ready snapshot preferred, partial/revoked/stale links cannot replace it\n";
 }
 }

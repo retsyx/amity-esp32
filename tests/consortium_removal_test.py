@@ -199,6 +199,20 @@ void removal_ignores_link_configuration(){
  }
  std::cout<<"PASS removal ignores the link's configuration, including other firmware and an advance during the save; a changed link or boot never receives the reset\n";
 }
+// Another Amity's unfinished Add is unrelated: its join stays and can still
+// complete, whichever Amities are removed meanwhile.
+void removal_keeps_a_pending_join(){
+ reset(true);auto active=connection(false);const auto first=active->peer,second=ident<model::OctopusId>(8),joining=ident<model::OctopusId>(9);
+ group.revision=5;group.peers.push_back({second,"leaf-8","pin-8",true});group.peers.push_back({joining,"leaf-9","pin-9",false});
+ group.join_id=ident<model::JoinId>(9);group.joining_id=joining;group.join_digest=std::string(64,'a');group.join_hostname="bedroom";group.join_revision=6;
+ const auto pending=[&]{return group.join_id==ident<model::JoinId>(9)&&group.joining_id==joining&&group.join_digest==std::string(64,'a')&&group.join_hostname=="bedroom"&&group.join_revision==6&&group.peers.back().id==joining&&!group.peers.back().active;};
+ assert(runtime_remove_octopus(first,ident<model::MessageId>(33),5,active->status.boot_id)==ESP_OK&&group.revision==6&&group.peers.size()==2&&pending());
+ queue_reset_ack(active);assert(finish_retirement(*active)&&parsed(runtime_removal_operation(first,ident<model::MessageId>(33))).get("reset")->string=="scheduled");
+ assert(runtime_remove_octopus(second,ident<model::MessageId>(34),6,{})==ESP_OK&&group.revision==7&&group.peers.size()==1&&pending());
+ assert(status.phase!="enrollment_revoked");
+ assert(runtime_remove_octopus(joining,ident<model::MessageId>(35),7,{})==ESP_OK&&group.revision==8&&group.peers.empty()&&!group.join_id&&!group.joining_id&&group.join_digest.empty()&&group.join_hostname.empty()&&!group.join_revision);
+ std::cout<<"PASS removing other Amities keeps a pending join; removing its own Amity clears it\n";
+}
 void issued_removal_scope_denials(){
  for(unsigned fault=0;fault<13;++fault){
   reset(true);auto active=connection(false);const auto request=ident<model::MessageId>(82);
@@ -223,7 +237,7 @@ void issued_removal_scope_denials(){
  std::cout<<"PASS issued removal survives only local config advance: changed scope/boot/link/authority/authentication, unissued/replaced/expired requests and original-deadline exhaustion deny without send\n";
 }
 }
-int main(){amity::consortium::codec_tests();amity::consortium::receiver_tests();amity::consortium::source_tests();amity::consortium::empty_context_refresh_allows_reviewed_removal();amity::consortium::ack_tests();amity::consortium::inflight_status_does_not_hide_reset_ack();amity::consortium::removal_ignores_link_configuration();amity::consortium::issued_removal_scope_denials();}
+int main(){amity::consortium::codec_tests();amity::consortium::receiver_tests();amity::consortium::source_tests();amity::consortium::empty_context_refresh_allows_reviewed_removal();amity::consortium::ack_tests();amity::consortium::inflight_status_does_not_hide_reset_ack();amity::consortium::removal_ignores_link_configuration();amity::consortium::removal_keeps_a_pending_join();amity::consortium::issued_removal_scope_denials();}
 '''
 
 def main():

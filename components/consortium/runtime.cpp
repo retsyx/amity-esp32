@@ -258,7 +258,7 @@ bool enroll_lan(Active &active,bool server){
     };
     if(server){
         const auto store=timing.begin("membership_store");
-        {std::lock_guard<std::mutex> persistence(persistence_lock);std::unique_lock<std::mutex> guard(lock);if(group.join_id!=current.join_id||group.join_digest!=digest)return false;auto next=group;bool found=false;for(auto &peer:next.peers)if(peer.id==active.peer){peer.active=true;found=true;}if(!found)return false;next.revision=std::max(next.revision,next.join_revision);if(without_runtime_lock(guard,[&]{return save_group(next);})!=ESP_OK)return false;group=std::move(next);status.membership_revision=group.revision;}
+        {std::lock_guard<std::mutex> persistence(persistence_lock);std::unique_lock<std::mutex> guard(lock);if(group.join_id!=current.join_id||group.join_digest!=digest)return false;auto next=group;bool found=false;for(auto &peer:next.peers)if(peer.id==active.peer){if(!peer.active)++next.revision;peer.active=true;found=true;}if(!found)return false;if(without_runtime_lock(guard,[&]{return save_group(next);})!=ESP_OK)return false;group=std::move(next);status.membership_revision=group.revision;}
         timing.finish(store,true);
         const auto acknowledgement=timing.begin("commit_ack");
         if(!send(active,Kind::enrollment_control,control_json(current.join_id,digest,"commit",",\"membership_revision\":\""+std::to_string(current.join_revision)+"\""))||!receive()||envelope.payload.get("phase")->string!="ack")return false;
@@ -1301,6 +1301,11 @@ esp_err_t bootstrap_request(std::string_view request,std::string &response){
     const auto named=without_runtime_lock(guard,[&]{const auto result=network_hooks.set_hostname(decoded.candidate_hostname);return result==ESP_OK&&network_hooks.get_hostname()!=decoded.candidate_hostname?ESP_ERR_INVALID_STATE:result;});if(named!=ESP_OK)return named;
     auto saved=without_runtime_lock(guard,[&]{return save_group(next);});if(saved!=ESP_OK)return saved;group=std::move(next);status.member=true;status.authority_ready=false;status.phase="finishing_enrollment";candidate_passive=false;auto hooks=lifecycle;const auto prepared_id=group.join_id;const auto prepared_digest=group.join_digest;guard.unlock();persistence.unlock();const auto fenced=hooks.retire?hooks.retire():ESP_ERR_INVALID_STATE;guard.lock();if(group.join_id!=prepared_id||group.join_digest!=prepared_digest||fenced!=ESP_OK)return ESP_ERR_INVALID_STATE;candidate_passive=true;gatt_server_seal();response="{\"phase\":\"prepared\",\"join_id\":\""+group.join_id.str()+"\",\"digest\":\""+group.join_digest+"\",\"hostname\":\""+decoded.candidate_hostname+"\"}";return ESP_OK;
 }
+// A pending join never expires: only the person who added the Amity knows
+// whether it is still there. Call with the runtime locked.
+std::string unfinished_addition(){
+    return group.join_hostname+" has not finished joining. It can still finish on its own. If it does not, remove it from the Amity devices list, hold its Reset button for at least 10 seconds, then add it again.";
+}
 void admission_failed(model::MessageId scan,const std::string& failure){
     std::lock_guard<std::mutex> guard(lock);
     if(admission.view.scan_id!=scan)return;
@@ -1311,7 +1316,7 @@ void admission_failed(model::MessageId scan,const std::string& failure){
         std::any_of(group.peers.begin(),group.peers.end(),[&](const auto& peer){return peer.id==admission.view.candidate_id&&peer.active;});
     if(prepared||committed){
         admission.view.phase="finishing";
-        admission.view.error="Setup could not be confirmed yet. Check the Amity devices list before trying again.";
+        admission.view.error=prepared?unfinished_addition():"";
         admission.deadline=0;status.phase="finishing_enrollment";
         return;
     }
@@ -1408,7 +1413,7 @@ void invite_worker_work(void *arg){
         timing.finish(acknowledged,good);
     }
     if(!good){admission_failed(scan,failure);return;}
-    {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id==scan){admission.view.phase="finishing";admission.deadline=0;}status.phase="finishing_enrollment";}
+    {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id==scan){admission.view.phase="finishing";admission.deadline=now_ms()+finishing_window_ms;}status.phase="finishing_enrollment";}
     const auto finishing=timing.begin("finishing");timing.finish(finishing,true);timing.done(true);
 }
 void invite_worker(void *arg){invite_worker_work(arg);invitation_running=false;vTaskDeleteWithCaps(nullptr);}
@@ -1528,7 +1533,7 @@ void runtime_close_enrollment(){uint64_t generation;{std::lock_guard<std::mutex>
 bool runtime_cancel_radio_workflows(){
     {std::lock_guard<std::mutex> persistence(persistence_lock);std::lock_guard<std::mutex> guard(lock);
         invitation_cancelled=true;
-        if(group.join_id&&group.joining_id==admission.view.candidate_id){admission.view.phase="finishing";admission.view.error="Setup could not be confirmed yet. Check the Amity devices list before trying again.";}
+        if(group.join_id&&group.joining_id==admission.view.candidate_id){admission.view.phase="finishing";admission.view.error=unfinished_addition();}
         else if(admission.view.phase=="scanning"||admission.view.phase=="found"||admission.view.phase=="connecting"){admission.view.phase="cancelled";admission.view.error="Adding this Amity was cancelled.";}
     }
     runtime_close_enrollment();gatt_client_disconnect();
@@ -1545,8 +1550,19 @@ RuntimeAdmissionStatus runtime_admission_status(){
                 admission.view.phase="complete";admission.view.error.clear();break;
             }
         }
+        // Nothing is left to finish once its entry was removed.
+        if(admission.view.phase=="finishing"&&std::none_of(group.peers.begin(),group.peers.end(),[&](const auto& peer){return peer.id==admission.view.candidate_id;})){admission.view.phase="cancelled";admission.view.error="This Amity was removed.";}
+        // The join has no time limit, but an Add that takes this long needs
+        // the user's attention. The explanation ends once the Amity joins.
+        const bool joining=group.join_id&&group.joining_id==admission.view.candidate_id;
+        if(admission.view.phase=="finishing"&&joining&&admission.deadline&&now_ms()>=admission.deadline){admission.view.error=unfinished_addition();admission.deadline=0;}
+        if(!joining&&std::any_of(group.peers.begin(),group.peers.end(),[&](const auto& peer){return peer.id==admission.view.candidate_id&&peer.active;}))admission.view.error.clear();
     }
     return admission.view;
+}
+std::string runtime_unfinished_addition(){
+    std::lock_guard<std::mutex> guard(lock);
+    return group.role==Group::coordinator&&group.join_id?unfinished_addition():std::string{};
 }
 esp_err_t runtime_scan_admission(model::MessageId scan){
     if(!scan)return ESP_ERR_INVALID_ARG;
@@ -1592,7 +1608,7 @@ esp_err_t runtime_remove_octopus(model::OctopusId id,model::MessageId request,ui
     RuntimeLifecycleHooks hooks;const auto now=now_ms();
     {std::lock_guard<std::mutex> persistence(persistence_lock);std::unique_lock<std::mutex> guard(lock);removal_expire(now);
         for(const auto& operation:removal_operations)if(operation.id==request)return operation.owner==id?ESP_OK:ESP_ERR_INVALID_ARG;
-        if(!original_controller(group,identity.id)||!status.authority_ready||id==identity.id||group.revision!=expected_revision||group.revision==UINT64_MAX||(group.join_id&&group.joining_id!=id))return ESP_ERR_INVALID_STATE;
+        if(!original_controller(group,identity.id)||!status.authority_ready||id==identity.id||group.revision!=expected_revision||group.revision==UINT64_MAX)return ESP_ERR_INVALID_STATE;
         if(removal_operations.size()>=10)return ESP_ERR_NO_MEM;
         auto next=group;auto found=std::find_if(next.peers.begin(),next.peers.end(),[&](const auto &p){return p.id==id;});if(found==next.peers.end())return ESP_ERR_NOT_FOUND;
         const bool joining=group.join_id&&group.joining_id==id;
@@ -1879,7 +1895,7 @@ std::vector<RuntimePeerStatus> runtime_peers(){
         }
         // Enrollment identity belongs to the durable roster. A TLS handshake
         // with a partial status object cannot replace it with an all-zero ID.
-        result.id=peer.id;if(result.hostname.empty())result.hostname=hostnames.lookup(peer.id);result.enrolled=peer.active;result.provisional=!peer.active;
+        result.id=peer.id;if(result.hostname.empty())result.hostname=hostnames.lookup(peer.id);if(result.hostname.empty()&&group.join_id&&group.joining_id==peer.id)result.hostname=group.join_hostname;result.enrolled=peer.active;result.provisional=!peer.active;
         out.push_back(result);
     }
     return out;

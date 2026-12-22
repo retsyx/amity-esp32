@@ -53,6 +53,9 @@ struct RuntimeAdmissionStatus {
 // Authenticated administration opens one bounded, transient discovery window.
 // Candidate tokens are opaque and valid only for this scan and radio generation.
 RuntimeAdmissionStatus runtime_admission_status();
+// Names an added Amity that has not joined yet and explains how to clear it.
+// Empty when there is none. Another Add has to wait for it.
+std::string runtime_unfinished_addition();
 esp_err_t runtime_scan_admission(model::MessageId scan_id);
 esp_err_t runtime_cancel_admission(model::MessageId scan_id);
 esp_err_t runtime_add_octopus(model::MessageId scan_id,const std::string &candidate_token,

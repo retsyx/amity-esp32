@@ -23,4 +23,6 @@ private:
     bool connected_=false,processing_=false;
 };
 inline constexpr uint64_t enrollment_window_ms=180000;
+// A new Amity usually joins over the LAN, restarts and connects well within this.
+inline constexpr uint64_t finishing_window_ms=60000;
 } // namespace amity::consortium

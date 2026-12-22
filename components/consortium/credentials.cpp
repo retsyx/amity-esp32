@@ -93,7 +93,8 @@ esp_err_t load_group(Group &out){
     for(const auto &p:peers->array){Peer peer;if(!closed(p,{"id","leaf","pin","active"})||!id(p.get("id"),peer.id)||!json_bool(p.get("active"),peer.active)||p.get("leaf")->type!=Json::Type::string||!unhex(p.get("leaf")->string,peer.der,1024)||!json_string(p.get("pin"),peer.pin,64,64))return ESP_ERR_INVALID_STATE;if(!pinned_leaf(peer.der,peer.id,peer.pin))return ESP_ERR_INVALID_STATE;for(const auto &old:g.peers)if(old.id==peer.id||old.pin==peer.pin)return ESP_ERR_INVALID_STATE;g.peers.push_back(std::move(peer));}
     if(g.role==Group::coordinator){
         if(!g.authority_host.empty())return ESP_ERR_INVALID_STATE;
-        if(g.join_id){auto joining=std::find_if(g.peers.begin(),g.peers.end(),[&](const auto &p){return p.id==g.joining_id;});if(joining==g.peers.end()||g.join_revision<g.revision||(g.join_revision-g.revision)>1)return ESP_ERR_INVALID_STATE;}
+        // Removing other Amities advances the revision past the pending join's.
+        if(g.join_id){auto joining=std::find_if(g.peers.begin(),g.peers.end(),[&](const auto &p){return p.id==g.joining_id;});if(joining==g.peers.end()||g.join_revision-1>g.revision)return ESP_ERR_INVALID_STATE;}
     }else if(g.role==Group::member||g.role==Group::prepared){
         if(g.peers.size()!=1||g.peers[0].id!=g.authority||g.authority_host.empty()||!g.join_id||g.join_revision>g.revision||(g.role==Group::member&&!g.peers[0].active)||(g.role==Group::prepared&&g.peers[0].active))return ESP_ERR_INVALID_STATE;
     }

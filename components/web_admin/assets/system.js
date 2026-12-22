@@ -342,7 +342,7 @@ window.amityInterface=(()=>{
   name.label.hidden=true;found.hidden=true;
   if(options.note)d.append(text(options.note));
   d.append(text('Hold the Reset button on the new Amity for 3 seconds. Keep it powered on and nearby.'),status,found,selection,name.label);
-  let closed=false,timer=null,polling=false,candidates=[],selected='',adding=false,admitted=false,finished=false,ended=false,operationId=null,phase='scanning';
+  let closed=false,timer=null,polling=false,candidates=[],selected='',adding=false,admitted=false,finished=false,ended=false,operationId=null,phase='scanning',unfinished='';
   const live=()=>!closed&&openDialog===d&&d.isConnected;
   const fail=text=>{status.textContent='';message(text,true);};
   const controls=()=>{
@@ -366,7 +366,7 @@ window.amityInterface=(()=>{
   d.addEventListener('close',()=>{
    closed=true;if(timer!==null)clearTimeout(timer);
    if(!finished&&!admitted)void cancelSearch();
-   else if(admitted&&!finished&&!ended)message('Adding Amity continues. Check the Amity devices list shortly.');
+   else if(admitted&&!finished&&!ended)message(unfinished||'Adding Amity continues. Check the Amity devices list shortly.');
   });
   async function poll(){
    if(!live()||polling||ended)return;polling=true;
@@ -383,7 +383,9 @@ window.amityInterface=(()=>{
     phase=state.phase;
     showCandidates(state);
     if(['failed','cancelled'].includes(state.phase)){ended=true;adding=false;fail(state.error||'The search ended. Close this window and try again.');controls();return;}
-    setText(status,state.phase==='found'?(candidates.length>1?'Choose the Amity you want to add, then give it a name.':candidates.length===1?'Give this Amity a name.':'No Amity was found. Close this window and try again.'):state.phase==='connecting'?'Connecting to Amity…':state.phase==='finishing'||state.phase==='complete'?'Finishing setup…':'Searching for Amity devices…');
+    // The server explains a join that takes long. It can still complete.
+    unfinished=state.phase==='finishing'&&state.error||'';
+    setText(status,unfinished||(state.phase==='found'?(candidates.length>1?'Choose the Amity you want to add, then give it a name.':candidates.length===1?'Give this Amity a name.':'No Amity was found. Close this window and try again.'):state.phase==='connecting'?'Connecting to Amity…':state.phase==='finishing'||state.phase==='complete'?'Finishing setup…':'Searching for Amity devices…'));
 
     controls();
    }catch(error){if(live()){ended=true;fail(error.message||'The search status is unavailable. Close this window and try again.');controls();}}

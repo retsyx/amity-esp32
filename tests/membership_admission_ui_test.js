@@ -34,6 +34,7 @@ function fixture(options={}){
   if(data!==undefined)posts.push([path,structuredClone(data)]);
   if(path==='config')return {controller_octopus_id:main,octopuses:[{octopus_id:main,supported_tentacles:1}]};
   if(path==='system')return {octopus_id:main,hostname:'amity-main',membership:{peers:[{octopus_id:member,hostname:'amity-office',enrolled:true,ready:true,supported_tentacles:1}]}};
+  if(path==='membership/scan'&&options.failScan)throw Object.assign(Error(options.failScan),{status:409});
   if(path==='membership/scan'){const activate=()=>{state.scan_id=data.request_id;state.phase=options.scanning?'scanning':'found';return {operation_id:data.request_id,stage:'complete'};};if(options.holdScanStart)return new Promise(resolve=>heldScans.push(()=>resolve(activate())));return activate();}
   if(path==='membership/admission'){admissionReads++;const copy=structuredClone(state);if(holdStatus)return new Promise(resolve=>held.push(()=>resolve(copy)));return copy;}
   if(path==='membership/cancel'){if(data.scan_id!==state.scan_id)throw Object.assign(Error('This search is no longer active.'),{status:409});state.phase='cancelled';return {stage:'complete'};}
@@ -82,6 +83,25 @@ function fixture(options={}){
   assert.deepEqual(security.messages.at(-1),[error,true]);assert.ok(!security.dialog().textContent.includes(error));assert.equal(security.button('Add').disabled,true);
   assert.equal(security.posts.filter(([path])=>path==='membership/add').length,1);assert.deepEqual(security.errors,[]);
  }
+ // A join that takes long is explained in the dialog. It can still complete,
+ // unless the new Amity is removed on another page.
+ const waiting='office has not finished joining. Remove it from the Amity devices list.';
+ for(const end of ['joined','closed','removed']){
+  const slow=fixture();await slow.open();await slow.fill(slow.input('Name'),'office');await slow.click(slow.button('Add'));
+  slow.state.phase='finishing';await slow.tick();assert.match(slow.dialog().textContent,/Finishing setup/);
+  slow.state.error=waiting;for(let n=0;n<3;n++){const reads=slow.pollCount();await slow.tick();assert.ok(slow.pollCount()>reads);assert.ok(slow.dialog().textContent.includes(waiting)&&!/Finishing setup/.test(slow.dialog().textContent));}
+  assert.equal(slow.button('Add').disabled,true);assert.deepEqual(slow.messages,[]);
+  if(end==='joined'){
+   slow.state.error='';await slow.tick();assert.match(slow.dialog().textContent,/Finishing setup/);
+   slow.state.phase='complete';slow.setStage('complete');await slow.tick();assert.equal(slow.dialog(),undefined);assert.deepEqual(slow.messages.at(-1),['Amity added.',false]);
+  }else if(end==='removed'){
+   slow.state.phase='cancelled';slow.state.error='This Amity was removed.';await slow.tick();assert.deepEqual(slow.messages,[['This Amity was removed.',true]]);
+   assert.ok(!slow.dialog().textContent.includes(waiting)&&!/Finishing setup/.test(slow.dialog().textContent));
+   const reads=slow.pollCount();await slow.tick();assert.equal(slow.pollCount(),reads);await slow.click(slow.button('Close'));assert.equal(slow.messages.length,1);
+  }else{await slow.click(slow.button('Close'));assert.deepEqual(slow.messages.at(-1),[waiting,false]);}
+  assert.equal(slow.posts.filter(([path])=>path.endsWith('/cancel')).length,0);assert.deepEqual(slow.errors,[]);
+ }
+ const blocked=fixture({failScan:waiting});await blocked.open();assert.deepEqual(blocked.messages.at(-1),[waiting,true]);assert.equal(blocked.button('Add').disabled,true);assert.equal(blocked.pollCount(),0);assert.deepEqual(blocked.errors,[]);
  const listed=fixture();listed.context.window.amityInterface.project({version:1,device_choices:[],activities:[]});await listed.context.window.amityInterface.refresh();assert.equal(listed.document.body.children.find(node=>node.id==='managedAmityList').children.length,2);assert.match(listed.document.body.textContent,/amity-office/);
  const collecting=fixture({scanning:true});await collecting.open();assert.equal(collecting.button('Add').disabled,true);collecting.state.phase='found';await collecting.tick();assert.equal(collecting.label('Name').hidden,false);
  const liveChoices=fixture({scanning:true,candidates:[]});await liveChoices.open();assert.equal(liveChoices.button('Add').disabled,true);

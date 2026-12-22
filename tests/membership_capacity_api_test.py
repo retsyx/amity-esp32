@@ -57,12 +57,12 @@ int main(){
     }
     reset();invitation_running=true; // Another search is running: still a temporary refusal.
     {const auto busy=scan(10);assert(!busy.started&&busy.code=="scan_unavailable"&&busy.retryable);}
-    reset();added(2,true);added(1,false);group.join_id=ident<model::JoinId>(5);group.joining_id=group.peers.back().id; // Setup is still finishing.
+    reset();added(2,true);added(1,false);group.join_id=ident<model::JoinId>(5);group.joining_id=group.peers.back().id;group.join_hostname="bedroom"; // Setup is still finishing.
     assert(stored_roster());
-    {const auto finishing=scan(11);assert(!finishing.started&&finishing.code=="scan_unavailable"&&finishing.retryable);}
+    {const auto finishing=scan(11);assert(!finishing.started&&finishing.code=="addition_unfinished"&&finishing.retryable&&finishing.message.find("bedroom has not finished joining.")==0);}
     reset();added(2,true);assert(stored_roster());
     {const auto started=scan(12);assert(started.started&&invitation_running);}
-    std::cout<<"PASS actual Add search on a full system explains the four-device limit without asking for a retry; temporary refusals still ask for one\n";
+    std::cout<<"PASS actual Add search on a full system explains the four-device limit without asking for a retry; temporary refusals still ask for one, and an unfinished Add is named\n";
     return 0;
 }
 '''
@@ -71,7 +71,7 @@ int main(){
 def main():
     runtime = (ROOT / 'components/consortium/runtime.cpp').read_text()
     admin = (ROOT / 'components/web_admin/system_admin.cpp').read_text()
-    names = ['std::string proposal_json(', 'void admission_failed(', 'void invite_worker_work(', 'RuntimeAdmissionStatus runtime_admission_status(',
+    names = ['std::string proposal_json(', 'std::string unfinished_addition(', 'std::string runtime_unfinished_addition(', 'void admission_failed(', 'void invite_worker_work(', 'RuntimeAdmissionStatus runtime_admission_status(',
              'esp_err_t runtime_scan_admission(', 'esp_err_t runtime_cancel_admission(', 'esp_err_t runtime_add_octopus(']
     actual = function((ROOT / 'components/consortium/settings_runtime.inc').read_text(), 'bool settings_hostname_pending(') + ''.join(function(runtime, name) for name in names)
     helpers = function(admin, 'std::string string(') + function(admin, 'std::string json(cJSON* root)') + function(admin, 'esp_err_t error(httpd_req_t* req,')

@@ -42,7 +42,8 @@ Group group;RuntimeStatus status;
 std::vector<std::string> events;
 bool ack_fails=false,save_fails=false,handoff_fails=false,internal_stack=false;
 unsigned handoffs=0,restarts=0;
-esp_err_t save_group(const Group& next){check(next.role==Group::member,"unexpected group write");events.push_back("group_commit");return save_fails?ESP_FAIL:ESP_OK;}
+Group::Role written_role=Group::member;
+esp_err_t save_group(const Group& next){check(next.role==written_role,"unexpected group write");events.push_back("group_commit");return save_fails?ESP_FAIL:ESP_OK;}
 bool send(Active&,Kind kind,std::string_view payload){
     Json value;JsonError error;check(kind==Kind::enrollment_control&&parse_json(payload,value,error),"invalid enrollment send");
     const auto phase=value.get("phase")->string;events.push_back(phase);
@@ -66,6 +67,7 @@ SUITE = r'''
 void configure(Active& active,Group::Role role=Group::prepared,uint64_t commit_revision=3){
     clock_ms=100;group={};status={};events.clear();handoffs=restarts=0;internal_stack=false;
     ack_fails=save_fails=handoff_fails=false;
+    written_role=Group::member;
     group.role=role;group.consortium=ident<model::ConsortiumId>(2);group.authority=ident<model::OctopusId>(3);
     group.revision=3;group.authority_host="192.0.2.1";group.join_id=ident<model::JoinId>(22);group.joining_id=ident<model::OctopusId>(4);
     group.join_digest=std::string(64,'a');group.join_hostname="amity-candidate";group.join_revision=3;group.peers.push_back({group.authority,"leaf","pin",role==Group::member});
@@ -100,7 +102,31 @@ void restart_tests(){
      check(!run(active,rebooted)&&!rebooted&&events.empty()&&!handoffs,"unprepared membership authorized a restart");}
     std::cout<<"PASS actual LAN enrollment restart: durable member commit and successful ACK precede unchanged500ms delay/internal-stack handoff; failed ACK/commit/handoff and existing members never restart\n";
 }
-int main(){try{restart_tests();return 0;}catch(const std::exception& error){std::cerr<<"FAIL "<<error.what()<<'\n';return 1;}}
+// Main side: the membership revision advances exactly once when the Amity
+// becomes a member. Removals during the join may have advanced it before.
+void main_commit(){
+    for(uint64_t removals=0;removals<3;++removals)for(bool acknowledged:{true,false}){
+        Active active;configure(active);written_role=group.role=Group::coordinator;
+        const auto main_id=group.authority,member=ident<model::OctopusId>(4);
+        group.revision=2+removals;group.join_revision=3;group.authority_host.clear();group.peers={{member,"leaf","pin",false}};active.peer=member;
+        LinkScope scope{ident<model::LinkId>(1),group.consortium,main_id,member,main_id,ident<model::BootId>(6),ident<model::BootId>(5),7};
+        HelloFrame hello;hello.consortium_id=scope.consortium_id;hello.octopus_id=member;hello.boot_id=scope.peer_boot_id;hello.config_revision=7;
+        active.session=Session{};check(active.session.authenticate(scope,member,PeerRole::provisional_candidate,false)==Error::none&&active.session.hello(hello)==Error::none,"joining session did not authenticate");
+        const auto digest=group.join_digest;const auto pending=group.join_id;
+        const auto ack=[&]{Envelope e;e.kind=Kind::enrollment_control;e.config_revision=7;e.ttl_ms=2000;return envelope_json(e,control_json(pending,digest,"ack",",\"membership_revision\":\"3\""));};
+        active.transport.frames.clear();if(acknowledged)active.transport.frames={ack()};
+        check(enroll_lan(active,true)==acknowledged,"main commit result changed");
+        check(group.revision==3+removals&&status.membership_revision==group.revision&&group.peers.front().active,"a new member did not advance the membership revision once");
+        if(!acknowledged){ // The Amity connects again and confirms the commit it already saved.
+            check(bool(group.join_id)&&events==std::vector<std::string>({"group_commit","commit"}),"an unconfirmed commit ended the join");
+            active.transport.frames.push_back(ack());check(enroll_lan(active,true),"repeated commit failed");
+            check(group.revision==3+removals,"a repeated commit advanced the membership revision again");
+        }
+        check(!group.join_id&&!group.joining_id&&group.join_digest.empty()&&group.join_hostname.empty()&&!group.join_revision,"a finished join was kept");
+    }
+    std::cout<<"PASS actual main-side enrollment: a join that outlives removals of other Amities completes and advances the membership once\n";
+}
+int main(){try{restart_tests();main_commit();return 0;}catch(const std::exception& error){std::cerr<<"FAIL "<<error.what()<<'\n';return 1;}}
 '''
 
 
