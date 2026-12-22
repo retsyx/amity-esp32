@@ -18,7 +18,7 @@ is implied by the CEC line never going high when idle. An absent adapter produce
 
 ## Activities
 
-- **Current means current.** An activity in flight is not active.
+- **Current means current.** A started activity is current immediately. The previous activity no longer matters, and there is no transition period.
 - **Discovery is independent of configuration.** Announcements populate the device cache. Editing activities must neither clear it nor disconnect member links.
 - **Device lookup has one path.** Every caller uses `find_device()`. Only that function knows about caching and the two-minute scan cooldown.
 - **Scans have exactly three triggers:** boot, an explicit UI request, or a required-device cache miss in `find_device()`, including the incoming-traffic checks listed under HDMI-CEC.
