@@ -59,9 +59,19 @@ static void context_source_comparison(){
     device(hub,BusSide::Back,11,"@foreign:Foo");context.source=name(member,m::Side::back,"@foreign:Foo");assert(hub.execute_owned(context));
     wire.sent.clear();hub.receive(BusSide::Back,active(11));assert(wire.sent.empty());
     // Empty source retains original explicit-input fallback when local.
-    context.source.reset();context.switch_device=name(member,m::Side::back,"Source");context.input=3;assert(hub.execute_owned(context));
+    context.source.reset();context.switch_device=name(member,m::Side::back,"Source");context.input=3;context.display=name(member,m::Side::front,"TV");assert(hub.execute_owned(context));
     wire.sent.clear();hub.receive(BusSide::Back,active(8));
     assert(wire.sent.size()==4&&wire.sent[0].data==std::vector<uint8_t>{0x36}&&wire.sent[1].data==std::vector<uint8_t>({0x44,0x69,3})&&wire.sent[2].data==std::vector<uint8_t>{0x45}&&wire.sent[3].side==BusSide::Front&&wire.sent[3].data[0]==0x82);
+    // Only the display's own adapter claims it, as when an activity starts.
+    // One that holds just the switch restores its input; any other adapter's
+    // wire has nothing to restore.
+    for(const auto& display:std::vector<std::optional<m::QualifiedDeviceName>>{std::nullopt,name(controller,m::Side::front,"TV"),name(member,m::Side::front,"TV",1)}){
+        context.display=display;context.switch_device=name(member,m::Side::back,"Source");assert(hub.execute_owned(context));
+        wire.sent.clear();hub.receive(BusSide::Back,active(8));
+        assert(wire.sent.size()==3&&wire.sent[0].data==std::vector<uint8_t>{0x36}&&wire.sent[1].data==std::vector<uint8_t>({0x44,0x69,3})&&wire.sent[2].data==std::vector<uint8_t>{0x45});
+        context.switch_device=name(controller,m::Side::back,"Source");assert(hub.execute_owned(context));
+        wire.sent.clear();hub.receive(BusSide::Back,active(8));one_standby(wire,8);
+    }
     context.selected=false;assert(hub.execute_owned(context));wire.sent.clear();hub.receive(BusSide::Back,active(4));
     assert(wire.sent.size()==2&&wire.sent[0].side==BusSide::Front&&wire.sent[1].side==BusSide::Back&&wire.sent[0].destination==15&&wire.sent[1].destination==15&&wire.sent[0].data==std::vector<uint8_t>{0x36}&&wire.sent[1].data==std::vector<uint8_t>{0x36});
 }

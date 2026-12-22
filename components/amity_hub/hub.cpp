@@ -397,7 +397,12 @@ uint8_t Hub::resume_received(){
             const uint8_t data[]={0x44,0x69,current().switch_input};finite_press(*device,data,sizeof(data));if(pending_resolution_)return pending_resolution_;receive_step_=ReceiveStep::Announce;
         }else{if(pending_resolution_)return pending_resolution_;receive_step_=ReceiveStep::Done;}
         break;
-    case ReceiveStep::Announce:active_source();receive_step_=ReceiveStep::Done;break;
+    case ReceiveStep::Announce:
+        // As at an activity's start, only the adapter ahead of the activity's
+        // display claims it. Any other would switch the display, or a receiver
+        // this adapter is plugged into, to an input the activity does not use.
+        if(!current().display.empty())active_source();
+        receive_step_=ReceiveStep::Done;break;
     case ReceiveStep::ForceBack:send(BusSide::Back,15,{0x36});receive_step_=ReceiveStep::Done;break;
     case ReceiveStep::Done:return 0;
     case ReceiveStep::Frame:return 0;

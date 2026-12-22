@@ -161,6 +161,29 @@ static void two_amities(){
         for(const int activity:{console,streamer,console,off,console}){t.select(activity);check_isolated(activity);}
     }
 }
+// The activity's picture comes from something without CEC on the receiver's
+// third input. A console behind another adapter wakes. Its adapter puts it back
+// to sleep, but the TV and the receiver it is plugged into never switched.
+static void no_cec_source(){
+    for(const bool two:{false,true})for(const bool behind_receiver:{true,false}){
+        auto wired=isolated_wiring();
+        if(!behind_receiver){wired[receiver_line].gpios={2};wired[display_line].gpios={1,5};wired[isolated_line].devices[0].physical=0x2000;}
+        Theater t(std::move(wired));if(two){t.add_main({{1,2}});t.add_member({{5,6}});}else t.add_main({{1,2},{5,6}});
+        t.configure({{"Turntable","tv","","receiver","receiver",3}},{{"tv",t.main->name(0,m::Side::front,"TV")},{"receiver",t.main->name(0,m::Side::back,"Receiver")}});
+        t.boot();t.select(first);
+        const auto running=[&]{return lines[display_line].route==0x1000&&lines[receiver_line].route==0x1300&&lines[display_line].device("TV").on&&lines[receiver_line].device("Receiver").on;};
+        CHECK(running());
+        auto& woken=lines[isolated_line].device("Console");
+        for(unsigned wake=0;wake<2;++wake){
+            passed.clear();woken.on=true;say(woken,active_source(woken.address,woken.physical));t.run_ms(3000);
+            CHECK(!woken.on&&running());
+            CHECK(std::none_of(passed.begin(),passed.end(),[](const auto& sent){return sent.gpio==5;}));
+        }
+        // The streamer is on the receiver itself, which did switch.
+        passed.clear();say(lines[receiver_line].device("Streamer"),active_source(4,0x1100));t.run_ms(3000);
+        CHECK(count(2,{0x04,0x36},0)==1&&count(2,{0x44,0x69,0x03})==1&&count(1,{0x82,0x10,0x00})==1&&running());
+    }
+}
 static void foreign_player(){
     auto wired=isolated_wiring();
     // One stranger names itself like any player; the other never gives a name.
@@ -181,5 +204,5 @@ static void foreign_player(){
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"current-at-once",current_at_once},{"display-asks-questions",display_asks_questions},{"source-announces-itself",source_announces_itself},
         {"source-announces-itself-during-lookup",source_announces_itself_during_lookup},{"one-amity",one_amity},
-        {"two-isolating-adapters",two_isolating_adapters},{"two-amities",two_amities},{"foreign-player",foreign_player}});
+        {"two-isolating-adapters",two_isolating_adapters},{"two-amities",two_amities},{"foreign-player",foreign_player},{"no-cec-source",no_cec_source}});
 }
