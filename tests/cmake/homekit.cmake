@@ -57,7 +57,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         LIBS amity_hap_host amity_hap_seams core_fakes
         REGISTRY
         SCENARIOS init init-without-lock lock pairing-window refresh-mdns rename-hostname rename-withdrawal-failure
-            rename-announcement-failure remove-pairings remove-pairings-failure stop stop-server-failure stop-failures)
+            rename-announcement-failure remove-pairings remove-pairings-failure stop stop-server-failure stop-failures
+            connection-last-used)
 
     # HomeKit SDK fork
     amity_test(homekit_input_test
@@ -73,7 +74,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES "${T}/hap_http_fakes" "${HAP}/esp_hap_core/src/priv_includes")
     set_target_properties(hap_http_test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
     add_library(homekit_platform_httpd OBJECT "${HAP}/esp_hap_platform/src/hap_platform_httpd.c")
-    target_include_directories(homekit_platform_httpd PRIVATE "${T}/homekit_platform_fakes")
+    target_include_directories(homekit_platform_httpd PRIVATE "${T}/homekit_platform_fakes" "${HAP}/esp_hap_core/include")
     target_compile_options(homekit_platform_httpd PRIVATE -Wno-unused-function)
     target_link_libraries(homekit_platform_httpd PRIVATE strict)
     set_target_properties(homekit_platform_httpd PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
@@ -102,6 +103,51 @@ elseif(AMITY_TEST_TIER STREQUAL sdk)
         REGISTRY
         SCENARIOS saved-names cheap-refresh presentation-edits replacement-and-tombstone display-order home-app-edits
             edits-refused rejected-save no-request-id input-selection slot-reuse)
+
+    # The HomeKit HTTP server: the pinned SDK's server and the fork's sessions,
+    # with the connection limits of sdkconfig.defaults
+    set(homekit_idf "$ENV{IDF_PATH}")
+    if(NOT homekit_idf)
+        set(homekit_idf "$ENV{HOME}/.espressif/v6.1/esp-idf")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ROOT}/sdkconfig.defaults")
+    file(STRINGS "${ROOT}/sdkconfig.defaults" homekit_limits
+        REGEX "^CONFIG_(HAP_HTTP_MAX_OPEN_SOCKETS|LWIP_MAX_SOCKETS)=[0-9]+$")
+    set(homekit_ip_services "${CMAKE_CURRENT_BINARY_DIR}/homekit_connections_sdk.c")
+    add_custom_command(OUTPUT "${homekit_ip_services}"
+        COMMAND "${PYTHON3}" "${T}/extract_sdk_functions.py" "${T}/homekit_connections_sdk.json"
+            "${homekit_ip_services}" --idf "${ROOT}"
+        DEPENDS "${T}/extract_sdk_functions.py" "${T}/homekit_connections_sdk.json"
+            "${HAP}/esp_hap_core/src/esp_hap_ip_services.c"
+        VERBATIM)
+    set(homekit_http "${homekit_idf}/components/esp_http_server")
+    set(homekit_connections_includes "${T}/homekit_connections_fakes" "${T}/homekit_fakes" "${T}/core_fakes"
+        "${T}" "${homekit_http}/include" "${homekit_idf}/components/http_parser"
+        "${HAP}/esp_hap_core/src/priv_includes" "${HAP}/esp_hap_core/include" "${HAP}/esp_hap_platform/include"
+        "${ROOT}/managed_components/espressif__libsodium/libsodium/src/libsodium/include")
+    add_library(homekit_connections_sdk OBJECT
+        "${homekit_http}/src/httpd_main.c" "${homekit_http}/src/httpd_parse.c" "${homekit_http}/src/httpd_sess.c"
+        "${homekit_http}/src/httpd_txrx.c" "${homekit_http}/src/httpd_uri.c" "${homekit_http}/src/util/ctrl_sock.c"
+        "${homekit_idf}/components/http_parser/http_parser.c"
+        "${HAP}/esp_hap_platform/src/hap_platform_httpd.c" "${HAP}/esp_hap_core/src/amity_hap.c"
+        "${HAP}/esp_hap_core/src/esp_hap_controllers.c" "${HAP}/esp_hap_core/src/esp_hap_network_io.c"
+        "${HAP}/esp_hap_core/src/esp_hap_pair_common.c" "${HAP}/esp_hap_core/src/esp_hap_pair_verify.c"
+        "${HAP}/esp_hap_core/src/esp_hap_pairings.c" "${HAP}/esp_hap_core/src/byte_convert.c"
+        "${homekit_ip_services}")
+    target_include_directories(homekit_connections_sdk PRIVATE ${homekit_connections_includes}
+        "${homekit_http}/src" "${homekit_http}/src/util" "${homekit_http}/src/port/esp32")
+    target_compile_definitions(homekit_connections_sdk PRIVATE ${homekit_limits})
+    # The SDK's formats and comparisons assume the target's 32-bit types.
+    target_compile_options(homekit_connections_sdk PRIVATE -Wno-format -Wno-pointer-bool-conversion)
+    target_link_libraries(homekit_connections_sdk PRIVATE sanitized)
+    amity_test(homekit_connections_test PTHREAD
+        SOURCES "${T}/homekit_connections_test.cpp"
+        INCLUDES ${homekit_connections_includes}
+        LIBS homekit_connections_sdk core_fakes
+        DEFINES ${homekit_limits}
+        REGISTRY
+        SCENARIOS idle-strangers oldest-stranger place-of-older pipelined-stranger quietest-controller
+            home-removed controller-removed closed-requests queue-full place-reused)
 
     amity_python_tests(
         homekit_crypto_test.py

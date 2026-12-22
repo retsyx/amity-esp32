@@ -26,6 +26,9 @@ int hap_amity_remove_pairings(void);
 // Monotonic service fence; preserve stored pairings and the shared network.
 bool hap_amity_enabled(void);
 int hap_amity_stop(void);
+// When the paired controller behind an HTTP connection's session context last
+// sent data, in esp_timer time; 0 while the connection has not proven a pairing.
+int64_t hap_amity_connection_last_used(void *context);
 #ifdef __cplusplus
 }
 #endif

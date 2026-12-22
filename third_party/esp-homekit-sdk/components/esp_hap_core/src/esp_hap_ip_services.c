@@ -1514,6 +1514,7 @@ static void hap_send_notification_unlocked(void *arg)
 static void hap_send_notification_locked(void *arg)
 {
     hap_amity_lock();
+    hap_close_marked_sessions(NULL);
     hap_send_notification_unlocked(arg);
     hap_amity_unlock();
 }

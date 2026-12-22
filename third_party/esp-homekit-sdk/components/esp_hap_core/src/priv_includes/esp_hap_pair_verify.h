@@ -34,4 +34,5 @@ int hap_get_ctrl_session_index(hap_secure_session_t *session);
 int hap_close_session(hap_secure_session_t *session);
 void hap_close_sessions_of_ctrl(hap_ctrl_data_t *ctrl);
 void hap_close_all_sessions();
+void hap_close_marked_sessions(void *arg);
 #endif /* _HAP_PAIR_VERIFY_H_ */

@@ -36,7 +36,7 @@
 #define HAP_KEYSTORE_NAMESPACE_HAPMAIN  "hap_main"
 #define HAP_FACTORY_NAMESPACE_HAP_SETUP "hap_setup"
 
-#define HAP_MAX_SESSIONS	8
+#define HAP_MAX_SESSIONS	10
 #define SETUP_ID_LEN        4
 #define SETUP_HASH_LEN      4
 

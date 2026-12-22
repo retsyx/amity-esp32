@@ -29,6 +29,7 @@
 #include <sodium/crypto_aead_chacha20poly1305.h>
 #include <byte_convert.h>
 
+#include <esp_timer.h>
 #include <esp_mfi_debug.h>
 #include <hap.h>
 #include <esp_hap_database.h>
@@ -199,6 +200,7 @@ int hap_httpd_recv(httpd_handle_t hd, int sockfd, char *buf, unsigned buf_len, i
 			if (!session->transport_context)
 				session->transport_context = hap_platform_memory_calloc(1, sizeof(hap_decrypt_frame_t));
 			if (!session->transport_context) return hap_session_error(session);
+			session->last_used = esp_timer_get_time();
 			return hap_decrypt_data(session->transport_context, session, buf, buf_len,
 					hap_httpd_raw_recv, &sockfd);
 		} else {

@@ -109,6 +109,8 @@ typedef struct {
 	 * Need to make this generic later.
 	 */
 	int conn_identifier;
+	int64_t last_used; /* When it was verified or last sent data. */
+	bool closing; /* The HTTP task is about to close it. */
 } hap_secure_session_t;
 
 void hap_tlv_data_init(hap_tlv_data_t *tlv_data, uint8_t *buf, int buf_size);

@@ -11,7 +11,7 @@
 #define CONFIG_HAP_HTTP_STACK_SIZE 12288
 #define CONFIG_HAP_HTTP_SERVER_PORT 51826
 #define CONFIG_HAP_HTTP_CONTROL_PORT 32859
-#define CONFIG_HAP_HTTP_MAX_OPEN_SOCKETS 4
+#define CONFIG_HAP_HTTP_MAX_OPEN_SOCKETS 10
 #define CONFIG_HAP_HTTP_MAX_URI_HANDLERS 8
 typedef int esp_err_t;
 typedef void *httpd_handle_t;
@@ -41,6 +41,10 @@ extern "C" {
 #endif
 esp_err_t httpd_start(httpd_handle_t *handle, const httpd_config_t *config);
 esp_err_t httpd_stop(httpd_handle_t handle);
+esp_err_t httpd_get_client_list(httpd_handle_t handle, size_t *fds, int *client_fds);
+void *httpd_sess_get_ctx(httpd_handle_t handle, int sockfd);
+void *httpd_sess_get_transport_ctx(httpd_handle_t handle, int sockfd);
+void httpd_sess_set_transport_ctx(httpd_handle_t handle, int sockfd, void *ctx, httpd_free_ctx_fn_t free_fn);
 #ifdef __cplusplus
 }
 #endif

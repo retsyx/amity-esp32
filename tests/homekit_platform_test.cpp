@@ -109,6 +109,17 @@ esp_err_t httpd_start(httpd_handle_t *handle, const httpd_config_t *config) {
     *handle = reinterpret_cast<void *>(1); return ESP_OK;
 }
 esp_err_t httpd_stop(httpd_handle_t handle) { assert(handle == reinterpret_cast<void *>(1)); return ESP_OK; }
+// The server here is never full; homekit_connections_test.cpp fills the real one.
+esp_err_t httpd_get_client_list(httpd_handle_t handle, size_t *fds, int *) {
+    assert(handle == reinterpret_cast<void *>(1) && *fds == 10);
+    *fds = 1; return ESP_OK;
+}
+void *httpd_sess_get_ctx(httpd_handle_t, int) { assert(false); return nullptr; }
+void *httpd_sess_get_transport_ctx(httpd_handle_t, int) { assert(false); return nullptr; }
+void httpd_sess_set_transport_ctx(httpd_handle_t handle, int, void *, httpd_free_ctx_fn_t free_fn) {
+    assert(handle == reinterpret_cast<void *>(1) && free_fn);
+}
+int64_t hap_amity_connection_last_used(void *) { assert(false); return 0; }
 }
 
 int main() {
@@ -161,8 +172,9 @@ int main() {
     assert(hap_platform_httpd_start(&server) == ESP_OK && server);
     assert(server_config.stack_size == 12288);
     assert(server_config.task_caps == (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-    assert(server_config.server_port == 51826 && server_config.ctrl_port == 32859 && server_config.max_open_sockets == 4);
+    assert(server_config.server_port == 51826 && server_config.ctrl_port == 32859 && server_config.max_open_sockets == 10);
     assert(server_config.open_fn && server_config.recv_wait_timeout == 5 && server_config.send_wait_timeout == 5);
+    assert(!server_config.lru_purge_enable);
     // The actual platform hook runs for every accepted connection, before
     // pair setup/verify. Use native TCP options without a network connection.
     auto option = [](int fd, int level, int name) {

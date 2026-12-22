@@ -363,6 +363,13 @@
       "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/amity_hap.c",
       "find": "No pairing/fabric namespace is erased.\n    return result;",
       "replace": "No pairing/fabric namespace is erased.\n    (void)result;\n    return HAP_SUCCESS;"
+    },
+    {
+      "id": "last-used-unproven",
+      "check": "a connection without a proven pairing has no time of last use",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/amity_hap.c",
+      "find": "return hap_pair_verify_get_state(context) == STATE_VERIFIED ?",
+      "replace": "return hap_pair_verify_get_state(context) != STATE_INVALID ?"
     }
   ]
 }

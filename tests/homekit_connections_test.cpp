@@ -1,0 +1,626 @@
+/*
+ * Copyright 2026.
+ * This file is part of Amity-esp32.
+ * Amity-esp32 is free software: you can redistribute it and/or modify it under the terms of the
+ * GNU General Public License as published by the Free Software Foundation, either version 3 of the
+ * License, or (at your option) any later version.
+ */
+
+// The HomeKit connection limit: the pinned SDK's whole HTTP server, the fork's
+// server setup, Pair Verify, sessions, pairings and encrypted transport, with
+// as many places as sdkconfig.defaults configures, over loopback TCP. The
+// cryptography is replaced by copies; homekit_crypto_test.py checks the real
+// key derivation.
+extern "C" {
+#include "amity_hap.h"
+#include "esp_hap_keystore.h"
+#include "esp_hap_main.h"
+#include "esp_mfi_rand.h"
+#include "hap_platform_memory.h"
+#include "hexdump.h"
+#include "hkdf-sha.h"
+#include "homekit_connections_sdk.h"
+#include "sodium/crypto_aead_chacha20poly1305.h"
+#include "sodium/crypto_scalarmult_curve25519.h"
+#include "sodium/crypto_sign_ed25519.h"
+int hap_mdns_announce(bool first);
+int hap_mdns_deannounce(void);
+int hap_mdns_deannounce_for_rename(void);
+int hap_ip_services_stop(void);
+void hap_disable_all_char_notif(int index);
+}
+#include "core_fakes.hpp"
+#include "scenario_main.hpp"
+#include <algorithm>
+#include <arpa/inet.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <csignal>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <netinet/tcp.h>
+#include <optional>
+#include <poll.h>
+#include <set>
+#include <string>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+uint16_t homekit_test_server_port, homekit_test_control_port;
+hap_priv_t hap_priv;
+
+namespace {
+std::atomic<unsigned> notifications{0};
+std::vector<std::string> disconnected;
+}
+
+// Cryptography: ciphertext is plaintext, and every signature is valid.
+int crypto_scalarmult_curve25519(unsigned char *q, const unsigned char *, const unsigned char *) {
+    std::memset(q, 1, crypto_scalarmult_curve25519_BYTES);
+    return 0;
+}
+int crypto_sign_ed25519_detached(unsigned char *sig, unsigned long long *, const unsigned char *, unsigned long long,
+                                 const unsigned char *) {
+    std::memset(sig, 2, crypto_sign_ed25519_BYTES);
+    return 0;
+}
+int crypto_sign_ed25519_verify_detached(const unsigned char *, const unsigned char *, unsigned long long,
+                                        const unsigned char *) { return 0; }
+int crypto_aead_chacha20poly1305_ietf_encrypt_detached(unsigned char *c, unsigned char *mac, unsigned long long *,
+        const unsigned char *m, unsigned long long mlen, const unsigned char *, unsigned long long,
+        const unsigned char *, const unsigned char *, const unsigned char *) {
+    std::memmove(c, m, mlen);
+    std::memset(mac, 0, crypto_aead_chacha20poly1305_ietf_ABYTES);
+    return 0;
+}
+int crypto_aead_chacha20poly1305_ietf_decrypt_detached(unsigned char *m, unsigned char *, const unsigned char *c,
+        unsigned long long clen, const unsigned char *, const unsigned char *, unsigned long long,
+        const unsigned char *, const unsigned char *) {
+    std::memmove(m, c, clen);
+    return 0;
+}
+int hkdf(SHAversion, const unsigned char *, int, const unsigned char *, int, const unsigned char *, int, uint8_t okm[],
+         int okm_len) {
+    std::memset(okm, 3, okm_len);
+    return 0;
+}
+int esp_mfi_get_random(uint8_t *buf, uint16_t len) {
+    std::memset(buf, 4, len);
+    return len;
+}
+
+// The rest of the fork: memory, stored pairings, discovery and events.
+void *hap_platform_memory_malloc(size_t size) { return std::malloc(size); }
+void *hap_platform_memory_calloc(size_t count, size_t size) { return std::calloc(count, size); }
+void hap_platform_memory_free(void *pointer) { std::free(pointer); }
+void hex_dbg_with_name(char *, unsigned char *, int) {}
+int hap_keystore_get(const char *, const char *, uint8_t *, size_t *) { return HAP_FAIL; }
+int hap_keystore_set(const char *, const char *, const uint8_t *, size_t) { return HAP_SUCCESS; }
+int hap_keystore_delete(const char *, const char *) { return HAP_SUCCESS; }
+int hap_keystore_delete_namespace(const char *) { return HAP_SUCCESS; }
+int hap_mdns_announce(bool) { return HAP_SUCCESS; }
+int hap_mdns_deannounce(void) { return HAP_SUCCESS; }
+int hap_mdns_deannounce_for_rename(void) { return HAP_SUCCESS; }
+int hap_ip_services_stop(void) { return HAP_SUCCESS; }
+int hap_send_event(hap_internal_event_t) { return HAP_SUCCESS; }
+void hap_report_event(hap_event_t event, void *data, size_t) {
+    if (event == HAP_EVENT_CTRL_DISCONNECTED) disconnected.push_back(static_cast<const char *>(data));
+}
+void hap_start_pairing_mode_timer(void) {}
+void hap_disable_all_char_notif(int) {}
+void hap_send_notification_unlocked(void *) { ++notifications; }
+
+namespace {
+
+// HomeKit requires eight connections.
+constexpr int required = 8;
+constexpr int places = CONFIG_HAP_HTTP_MAX_OPEN_SOCKETS;
+// One place stays free for the connection that comes next.
+constexpr int most = places - 1;
+constexpr auto patience = std::chrono::seconds(10);
+
+std::string tlv(uint8_t type, const std::string &value) {
+    CHECK(value.size() < 255);
+    return std::string{char(type), char(value.size())} + value;
+}
+
+std::string post(const std::string &path, const std::string &body) {
+    return "POST " + path + " HTTP/1.1\r\nHost: amity\r\nContent-Length: " + std::to_string(body.size()) +
+           "\r\n\r\n" + body;
+}
+std::string pairings_request(uint8_t method, const std::string &rest = "") {
+    return post("/pairings", tlv(kTLVType_State, "\x01") + tlv(kTLVType_Method, {char(method)}) + rest);
+}
+
+// A controller's or a stranger's connection.
+class Connection {
+public:
+    Connection() : fd_(socket(AF_INET, SOCK_STREAM, 0)) {
+        sockaddr_in server{};
+        server.sin_family = AF_INET;
+        server.sin_port = htons(homekit_test_server_port);
+        server.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(fd_ >= 0 && connect(fd_, reinterpret_cast<sockaddr *>(&server), sizeof(server)) == 0);
+        const int on = 1;
+        CHECK(!setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)));
+        sockaddr_in local{};
+        socklen_t size = sizeof(local);
+        CHECK(!getsockname(fd_, reinterpret_cast<sockaddr *>(&local), &size));
+        port_ = ntohs(local.sin_port);
+    }
+    Connection(const Connection &) = delete;
+    ~Connection() { if (fd_ >= 0) close(fd_); }
+
+    uint16_t port() const { return port_; }
+    void leave() { close(fd_); fd_ = -1; }
+
+    // Whether the server has closed the connection; waits for it to when asked.
+    bool closed(std::chrono::milliseconds wait = std::chrono::milliseconds(0)) const {
+        pollfd ready{fd_, POLLIN, 0};
+        if (poll(&ready, 1, int(wait.count())) == 0) return false;
+        char byte;
+        return recv(fd_, &byte, 1, MSG_PEEK) <= 0;
+    }
+
+    // The body of the response, or nothing once the server closed the connection.
+    std::optional<std::string> request(const std::string &path, const std::string &body) {
+        send_all(post(path, body));
+        return response();
+    }
+    std::optional<std::string> response() {
+        std::string text;
+        while (true) {
+            const auto head = text.find("\r\n\r\n");
+            if (head != std::string::npos) {
+                const auto length = text.find("Content-Length: ");
+                CHECK(length < head);
+                const size_t size = std::stoul(text.substr(length + 16));
+                if (text.size() == head + 4 + size) return text.substr(head + 4);
+            }
+            const auto part = secure_ ? frame() : receive(1);
+            if (!part) return std::nullopt;
+            text += *part;
+        }
+    }
+
+    // Pair Verify, after which the connection is encrypted.
+    void begin_verify() {
+        const auto reply = request("/pair-verify", tlv(kTLVType_State, "\x01") +
+                                                       tlv(kTLVType_PublicKey, std::string(CURVE_KEY_LEN, 'k')));
+        CHECK(reply && reply->substr(0, 3) == tlv(kTLVType_State, "\x02"));
+    }
+    void finish_verify(const std::string &controller) {
+        const auto proof = tlv(kTLVType_Identifier, controller) + tlv(kTLVType_Signature, std::string(64, 's'));
+        const auto reply = request("/pair-verify", tlv(kTLVType_State, "\x03") +
+                                                       tlv(kTLVType_EncryptedData, proof + std::string(16, '\0')));
+        CHECK(reply == tlv(kTLVType_State, "\x04"));
+        secure_ = true;
+    }
+    void verify(const std::string &controller) { begin_verify(); finish_verify(controller); }
+
+    std::optional<std::string> pairings(uint8_t method, const std::string &rest = "") {
+        send_all(pairings_request(method, rest));
+        return response();
+    }
+    // Uses the encrypted session.
+    bool controls() {
+        const auto reply = pairings(HAP_METHOD_LIST_PAIRINGS);
+        return reply && reply->substr(0, 3) == tlv(kTLVType_State, "\x02");
+    }
+
+    void send_all(const std::string &text) {
+        std::string bytes = text;
+        if (secure_) {
+            CHECK(text.size() <= 1024);
+            bytes = std::string{char(text.size() & 0xff), char(text.size() >> 8)} + text + std::string(16, '\0');
+        }
+        // A closed connection is found when reading the response.
+        for (size_t sent = 0; sent < bytes.size();) {
+#ifdef MSG_NOSIGNAL
+            const auto count = send(fd_, bytes.data() + sent, bytes.size() - sent, MSG_NOSIGNAL);
+#else
+            const auto count = send(fd_, bytes.data() + sent, bytes.size() - sent, 0);
+#endif
+            if (count <= 0) return;
+            sent += size_t(count);
+        }
+    }
+
+private:
+    std::optional<std::string> receive(size_t size) {
+        std::string bytes(size, '\0');
+        for (size_t received = 0; received < size;) {
+            pollfd ready{fd_, POLLIN, 0};
+            CHECK(poll(&ready, 1, int(std::chrono::milliseconds(patience).count())) == 1);
+            const auto count = recv(fd_, bytes.data() + received, size - received, 0);
+            if (count <= 0) return std::nullopt;
+            received += size_t(count);
+        }
+        return bytes;
+    }
+    std::optional<std::string> frame() {
+        const auto head = receive(2);
+        if (!head) return std::nullopt;
+        const size_t size = uint8_t((*head)[0]) | uint8_t((*head)[1]) << 8;
+        const auto data = receive(size + 16);
+        if (!data) return std::nullopt;
+        return data->substr(0, size);
+    }
+
+    int fd_;
+    uint16_t port_ = 0;
+    bool secure_ = false;
+};
+using Connections = std::vector<std::unique_ptr<Connection>>;
+
+uint16_t free_port(int type) {
+    const int fd = socket(AF_INET, type, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t size = sizeof(address);
+    CHECK(fd >= 0 && !bind(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) &&
+          !getsockname(fd, reinterpret_cast<sockaddr *>(&address), &size));
+    close(fd);
+    return ntohs(address.sin_port);
+}
+
+// Reads the body and takes the HAP lock, as hap_locked_request() does.
+esp_err_t locked_request(httpd_req_t *req) {
+    std::string bytes(req->content_len, '\0');
+    for (size_t read = 0; read < bytes.size();) {
+        const int count = httpd_req_recv(req, bytes.data() + read, bytes.size() - read);
+        if (count <= 0) return ESP_FAIL;
+        read += size_t(count);
+    }
+    hap_request_body_t body{bytes.data(), bytes.size(), 0};
+    void *const context = req->user_ctx;
+    req->user_ctx = &body;
+    hap_amity_lock();
+    const int result = context ? hap_http_pairings_handler(req) : hap_http_pair_verify_handler(req);
+    hap_amity_unlock();
+    req->user_ctx = context;
+    return result;
+}
+
+// Ignores that the answer did not reach a closed connection, as
+// hap_http_post_identify() does.
+std::atomic<int> identified{0};
+std::function<void()> on_first_identify;
+esp_err_t identify_request(httpd_req_t *req) {
+    if (++identified == 1) on_first_identify();
+    httpd_resp_send(req, nullptr, 0);
+    return ESP_OK;
+}
+// Several requests that arrive together, without waiting for the answers.
+std::string identify_requests(int count, size_t padding = 0) {
+    std::string text;
+    for (int i = 0; i < count; ++i)
+        text += "POST /identify HTTP/1.1\r\nHost: amity\r\n" +
+                (padding ? "Padding: " + std::string(padding, 'x') + "\r\n" : "") + "\r\n";
+    return text;
+}
+
+// The running HTTP server.
+class Server {
+public:
+    Server() {
+        signal(SIGPIPE, SIG_IGN);
+        amity_fake::waits(amity_fake::Waits::block);
+        amity_fake::advance_ms(1000);  // The server starts some time after boot.
+        hap_priv.cfg.recv_timeout = hap_priv.cfg.send_timeout = 10;
+        CHECK(hap_amity_init("amity") == HAP_SUCCESS);
+        // Another process may take a free port before the server does.
+        for (int tries = 1;; ++tries) {
+            homekit_test_server_port = free_port(SOCK_STREAM);
+            homekit_test_control_port = free_port(SOCK_DGRAM);
+            if (hap_platform_httpd_start(&hap_priv.server) == ESP_OK) break;
+            CHECK(tries < 10);
+        }
+        const httpd_uri_t verify{"/pair-verify", HTTP_POST, locked_request, nullptr};
+        const httpd_uri_t pairings{"/pairings", HTTP_POST, locked_request, &hap_priv};
+        const httpd_uri_t identify{"/identify", HTTP_POST, identify_request, nullptr};
+        CHECK(httpd_register_uri_handler(hap_priv.server, &verify) == ESP_OK &&
+              httpd_register_uri_handler(hap_priv.server, &pairings) == ESP_OK &&
+              httpd_register_uri_handler(hap_priv.server, &identify) == ESP_OK);
+        task_ = amity_fake::start_task(amity_fake::tasks().back().handle);
+    }
+    ~Server() {
+        CHECK(hap_platform_httpd_stop(&hap_priv.server) == ESP_OK);
+        task_.join();
+    }
+
+    // The client ports of the connections the server holds.
+    std::set<uint16_t> clients() {
+        struct Snapshot {
+            std::mutex mutex;
+            std::condition_variable done;
+            std::optional<std::set<uint16_t>> ports;
+        } snapshot;
+        const auto take = [](void *argument) {
+            auto &result = *static_cast<Snapshot *>(argument);
+            int sockets[places];
+            size_t count = places;
+            CHECK(httpd_get_client_list(hap_priv.server, &count, sockets) == ESP_OK);
+            std::set<uint16_t> ports;
+            for (size_t i = 0; i < count; ++i) {
+                sockaddr_in peer{};
+                socklen_t size = sizeof(peer);
+                if (!getpeername(sockets[i], reinterpret_cast<sockaddr *>(&peer), &size)) ports.insert(ntohs(peer.sin_port));
+            }
+            const std::lock_guard lock(result.mutex);
+            result.ports = std::move(ports);
+            result.done.notify_one();
+        };
+        const auto deadline = std::chrono::steady_clock::now() + patience;
+        while (httpd_queue_work(hap_priv.server, take, &snapshot) != ESP_OK) {
+            CHECK(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::unique_lock lock(snapshot.mutex);
+        CHECK(snapshot.done.wait_for(lock, patience, [&] { return snapshot.ports.has_value(); }));
+        return *snapshot.ports;
+    }
+    // Waits for the server to delete the connections it has shut down. It does
+    // so after the queued call it handles next, so a second one comes later.
+    void settle() {
+        clients();
+        clients();
+    }
+    // How many controllers' sessions exist.
+    int sessions() {
+        settle();
+        hap_amity_lock();
+        const int count = int(std::count_if(std::begin(hap_priv.sessions), std::end(hap_priv.sessions),
+                                            [](const auto *session) { return session != nullptr; }));
+        hap_amity_unlock();
+        return count;
+    }
+    // Returns once the server holds the connection and has finished whatever
+    // accepting it started.
+    void wait_for(const Connection &connection) {
+        const auto deadline = std::chrono::steady_clock::now() + patience;
+        while (!clients().count(connection.port())) CHECK(std::chrono::steady_clock::now() < deadline);
+        settle();
+    }
+    std::unique_ptr<Connection> open() {
+        auto connection = std::make_unique<Connection>();
+        wait_for(*connection);
+        return connection;
+    }
+    std::unique_ptr<Connection> open(const std::string &controller) {
+        auto connection = open();
+        connection->verify(controller);
+        return connection;
+    }
+
+private:
+    std::thread task_;
+};
+
+void pair(int index, const std::string &id, bool admin = true) {
+    auto &controller = hap_priv.controllers[index];
+    controller.valid = true;
+    controller.index = uint8_t(index);
+    std::strcpy(controller.info.id, id.c_str());
+    controller.info.perms = admin;
+}
+bool all_closed(const Connections &connections) {
+    return std::all_of(connections.begin(), connections.end(),
+                       [](const auto &connection) { return connection->closed(patience); });
+}
+
+// Eight paired controllers stay connected and in control however many
+// connections that prove nothing are opened.
+void idle_strangers() {
+    Server server;
+    pair(0, "phone");
+    Connections controllers, strangers;
+    for (int i = 0; i < required; ++i) controllers.push_back(server.open("phone"));
+    for (int i = 0; i < 4 * places; ++i) strangers.push_back(server.open());
+    for (const auto &controller : controllers) CHECK(!controller->closed() && controller->controls());
+    CHECK(server.sessions() == required);
+    CHECK(server.clients().size() == size_t(most));
+    // Another controller still gets in, and a stranger makes room for it.
+    const auto another = server.open("phone");
+    CHECK(another->controls());
+    for (const auto &controller : controllers) CHECK(!controller->closed() && controller->controls());
+    CHECK(server.sessions() == required + 1);
+}
+
+// Of the connections without a proven pairing, the longest open one makes
+// room, so a controller has the time to verify.
+void oldest_stranger() {
+    Server server;
+    pair(0, "phone");
+    Connections strangers;
+    for (int i = 0; i < 3 * places; ++i) {
+        strangers.push_back(server.open());
+        const int gone = std::max(0, i + 1 - most);
+        for (int j = 0; j <= i; ++j) CHECK(strangers[j]->closed() == (j < gone));
+    }
+    auto slow = server.open();
+    slow->begin_verify();
+    for (int i = 0; i < places - 2; ++i) strangers.push_back(server.open());
+    slow->finish_verify("phone");
+    CHECK(slow->controls());
+    for (int i = 0; i < places; ++i) strangers.push_back(server.open());
+    CHECK(slow->controls());
+}
+
+// The longest open one is known by when it connected, not by its place: a
+// controller that took the place of an older connection has the time to verify.
+void place_of_older() {
+    Server server;
+    pair(0, "phone");
+    Connections strangers;
+    for (int i = 0; i < most; ++i) strangers.push_back(server.open());
+    strangers[0]->leave();
+    server.settle();
+    const auto controller = server.open();
+    controller->begin_verify();
+    strangers.push_back(server.open());
+    for (size_t i = 1; i < strangers.size(); ++i) CHECK(strangers[i]->closed() == (i == 1));
+    controller->finish_verify("phone");
+    CHECK(controller->controls());
+}
+
+// A stranger that was shut down keeps its place until the requests that it sent
+// together are served. Connections that wait meanwhile cost no controller its
+// connection, and get in afterwards.
+void pipelined_stranger() {
+    Server server;
+    pair(0, "phone");
+    Connections controllers;
+    for (int i = 0; i < required; ++i) controllers.push_back(server.open("phone"));
+    const auto stranger = server.open();
+    std::unique_ptr<Connection> next, last;
+    on_first_identify = [&] {
+        next = std::make_unique<Connection>();
+        last = std::make_unique<Connection>();
+    };
+    stranger->send_all(identify_requests(4));
+    CHECK(stranger->response() == "");
+    server.settle();
+    server.wait_for(*last);
+    CHECK(identified > 2);  // The third finds the server full.
+    for (const auto &controller : controllers) CHECK(!controller->closed() && controller->controls());
+    CHECK(server.sessions() == required && server.clients().size() == size_t(most));
+}
+
+// With only paired controllers connected, the one that was quiet the longest
+// makes room, such as a phone that left the network. No other one does.
+void quietest_controller() {
+    CHECK(most > required);
+    Server server;
+    pair(0, "phone");
+    Connections controllers;
+    const auto open = [&] {
+        amity_fake::advance_ms(1);
+        controllers.push_back(server.open("phone"));
+    };
+    const auto use = [&](int index) {
+        amity_fake::advance_ms(1);
+        return controllers[index]->controls();
+    };
+    const auto check_open = [&](std::set<size_t> gone) {
+        for (size_t i = 0; i < controllers.size(); ++i) CHECK(controllers[i]->closed() == bool(gone.count(i)));
+        CHECK(server.sessions() == int(controllers.size() - gone.size()));
+    };
+    for (int i = 0; i < most; ++i) open();
+    check_open({});
+    CHECK(use(3) && use(0) && use(2));
+    open();
+    check_open({1});
+    CHECK(use(4));
+    // One that just proved its pairing is not a quiet one.
+    open();
+    check_open({1, 5});
+    open();
+    check_open({1, 5, 6});
+    // A stranger can take a ninth controller's place, but no more.
+    Connections strangers;
+    for (int i = 0; i < 2 * places; ++i) strangers.push_back(server.open());
+    check_open({1, 5, 6, 7});
+    CHECK(server.sessions() == required);
+}
+
+// Removing Amity from Apple Home answers the request, then closes every
+// connection of every controller, although the server queues only six calls.
+void home_removed() {
+    Server server;
+    pair(0, "hub");
+    pair(1, "guest", false);
+    Connections controllers;
+    for (int i = 0; i < most; ++i) controllers.push_back(server.open(i % 2 ? "guest" : "hub"));
+    CHECK(controllers[0]->pairings(HAP_METHOD_REMOVE_PAIRING, tlv(kTLVType_Identifier, "hub")) ==
+          tlv(kTLVType_State, "\x02"));
+    CHECK(all_closed(controllers) && server.sessions() == 0 && server.clients().empty());
+    CHECK(!hap_priv.controllers[0].valid && !hap_priv.controllers[1].valid);
+}
+
+// Removing one controller closes all of its connections and no other.
+void controller_removed() {
+    Server server;
+    pair(0, "hub");
+    pair(1, "phone");
+    const auto hub = server.open("hub");
+    Connections phones;
+    for (int i = 1; i < most; ++i) phones.push_back(server.open("phone"));
+    CHECK(hub->pairings(HAP_METHOD_REMOVE_PAIRING, tlv(kTLVType_Identifier, "phone")) == tlv(kTLVType_State, "\x02"));
+    CHECK(all_closed(phones) && server.sessions() == 1 && hub->controls());
+    CHECK(disconnected == std::vector<std::string>(phones.size(), "phone"));
+}
+
+// Requests that a controller sent together are not served once its connection
+// was closed, although they are already decrypted.
+void closed_requests() {
+    Server server;
+    pair(0, "hub");
+    pair(1, "phone");
+    const auto hub = server.open("hub"), phone = server.open("phone");
+    on_first_identify = [] {
+        hap_amity_lock();
+        hap_close_sessions_of_ctrl(&hap_priv.controllers[1]);
+        hap_close_marked_sessions(nullptr);
+        hap_amity_unlock();
+    };
+    // Each is longer than what the server reads ahead.
+    phone->send_all(identify_requests(4, 200));
+    CHECK(phone->closed(patience) && server.sessions() == 1 && identified == 1);
+    CHECK(hub->controls());
+}
+
+// Removing the pairings from Amity's side closes every connection, even while
+// notifications fill the server's queue.
+void queue_full() {
+    Server server;
+    pair(0, "phone");
+    Connections controllers;
+    for (int i = 0; i < most; ++i) controllers.push_back(server.open("phone"));
+    hap_amity_lock();
+    for (int i = 0; i < 2 * CONFIG_LWIP_UDP_RECVMBOX_SIZE; ++i) hap_http_send_notif();
+    CHECK(amity_fake::logged("work not queued"));
+    CHECK(hap_amity_remove_pairings() == HAP_SUCCESS);
+    hap_amity_unlock();
+    CHECK(all_closed(controllers) && server.sessions() == 0 && server.clients().empty());
+    CHECK(notifications == CONFIG_LWIP_UDP_RECVMBOX_SIZE);
+}
+
+// A connection that takes the place of one that left while it was about to be
+// closed is not closed in its stead.
+void place_reused() {
+    Server server;
+    pair(0, "phone");
+    const auto other = server.open("phone");
+    auto leaving = server.open("phone");
+    hap_amity_lock();
+    for (int i = 1; i < CONFIG_LWIP_UDP_RECVMBOX_SIZE; ++i) hap_http_send_notif();
+    hap_close_session(hap_priv.sessions[1]);
+    leaving->leave();
+    auto next = std::make_unique<Connection>();
+    hap_amity_unlock();
+    next->verify("phone");
+    server.settle();
+    CHECK(next->controls() && other->controls() && server.sessions() == 2);
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    return amity_test::run(argc, argv, {
+        {"idle-strangers", idle_strangers},
+        {"oldest-stranger", oldest_stranger},
+        {"place-of-older", place_of_older},
+        {"pipelined-stranger", pipelined_stranger},
+        {"quietest-controller", quietest_controller},
+        {"home-removed", home_removed},
+        {"controller-removed", controller_removed},
+        {"closed-requests", closed_requests},
+        {"queue-full", queue_full},
+        {"place-reused", place_reused},
+    });
+}

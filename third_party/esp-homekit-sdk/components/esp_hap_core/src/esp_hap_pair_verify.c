@@ -25,11 +25,13 @@
 #include "amity_hap.h"
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sodium/crypto_scalarmult_curve25519.h>
 #include <sodium/crypto_sign_ed25519.h>
 #include <hkdf-sha.h>
 #include <sodium/crypto_aead_chacha20poly1305.h>
 #include <esp_http_server.h>
+#include <esp_timer.h>
 #include <hap_platform_memory.h>
 
 #include <esp_hap_main.h>
@@ -66,38 +68,52 @@ typedef struct {
 	hap_secure_session_t *session;
 } pair_verify_ctx_t;
 
+_Static_assert(CONFIG_HAP_HTTP_MAX_OPEN_SOCKETS <= HAP_MAX_SESSIONS, "Every connection may hold a session");
+
+/* Runs on the HTTP task. Only that task closes these sockets, so a marked
+ * session still owns its socket. The server then finds it shut down, closes it
+ * and frees the session. */
+void hap_close_marked_sessions(void *arg)
+{
+    (void)arg;
+    hap_amity_lock();
+    for (int i = 0; i < HAP_MAX_SESSIONS; i++) {
+        hap_secure_session_t *session = hap_priv.sessions[i];
+        if (!session || !session->closing)
+            continue;
+        session->state = STATE_INVALID;
+        shutdown(session->conn_identifier, SHUT_RDWR);
+    }
+    hap_amity_unlock();
+}
+
+/* The HTTP server queues fewer calls than there can be sessions. One call
+ * closes every marked session, and so does each notification, so a full queue
+ * still closes them. The session stays usable for the response being sent. */
+static void hap_close_matching_sessions(const hap_secure_session_t *session, const hap_ctrl_data_t *ctrl)
+{
+    bool marked = false;
+    for (int i = 0; i < HAP_MAX_SESSIONS; i++) {
+        hap_secure_session_t *open = hap_priv.sessions[i];
+        if (!open || (session && open != session) || (ctrl && open->ctrl != ctrl))
+            continue;
+        hap_report_event(HAP_EVENT_CTRL_DISCONNECTED, open->ctrl->info.id, sizeof(open->ctrl->info.id));
+        open->closing = marked = true;
+    }
+    if (marked)
+        httpd_queue_work(hap_priv.server, hap_close_marked_sessions, NULL);
+}
+
 void hap_close_session(hap_secure_session_t *session)
 {
-    if (!session)
-        return;
-    int i;
-    for (i = 0; i < HAP_MAX_SESSIONS; i++) {
-        if (!hap_priv.sessions[i])
-            continue;
-        if (hap_priv.sessions[i] == session) {
-            hap_report_event(HAP_EVENT_CTRL_DISCONNECTED, (session->ctrl->info.id),
-                    sizeof((session->ctrl->info.id)));
-            httpd_sess_trigger_close(hap_priv.server, hap_priv.sessions[i]->conn_identifier);
-        }
-    }
+    if (session)
+        hap_close_matching_sessions(session, NULL);
 }
 
 void hap_close_sessions_of_ctrl(hap_ctrl_data_t *ctrl)
 {
-	if (!ctrl)
-		return;
-	int i;
-	for (i = 0; i < HAP_MAX_SESSIONS; i++) {
-        if (!hap_priv.sessions[i])
-            continue;
-		if (hap_priv.sessions[i]->ctrl == ctrl) {
-            hap_report_event(HAP_EVENT_CTRL_DISCONNECTED, (ctrl->info.id),
-                    sizeof((ctrl->info.id)));
-			/* TODO: Use some generic function and not a direct HTTPD function
-			 */
-            httpd_sess_trigger_close(hap_priv.server, hap_priv.sessions[i]->conn_identifier);
-		}
-	}
+    if (ctrl)
+        hap_close_matching_sessions(NULL, ctrl);
 }
 
 int hap_get_ctrl_session_index(hap_secure_session_t *session)
@@ -112,13 +128,7 @@ int hap_get_ctrl_session_index(hap_secure_session_t *session)
 
 void hap_close_all_sessions()
 {
-	int i;
-	for (i = 0; i < HAP_MAX_SESSIONS; i++) {
-		if (hap_priv.sessions[i]) {
-			ESP_MFI_DEBUG(ESP_MFI_DEBUG_INFO, "Closing Session");
-            hap_close_session(hap_priv.sessions[i]);
-        }
-	}
+    hap_close_matching_sessions(NULL, NULL);
 }
 
 static void hap_add_secure_session(hap_secure_session_t *session)
@@ -424,6 +434,7 @@ static int hap_pair_verify_process_finish(pair_verify_ctx_t *pv_ctx, uint8_t *bu
 	memset(session->encrypt_nonce, 0, sizeof(session->encrypt_nonce));
 	memset(session->decrypt_nonce, 0, sizeof(session->decrypt_nonce));
 	session->ctrl = ctrl;
+	session->last_used = esp_timer_get_time();
 
 	pv_ctx->session = session;
 

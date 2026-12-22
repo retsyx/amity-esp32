@@ -26,5 +26,6 @@ int hap_mdns_deannounce() { return AMITY_SEAM(hap_mdns_deannounce); }
 int hap_mdns_deannounce_for_rename(void) { return AMITY_SEAM(hap_mdns_deannounce_for_rename); }
 int hap_ip_services_stop() { return AMITY_SEAM(hap_ip_services_stop); }
 void hap_close_all_sessions() { AMITY_SEAM(hap_close_all_sessions); }
+uint8_t hap_pair_verify_get_state(void *ctx) { return AMITY_SEAM(hap_pair_verify_get_state, ctx); }
 int hap_keystore_delete_namespace(const char *name_space) { return AMITY_SEAM(hap_keystore_delete_namespace, name_space); }
 int hap_platform_httpd_stop(httpd_handle_t *handle) { return AMITY_SEAM(hap_platform_httpd_stop, handle); }

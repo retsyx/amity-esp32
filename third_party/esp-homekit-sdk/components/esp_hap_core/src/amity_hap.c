@@ -42,6 +42,9 @@ void hap_amity_set_pairing_deadline(int64_t deadline) {
 bool hap_amity_enabled(void) { return atomic_load(&service_enabled); }
 bool hap_amity_pairing_allowed(void) { return hap_amity_enabled() && pairing_deadline > esp_timer_get_time(); }
 uint32_t hap_amity_pairing_window(void) { return pairing_window; }
+int64_t hap_amity_connection_last_used(void *context) {
+    return hap_pair_verify_get_state(context) == STATE_VERIFIED ? ((hap_secure_session_t *)context)->last_used : 0;
+}
 int hap_amity_refresh_mdns(void) { return hap_mdns_announce(false); }
 int hap_amity_rename_hostname(const char *name) {
     if (!name || !name[0] || strlen(name) >= sizeof(hostname)) return HAP_FAIL;

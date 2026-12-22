@@ -1,0 +1,25 @@
+{
+  "include": "homekit_connections_sdk.h",
+  "functions": [
+    {"file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c", "name": "hap_httpd_get_data"},
+    {
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
+      "name": "hap_http_pair_verify_handler",
+      "replace": [
+        ["static int hap_http_pair_verify_handler", "int hap_http_pair_verify_handler"],
+        ["hap_httpd_send", "encrypted_send"],
+        ["hap_httpd_recv", "encrypted_recv"]
+      ]
+    },
+    {
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
+      "name": "hap_http_pairings_handler",
+      "replace": [["static int hap_http_pairings_handler", "int hap_http_pairings_handler"]]
+    },
+    {
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
+      "name": "hap_send_notification_locked"
+    },
+    {"file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c", "name": "hap_http_send_notif"}
+  ]
+}

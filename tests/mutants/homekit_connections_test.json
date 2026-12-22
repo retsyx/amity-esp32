@@ -1,0 +1,127 @@
+{
+  "ctest": "^homekit_connections_test\\.",
+  "targets": [
+    "homekit_connections_test"
+  ],
+  "mutants": [
+    {
+      "id": "make-room-never",
+      "check": "a full server closes a connection without a proven pairing, not a controller's",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_platform/src/hap_platform_httpd.c",
+      "find": "    hap_platform_httpd_make_room(handle, sockfd);\n",
+      "replace": "    (void)hap_platform_httpd_make_room;\n"
+    },
+    {
+      "id": "make-room-newest",
+      "check": "the newest connection is never the one closed",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_platform/src/hap_platform_httpd.c",
+      "find": "if (places[i] == newest) continue;",
+      "replace": "(void)newest;"
+    },
+    {
+      "id": "make-room-first-place",
+      "check": "the longest open connection without a proven pairing is closed first",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_platform/src/hap_platform_httpd.c",
+      "find": "INT64_MIN + (int64_t)(uintptr_t)httpd_sess_get_transport_ctx(handle, places[i]);",
+      "replace": "INT64_MIN + (int64_t)i;"
+    },
+    {
+      "id": "make-room-latest",
+      "check": "the longest open connection without a proven pairing is closed first",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_platform/src/hap_platform_httpd.c",
+      "find": "INT64_MIN + (int64_t)(uintptr_t)httpd_sess_get_transport_ctx(handle, places[i]);",
+      "replace": "-(int64_t)(uintptr_t)httpd_sess_get_transport_ctx(handle, places[i]);"
+    },
+    {
+      "id": "purge-on",
+      "check": "the HTTP server never chooses a controller's connection itself",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_platform/src/hap_platform_httpd.c",
+      "find": "config.lru_purge_enable   = false;",
+      "replace": "config.lru_purge_enable   = true;"
+    },
+    {
+      "id": "number-freed",
+      "check": "a connection's number is not freed as an allocation",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_platform/src/hap_platform_httpd.c",
+      "find": "(void *)++opened, hap_platform_httpd_keep_number);",
+      "replace": "(void *)++opened, NULL);\n    (void)hap_platform_httpd_keep_number;"
+    },
+    {
+      "id": "last-used-unproven",
+      "check": "a connection without a proven pairing is closed before a controller's",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/amity_hap.c",
+      "find": "((hap_secure_session_t *)context)->last_used : 0;",
+      "replace": "((hap_secure_session_t *)context)->last_used : INT64_MAX - 1;"
+    },
+    {
+      "id": "last-used-not-updated",
+      "check": "a controller that sent data is not the quietest",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_network_io.c",
+      "find": "session->last_used = esp_timer_get_time();",
+      "replace": ""
+    },
+    {
+      "id": "last-used-not-set",
+      "check": "a controller that just proved its pairing is not the quietest",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_pair_verify.c",
+      "find": "session->last_used = esp_timer_get_time();",
+      "replace": ""
+    },
+    {
+      "id": "close-one-call-each",
+      "check": "one queued call closes every session",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_pair_verify.c",
+      "find": "        session->state = STATE_INVALID;\n        shutdown(session->conn_identifier, SHUT_RDWR);\n",
+      "replace": "        session->state = STATE_INVALID;\n        shutdown(session->conn_identifier, SHUT_RDWR);\n        break;\n"
+    },
+    {
+      "id": "close-keeps-state",
+      "check": "requests behind the closing of a session are not served",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_pair_verify.c",
+      "find": "        session->state = STATE_INVALID;\n        shutdown(",
+      "replace": "        shutdown("
+    },
+    {
+      "id": "close-not-reported",
+      "check": "each closed session reports its controller's disconnection",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_pair_verify.c",
+      "find": "        hap_report_event(HAP_EVENT_CTRL_DISCONNECTED, open->ctrl->info.id, sizeof(open->ctrl->info.id));\n",
+      "replace": ""
+    },
+    {
+      "id": "close-every-session",
+      "check": "only the removed controller's sessions close",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_pair_verify.c",
+      "find": "if (!session || !session->closing)",
+      "replace": "if (!session)"
+    },
+    {
+      "id": "close-other-controllers",
+      "check": "only the removed controller's sessions close",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_pair_verify.c",
+      "find": " || (ctrl && open->ctrl != ctrl)",
+      "replace": " || (ctrl && !open->ctrl)"
+    },
+    {
+      "id": "close-not-queued",
+      "check": "sessions close without waiting for a notification",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_pair_verify.c",
+      "find": "        httpd_queue_work(hap_priv.server, hap_close_marked_sessions, NULL);\n",
+      "replace": "        (void)hap_close_marked_sessions;\n"
+    },
+    {
+      "id": "close-at-once",
+      "check": "the removal is answered before its connection closes",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_pair_verify.c",
+      "find": "        httpd_queue_work(hap_priv.server, hap_close_marked_sessions, NULL);\n",
+      "replace": "        hap_close_marked_sessions(NULL);\n"
+    },
+    {
+      "id": "close-not-with-notification",
+      "check": "sessions close while notifications fill the queue",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
+      "find": "    hap_close_marked_sessions(NULL);\n",
+      "replace": ""
+    }
+  ]
+}

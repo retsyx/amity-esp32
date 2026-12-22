@@ -26,10 +26,46 @@
 #include <esp_log.h>
 #include <errno.h>
 #include <lwip/sockets.h>
+#include "amity_hap.h"
+
+/* When the newest connection takes the last place, shut down another one: the
+ * longest open one of those that have not proven a pairing, else the paired
+ * controller that was quiet the longest. The server deletes it once it has
+ * served the requests already read from it, and accepts no connection before a
+ * place is free. Two places beyond the eight that HomeKit requires leave eight
+ * to paired controllers. */
+static void hap_platform_httpd_make_room(httpd_handle_t handle, int newest)
+{
+    int places[CONFIG_HAP_HTTP_MAX_OPEN_SOCKETS];
+    const size_t capacity = sizeof(places) / sizeof(places[0]);
+    size_t used = capacity;
+    if (httpd_get_client_list(handle, &used, places) != ESP_OK || used < capacity) return;
+    int quietest = -1;
+    int64_t earliest = INT64_MAX;
+    for (size_t i = 0; i < capacity; ++i) {
+        if (places[i] == newest) continue;
+        int64_t last_used = hap_amity_connection_last_used(httpd_sess_get_ctx(handle, places[i]));
+        /* Without a proven pairing, before every controller and by number. */
+        if (!last_used) last_used = INT64_MIN + (int64_t)(uintptr_t)httpd_sess_get_transport_ctx(handle, places[i]);
+        if (last_used >= earliest) continue;
+        earliest = last_used;
+        quietest = places[i];
+    }
+    shutdown(quietest, SHUT_RDWR);
+}
+
+/* A connection's transport context is its number, so there is nothing to free.
+ * Without this function the server would call free() on it. */
+static void hap_platform_httpd_keep_number(void *number)
+{
+    (void)number;
+}
 
 static esp_err_t hap_platform_httpd_open(httpd_handle_t handle, int sockfd)
 {
-    (void)handle;
+    static uintptr_t opened;
+    httpd_sess_set_transport_ctx(handle, sockfd, (void *)++opened, hap_platform_httpd_keep_number);
+    hap_platform_httpd_make_room(handle, sockfd);
     /* Apply before pairing as well as to the later encrypted session. HAP
      * responses and notifications send headers and payloads separately. */
     const int no_delay = 1;
@@ -54,7 +90,9 @@ int hap_platform_httpd_start(httpd_handle_t *handle)
     config.max_uri_handlers   = CONFIG_HAP_HTTP_MAX_URI_HANDLERS;
     config.max_resp_headers   = 8;
     config.backlog_conn       = 5;
-    config.lru_purge_enable   = true;
+    /* The server would purge the least recently used connection, even a paired
+     * controller's. hap_platform_httpd_make_room() chooses instead. */
+    config.lru_purge_enable   = false;
     config.recv_wait_timeout  = 5;
     config.send_wait_timeout  = 5;
     config.open_fn            = hap_platform_httpd_open;

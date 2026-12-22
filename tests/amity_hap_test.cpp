@@ -305,6 +305,20 @@ void stop_failures() {
     CHECK(hap_amity_stop() == HAP_FAIL && hap_priv.server == nullptr && released());
 }
 
+// Only a connection that has proven a pairing has a time of last use; before
+// that its context is Pair Setup's or Pair Verify's, or none.
+void connection_last_used() {
+    hap_secure_session_t session{};
+    session.last_used = 7;
+    for (const int state : {STATE_M2, STATE_INVALID, STATE_VERIFIED}) {
+        install<&hap_pair_verify_get_state>([&](void *context) {
+            CHECK(context == &session);
+            return uint8_t(state);
+        });
+        CHECK(hap_amity_connection_last_used(&session) == (state == STATE_VERIFIED ? 7 : 0));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -321,5 +335,6 @@ int main(int argc, char **argv) {
                             {"remove-pairings-failure", remove_pairings_failure},
                             {"stop", stop},
                             {"stop-server-failure", stop_server_failure},
-                            {"stop-failures", stop_failures}});
+                            {"stop-failures", stop_failures},
+                            {"connection-last-used", connection_last_used}});
 }
