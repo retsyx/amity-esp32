@@ -232,7 +232,7 @@ static void never_admitted_selection_delivery(){
     member_available=true;refresh(member,4,m::OwnedContextResult::published);
     assert(activity_count(member)==before_repair+1&&admitted.back().kind==m::OwnedIntentKind::activity&&!admitted.back().repair);
 }
-static void never_admitted_selection_is_not_current(){
+static void never_admitted_selection_is_delivered_during_setup(){
     const auto group=id<m::ConsortiumId>('1');const auto controller=id<m::OctopusId>('2'),member=id<m::OctopusId>('3');
     fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;
     HubService hub;hub.set_system_identity(group,controller);hub.set_boot_identity(id<m::BootId>('4'));assert(fixture_start(hub,1,2)==ESP_OK);
@@ -244,12 +244,12 @@ static void never_admitted_selection_is_not_current(){
     fixture_tick=0;fixture_async_autocomplete=false;fixture_sent.clear();
     assert(fixture_select(hub,0));run_one_command();
     for(unsigned pass=0;pass<16&&fixture_pending.empty();++pass)run_idle(1);
-    assert(hub.snapshot().current_activity==-1&&hub.activity_setup_in_progress()&&!fixture_pending.empty());
+    assert(hub.snapshot().current_activity==0&&hub.activity_setup_in_progress()&&!fixture_pending.empty());
     available=true;std::vector<m::OwnedContextResult> completed;
     assert(hub.refresh_owned_context(member,1,[&](auto result){completed.push_back(result);}));run_one_command();
     assert(completed==std::vector<m::OwnedContextResult>{m::OwnedContextResult::published});
     assert(admitted.size()==1&&admitted[0].kind==m::OwnedIntentKind::activity&&admitted[0].selected&&admitted[0].source==selectors[1].target);
-    assert(hub.snapshot().current_activity==-1&&hub.activity_setup_in_progress());
+    assert(hub.snapshot().current_activity==0&&hub.activity_setup_in_progress());
     fixture_complete_all();fixture_async_autocomplete=true;fixture_tick=100000;settle(hub);
     assert(hub.snapshot().current_activity==0);
 }
@@ -617,4 +617,4 @@ static void new_controller_boot_bind_adopts_no_activity_and_restarts_generation(
     fixture_incoming.push_back({4,{{0x8f,0x82,0x20,0x00},4}});for(unsigned pass=0;pass<8;++pass)run_idle(1);
     assert(owners.owner.snapshot().current_activity==current&&owners.count(3,15,{0x36})==1&&owners.count(4,15,{0x36})==1);
 }
-int main(){capture_without_selection_sends_nothing();transport_admitted_selection_recovers_its_physical_recipe();owner_admitted_selection_survives_recovery(false);owner_admitted_selection_survives_recovery(true);same_target_selection_is_fresh_but_recovery_is_not();reselected_target_still_transitions_an_owner_that_missed_it();recovery_of_newer_queued_selection_preserves_order();conflicting_duplicate_and_stale_repair_are_rejected();standby_recovery_does_not_repeat_one_shot_repairs();new_controller_boot_cancels_old_activity_and_restarts_generation();new_controller_boot_bind_adopts_no_activity_and_restarts_generation();never_admitted_selection_delivery();never_admitted_selection_is_not_current();never_admitted_selection_idle_progress();saved_edits_preserve_current();owner_revision_preserves_admitted_press_and_hold();scoped_save_preserves_admitted_frames_and_timed_release();retired_owner_does_not_resume_admitted_activity();std::puts("PASS scoped edits preserve current activity and holds; recovery delivers lost selections once and preserves admitted local progress; duplicate recovery is nonemitting; same-target and Standby decisions remain fresh; repairs stay one-shot");}
+int main(){capture_without_selection_sends_nothing();transport_admitted_selection_recovers_its_physical_recipe();owner_admitted_selection_survives_recovery(false);owner_admitted_selection_survives_recovery(true);same_target_selection_is_fresh_but_recovery_is_not();reselected_target_still_transitions_an_owner_that_missed_it();recovery_of_newer_queued_selection_preserves_order();conflicting_duplicate_and_stale_repair_are_rejected();standby_recovery_does_not_repeat_one_shot_repairs();new_controller_boot_cancels_old_activity_and_restarts_generation();new_controller_boot_bind_adopts_no_activity_and_restarts_generation();never_admitted_selection_delivery();never_admitted_selection_is_delivered_during_setup();never_admitted_selection_idle_progress();saved_edits_preserve_current();owner_revision_preserves_admitted_press_and_hold();scoped_save_preserves_admitted_frames_and_timed_release();retired_owner_does_not_resume_admitted_activity();std::puts("PASS scoped edits preserve current activity and holds; recovery delivers lost selections once and preserves admitted local progress; duplicate recovery is nonemitting; same-target and Standby decisions remain fresh; repairs stay one-shot");}

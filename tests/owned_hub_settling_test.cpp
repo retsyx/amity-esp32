@@ -52,17 +52,17 @@ static void completion_readiness(bool remote){
         fixture_incoming.push_back({gpio,echo});
     }};
     assert(owners.primary.request_activity(0)==ESP_OK);owners.pump(2);
-    assert(local.snapshot().current_activity==-1&&local.activity_setup_in_progress());
+    // The member stages the activity behind the one it replaces, at index 1.
+    const int started=remote?1:0;
+    assert(local.snapshot().current_activity==started&&local.activity_setup_in_progress());
     assert(fixture_pending.size()==1&&fixture_pending.front().gpio==(remote?3:1)&&fixture_pending.front().frame.data[1]==0x04);
     assert(owners.primary.press_key(0x41,true));owners.pump(2);assert(fixture_sent.size()==1);
     for(unsigned pass=0;pass<96&&local.activity_setup_in_progress();++pass){
-        if(!fixture_pending.empty()){
-            if(fixture_pending.front().frame.size==4&&fixture_pending.front().frame.data[1]==0x86)assert(local.snapshot().current_activity==-1);
-            assert(fixture_complete_next(cec::TxResult::Success));
-        }
+        assert(local.snapshot().current_activity==started);
+        if(!fixture_pending.empty())assert(fixture_complete_next(cec::TxResult::Success));
         owners.pump(2);
     }
-    assert(echoed&&local.snapshot().current_activity>=0&&!local.activity_setup_in_progress()&&fixture_pending.empty());
+    assert(echoed&&local.snapshot().current_activity==started&&!local.activity_setup_in_progress()&&fixture_pending.empty());
     assert(!local.snapshot().activity_settling&&fixture_time==began);
     assert(std::none_of(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.frame.size==2&&tx.frame.data[1]==0x36;}));
     // TX completion and the source's causal Active Source echo suffice. No
@@ -93,7 +93,7 @@ static void remote_cold_lookup_blocks_later_selection(int next){
     assert(fixture_pending.size()==1&&fixture_pending.front().gpio==3&&fixture_pending.front().frame.data[1]==0x04);
     assert(owners.primary.request_activity(next)==ESP_OK);owners.pump(2);assert(fixture_sent.size()==1);
     assert(fixture_complete_next(cec::TxResult::Success));owners.pump(3);
-    assert(owners.other->snapshot().current_activity==-1&&owners.other->activity_setup_in_progress());
+    assert(owners.other->snapshot().current_activity==1&&owners.other->activity_setup_in_progress());
     assert(std::any_of(fixture_pending.begin(),fixture_pending.end(),[](const auto& tx){return tx.gpio==4&&tx.frame.size==1;}));
     assert(owners.primary.press_key(0x41,true));owners.pump(2);
     assert(std::none_of(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.frame.size>2&&tx.frame.data[1]==0x44;}));

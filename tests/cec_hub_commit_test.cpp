@@ -455,9 +455,14 @@ int main() {
         assert(fixture_select(hub,0)); const auto first = hub.activity_selection();
         assert(fixture_select(hub,1));
         run_one_command();
-        for (unsigned n = 0; n < 2000 && hub.snapshot().processed_activity_selection < first; ++n) { fixture_complete_all(); run_idle(1); }
+        // The first is current as soon as it starts, until the second starts
+        // in the same owner pass that finishes the first.
+        assert(hub.snapshot().current_activity == 0);
+        for (unsigned n = 0; n < 2000 && hub.snapshot().processed_activity_selection < first; ++n) {
+            assert(hub.snapshot().current_activity == 0); fixture_complete_all(); run_idle(1);
+        }
         assert(hub.snapshot().processed_activity_selection == first);
-        assert(hub.snapshot().current_activity == 0 && hub.snapshot().activity_error.empty());
+        assert(hub.snapshot().current_activity == 1 && hub.activity_setup_in_progress() && hub.snapshot().activity_error.empty());
         finish_activity(hub, 1, true);
         assert(hub.snapshot().current_activity == 1 && hub.snapshot().activity_error.empty());
         fixture_async_autocomplete = true; fixture_present = false;

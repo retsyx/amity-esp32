@@ -1759,6 +1759,7 @@ void release_timing() {
 // leaves after the last. The first step passes the startup release gate.
 std::vector<std::string> hub_keys;
 std::vector<std::function<void()>> input_steps;
+bool input_setup = false; // An activity start is in progress.
 void run_input_task(std::vector<std::function<void()>> steps) {
     input_steps = {[] { amity_fake::advance_us(int64_t(ble::RemoteInputController::wait_for_release_us)); }};
     input_steps.insert(input_steps.end(), steps.begin(), steps.end());
@@ -1767,7 +1768,7 @@ void run_input_task(std::vector<std::function<void()>> steps) {
     original_interfaces_enabled.store(true);
     input_queue = xQueueCreate(32, sizeof(Input));
     volume_queue = xQueueCreate(8, sizeof(VolumeAdjustment));
-    install<&amity::HubService::activity_setup_in_progress>([](const amity::HubService &) { return false; });
+    install<&amity::HubService::activity_setup_in_progress>([](const amity::HubService &) { return input_setup; });
     install<&amity::HubService::activity_selection>([](const amity::HubService &) { return uint32_t{0}; });
     install<&amity::HubService::activity_state>([](const amity::HubService &) {
         return amity::HubService::ActivityState{1, 0};
@@ -1881,6 +1882,40 @@ void remote_input_swipe_disconnect(uint8_t lost, std::size_t steps) {
 }
 void remote_input_swipe_other_lost() { remote_input_swipe_disconnect(1, 3); }
 void remote_input_swipe_own_lost() { remote_input_swipe_disconnect(0, 1); }
+
+// Volume commands and swipes given while an activity starts are discarded, as
+// presses are. None of their steps is left over for the started activity,
+// which is already current. Later ones reach it.
+void remote_input_steps_during_setup() {
+    install<&amity::HubService::snapshot>([](const amity::HubService &) {
+        amity::Snapshot state;
+        state.current_activity = 0;
+        state.activity_generation = 1;
+        return state;
+    });
+    const auto wait = [] { amity_fake::advance_ms(300); };
+    const std::vector<std::function<void()>> pause(8, wait);
+    std::vector<std::function<void()>> steps{
+        [] {
+            input_setup = true;
+            CHECK(volume(10, nullptr) == ESP_OK && volume(-10, nullptr) == ESP_OK);
+        },
+        [] { siri_touch(0, 100, 0); },
+        [] { siri_touch(0, 200, 930); }, // Three steps right.
+        [] { siri_touch(0, 9000, 930, 0); },
+        wait,
+        [] { hub_keys.clear(); }, // The hub discards presses until the start is over.
+        [] { input_setup = false; },
+    };
+    steps.insert(steps.end(), pause.begin(), pause.end());
+    steps.push_back([] {
+        CHECK(hub_keys.empty());
+        CHECK(volume(2, nullptr) == ESP_OK);
+    });
+    steps.insert(steps.end(), pause.begin(), pause.end());
+    run_input_task(steps);
+    CHECK((hub_keys == std::vector<std::string>{"press 65", "press 65"}));
+}
 
 // Input from a link index outside the remotes is lost input: it is not
 // queued, and the task cancels every remote's held keys.
@@ -2261,6 +2296,7 @@ int main(int argc, char **argv) {
         {"remote-input-swipe-other-lost", remote_input_swipe_other_lost},
         {"remote-input-swipe-own-lost", remote_input_swipe_own_lost},
         {"remote-input-unknown-remote", remote_input_unknown_remote},
+        {"remote-input-steps-during-setup", remote_input_steps_during_setup},
         {"rename-published", rename_published},
         {"rename-back", rename_back},
         {"rename-alias-fails", rename_alias_fails},

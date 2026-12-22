@@ -85,7 +85,7 @@ static void pending_activity_rejects_settings(bool repair) {
     const auto boot_scan=owner.snapshot().discovery_generation;
     fixture_tick=0;fixture_time+=130000000;fixture_sent.clear();fixture_async_autocomplete=false;
     assert((repair?owner.repair_activity():owner.request_activity(0))==ESP_OK);run_one_command();run_idle(2);
-    assert(owner.snapshot().current_activity==-1&&!fixture_pending.empty());
+    assert(owner.snapshot().current_activity==(repair?-1:0)&&!fixture_pending.empty());
     if(repair){
         // Standby repair does not arm the user-input setup gate, but it still
         // owns an ordered activity sequence until its Standby frames finish.

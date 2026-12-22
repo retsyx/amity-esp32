@@ -292,6 +292,8 @@ esp_err_t volume(int16_t steps,void *) {
     const auto state=hub.snapshot();
     if(state.current_activity<0)return ESP_ERR_INVALID_STATE;
     if(steps>100||steps< -100)return ESP_ERR_INVALID_ARG;
+    // Like a key press, a volume command during setup is discarded.
+    if(hub.activity_setup_in_progress())return ESP_OK;
     VolumeAdjustment v{steps,state.activity_generation};
     return xQueueSend(volume_queue,&v,0)==pdTRUE?ESP_OK:ESP_ERR_NO_MEM;
 }

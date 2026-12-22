@@ -599,6 +599,78 @@ static void release_before_adoption(){
     expect_no_activity_policy(bench,3,4,4,0x1100,"adapter 0");
 }
 
+// The connection is replaced while the member repairs Watch, which leaves
+// input open. The new connection's context waits for the repair, and a press
+// of the old connection waits behind that context for its recipient's lookup
+// scan. The context makes the waiting press stale, which must neither
+// transmit nor disturb the walk over the waiting commands.
+static void context_during_repair(){
+    install_wire();main_tv();
+    peers.push_back({4,5,"AVR",0x1000,5});peers.push_back({6,4,"Source",0x1100,4});
+    Bench bench(member_profile(true));
+    bench.selectors={{"tv",named(controller,m::Side::front,"TV")},{"avr",named(member_id,m::Side::back,"AVR")},{"source",named(member_id,m::Side::back,"Source",1)}};
+    bench.activities={{"Watch","tv","source","avr","",0}};
+    bench.owners={controller,member_id};
+    bench.start_main();bench.connect();
+    CHECK(bench.select(0),"Watch completes");
+    fixture_async_autocomplete=false;
+    latest_task=bench.main_task;assert(bench.main->repair_activity()==ESP_OK);run_one_command();
+    // Everything completes except the repair's last frame, to the AVR.
+    const auto last_step=[]{return std::any_of(fixture_pending.begin(),fixture_pending.end(),[](const auto& p){return p.gpio==4&&p.frame.size==2&&p.frame.data[1]==0x71;});};
+    for(unsigned pass=0;pass<200&&!last_step();++pass){while(!last_step()&&fixture_complete_next()){}bench.pump(1);}
+    CHECK(last_step(),"the member's repair waits for its last frame");
+    // Source moves to another logical address, so its next lookup scans.
+    fixture_time+=121000000;fixture_incoming.push_back({6,{{0x8f,0x84,0x11,0x00,0x04},5}});
+    latest_task=bench.member_task;run_idle(2);while(fixture_complete_next(cec::TxResult::Pending,6)){}run_idle(2);
+    m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member_id,0,m::Side::front};
+    context.generation=bench.delivered.back().generation;context.config_revision=bench.revision;context.selected=true;
+    context.source=named(member_id,m::Side::back,"Source",1);context.audio=named(member_id,m::Side::back,"AVR");context.display=named(controller,m::Side::front,"TV");
+    const auto old_link=bench.link;bench.link=second_link;
+    const auto waited=bench.member.submit_owned(context,{controller,bench.main_boot,member_boot,second_link,bench.revision,0});
+    CHECK(waited.code==m::AdmissionCode::pending,"the new connection's context waits for the repair (result=%d)",static_cast<int>(waited.code));
+    const std::array<m::KeyEdge,2> down{{{0x04,true},{}}};const auto from=fixture_sent.size();
+    const auto pressed=bench.member.submit_key_edges(down,1,context.generation,old_link,0);run_idle(1);
+    CHECK(pressed.code==m::AdmissionCode::pending&&bench.member.snapshot().discovering,"the press waits for its recipient's lookup scan (result=%d)",static_cast<int>(pressed.code));
+    while(fixture_complete_next(cec::TxResult::Pending,4)){}run_idle(4);
+    CHECK(!last_step()&&bench.member.snapshot().discovering,"the repair finishes while the lookup scan still runs");
+    fixture_async_autocomplete=true;fixture_complete_all();bench.pump(60);
+    CHECK(!bench.member.snapshot().discovering&&count(from,6,4,{0x44,0x04})==0&&count(from,6,8,{0x44,0x04})==0,"the stale press never transmits");
+    CHECK(bench.member.snapshot().current_activity>=0&&power_status(bench,3)==0,"Watch stays current on the member");
+}
+
+// The connection is lost after the member accepted Game and before it began,
+// because it still releases a button held for Watch. The start runs without
+// the connection, and Game is what the member judges its devices by.
+static void connection_lost_before_start(){
+    install_wire();main_tv();
+    peers.push_back({4,4,"Source",0x1100,4});peers.push_back({4,5,"AVR",0x1000,5});peers.push_back({4,8,"Console",0x1200,4});
+    peers.push_back({6,4,"Player",0x1100,4});
+    Bench bench(member_profile(true));
+    bench.selectors={{"tv",named(controller,m::Side::front,"TV")},{"source",named(member_id,m::Side::back,"Source")},{"avr",named(member_id,m::Side::back,"AVR")},{"console",named(member_id,m::Side::back,"Console")}};
+    bench.activities={{"Watch","tv","source","avr","",0},{"Game","tv","console","avr","",0}};
+    bench.owners={controller,member_id};
+    bench.start_main();bench.connect();
+    CHECK(bench.select(0),"Watch completes");
+    fixture_async_autocomplete=false;
+    latest_task=bench.main_task;assert(bench.main->press_key(0x04,true));run_one_command();bench.pump(2);
+    const auto from_selection=fixture_sent.size();
+    latest_task=bench.main_task;assert(bench.main->request_activity(1)==ESP_OK);run_one_command();
+    CHECK(bench.delivered.back().kind==m::OwnedIntentKind::activity&&bench.delivered.back().code==m::AdmissionCode::accepted&&bench.member.activity_setup_in_progress(),"the member accepted Game");
+    CHECK(messages(from_selection,{3,4,5,6}).size()==1&&count(from_selection,4,4,{0x45})==1,"it first releases the held button");
+    bench.link_up=false;latest_task=bench.member_task;assert(bench.member.fence_owned(controller,bench.link));
+    fixture_async_autocomplete=true;fixture_complete_all();bench.pump(60);
+    CHECK(!bench.member.activity_setup_in_progress()&&count(from_selection,4,15,{0x86,0x12,0x00})==1,"the member starts Game without the connection");
+    auto from=fixture_sent.size();fixture_incoming.push_back({4,active_source(8,0x1200)});bench.pump(6);
+    CHECK(messages(from,{3,4,5,6}).empty(),"Game's source may announce itself");
+    from=fixture_sent.size();fixture_incoming.push_back({4,active_source(4,0x1100)});bench.pump(6);
+    CHECK(count(from,4,4,{0x36})==1&&count(from,4,15,{0x86,0x12,0x00})==1&&count(from,3,15,{0x36})==0,"Watch's source is put to sleep, and nothing else is");
+    CHECK(power_status(bench,3)==0&&power_status(bench,5)==0,"both adapters report on");
+    bench.reconnect();from=fixture_sent.size();
+    latest_task=bench.main_task;assert(bench.main->press_key(0x04,true));run_one_command();bench.pump(2);
+    latest_task=bench.main_task;assert(bench.main->release_key(0x04));run_one_command();bench.pump(2);
+    CHECK(count(from,4,8,{0x44,0x04})>=1&&count(from,4,4,{0x44,0x04})==0,"a button on the next connection reaches Game's source");
+}
+
 int main(int argc,char** argv){
     const std::string scenario=argc>1?argv[1]:"";
     if(scenario=="one-adapter")one_adapter(false);
@@ -615,6 +687,8 @@ int main(int argc,char** argv){
     else if(scenario=="dropped-equipment")dropped_equipment();
     else if(scenario=="outage-keeps-activity")outage_keeps_activity();
     else if(scenario=="release-before-adoption")release_before_adoption();
+    else if(scenario=="context-during-repair")context_during_repair();
+    else if(scenario=="connection-lost-before-start")connection_lost_before_start();
     else{std::printf("unknown scenario '%s'\n",scenario.c_str());return 2;}
     std::printf("%s: %u failed check(s)\n",scenario.c_str(),failures);
     fixture_send={};fixture_transmit={};

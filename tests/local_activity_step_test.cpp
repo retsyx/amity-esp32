@@ -182,7 +182,7 @@ static void source_frames_on_other_adapter_hold_next_step(){
     assert(fixture_complete_next(cec::TxResult::Success,6));run_idle(2);
     assert(count(1,{0x82,0x10,0})==1&&count(6,{0x86,0x10,0})==0); // Announce, then route.
     assert(fixture_complete_next(cec::TxResult::Success,1));run_idle(2);
-    assert(count(6,{0x86,0x10,0})==1&&hub.snapshot().current_activity==-1);
+    assert(count(6,{0x86,0x10,0})==1&&hub.activity_setup_in_progress());
     assert(fixture_complete_next(cec::TxResult::Success,6));
     for(unsigned pass=0;pass<16&&hub.activity_setup_in_progress();++pass){while(fixture_complete_next(cec::TxResult::Success)){}run_idle(2);}
     assert(hub.snapshot().current_activity==0&&count(6,{0x86,0x10,0})==1);
@@ -316,9 +316,9 @@ static void lookup_fifo(bool step_first){
 }
 
 // A source-policy continuation created on the source adapter while the new
-// route's 0x86 is in flight must not resume with the previous activity's
-// context: the source step's completion commits the new context first.
-static void route_completion_commits_before_policy(){
+// route's 0x86 is in flight is judged against the new activity, which is
+// current since its start.
+static void policy_during_route_uses_the_new_activity(){
     fixture_present=false;fixture_tick=100000;fixture_async_autocomplete=true;
     LocalHubService hub;assert(fixture_start(hub,two_adapters)==ESP_OK);
     const auto group=fixture_local::group();const auto owner=fixture_local::owner();
@@ -342,8 +342,8 @@ static void route_completion_commits_before_policy(){
     assert(hub.request_activity(1)==ESP_OK);run_one_command();
     for(unsigned pass=0;pass<64&&!pending(6,{0x86,0x12,0x00});++pass){fixture_complete_next(cec::TxResult::Success);run_idle(1);}
     assert(pending(6,{0x86,0x12,0x00}));
-    // While the new route is in flight, player Two announces itself. The old
-    // context (One) would treat it as a thief and restore One afterwards.
+    // While the new route is in flight, player Two announces itself. Only
+    // the previous activity's context would take it for a thief.
     fixture_incoming.push_back({6,{{0x8f,0x82,0x12,0x00},4}});
     run_idle(1);
     fixture_complete_all();fixture_async_autocomplete=true;
@@ -352,7 +352,8 @@ static void route_completion_commits_before_policy(){
     std::printf("current=%d standby=%zu new_route=%zu old_route=%zu\n",hub.snapshot().current_activity,count(6,{0x36}),count(6,{0x86,0x12,0x00}),restored);
     assert(hub.snapshot().current_activity==1&&count(6,{0x86,0x12,0x00})==1);
     assert(restored==0); // The previous activity's source is never routed again.
-    std::puts("A policy continuation created during the new route does not restore the previous source");
+    assert(count(6,{0x36})==1&&std::none_of(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.gpio==6&&tx.frame.data[0]==0x08&&tx.frame.data[1]==0x36;})); // One's own Standby.
+    std::puts("An announcement during the new route neither puts the new source in Standby nor restores the previous one");
 }
 
 // A repair leaves button input open. Volume Up is pressed while the repair
@@ -491,15 +492,10 @@ static void deferred_power_press_while_audio_key_held(){
     std::puts("A deferred recipe press to the audio recipient keeps a held audio key pressed");
 }
 
-// The main's first context after boot waits for its source's lookup scan, and
-// two presses for the source wait behind it. Another task changes the input
-// epoch after this owner pass released stale input: a long-Power repair as the
-// scan ends, or a selection while the resumed context is being admitted.
-// Resuming the context establishes the input context, which releases the
-// stale presses while resume_discovered() still walks the deferred FIFO. They
-// must not transmit, and the walk must stay valid. With no epoch change both
-// presses transmit after the lookup.
-static void stale_input_behind_resumed_context(const std::string& bump){
+// Two presses wait for their source's lookup scan. Another task changes the
+// input epoch as the scan ends, with a long-Power repair or a selection. The
+// presses must not transmit. With no epoch change both do, after the lookup.
+static void stale_input_behind_lookup(const std::string& bump){
     const auto named=[](m::Side side,const char* name){return m::QualifiedDeviceName{{group,controller,0,side},name};};
     const auto stream_path=[]{
         return std::any_of(fixture_pending.begin(),fixture_pending.end(),[](const auto& tx){return tx.gpio==2&&tx.frame.size>1&&tx.frame.data[1]==0x86;});
@@ -525,34 +521,31 @@ static void stale_input_behind_resumed_context(const std::string& bump){
     for(unsigned pass=0;pass<64&&!stream_path();++pass){complete_frames();run_idle(2);}
     assert(stream_path()&&hub.activity_setup_in_progress());
     // While Set Stream Path is on the wire the source re-announces from logical
-    // address 8 with the same physical address, so "Source" is not cached at
-    // Commit and the context waits for a back-side lookup scan.
+    // address 8 with the same physical address, so "Source" is not cached any
+    // more. The activity finishes without it; the first press looks it up.
     fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x04},5}});run_idle(1);
     for(unsigned pass=0;pass<64&&hub.activity_setup_in_progress();++pass){complete_frames();run_idle(2);}
-    assert(!hub.activity_setup_in_progress()&&hub.snapshot().current_activity==0&&hub.snapshot().discovering);
+    assert(!hub.activity_setup_in_progress()&&hub.snapshot().current_activity==0);
     const auto scan=hub.snapshot().discovery_generation;
     assert(hub.press_key_for_activity(0x01,hub.activity_generation(),true));run_one_command();
+    run_idle(1);assert(hub.snapshot().discovering);
     assert(hub.press_key_for_activity(0x02,hub.activity_generation(),true));run_one_command();
     run_idle(2);assert(count(2,{0x44,0x01})==0&&count(2,{0x44,0x02})==0);
     bool bumped=false;
     const auto scan_done=[&]{const auto state=hub.snapshot();return !state.discovering&&state.discovery_generation>scan;};
-    if(bump=="repair")hub.on_change([&](const Snapshot&){
-        if(!bumped&&scan_done()){bumped=true;assert(hub.repair_activity()==ESP_OK);}
-    });
-    if(bump=="selection")hub.set_owned_authorizer([&](const m::OwnedAuthorization&){
-        if(!bumped&&scan_done()){bumped=true;assert(hub.request_activity(0)==ESP_OK);}
-        return true;
+    if(bump!="keys")hub.on_change([&](const Snapshot&){
+        if(!bumped&&scan_done()){bumped=true;assert((bump=="repair"?hub.repair_activity():hub.request_activity(0))==ESP_OK);}
     });
     fixture_async_autocomplete=true;fixture_complete_all();
     fixture_finish_discovery(hub,scan);run_idle(8);
     std::printf("bump=%s bumped=%d presses 0x01=%zu 0x02=%zu\n",bump.c_str(),bumped,count(2,{0x44,0x01}),count(2,{0x44,0x02}));
     if(bump=="keys")assert(!bumped&&count(2,{0x44,0x01})>0&&count(2,{0x44,0x02})>0);
     else assert(bumped&&count(2,{0x44,0x01})==0&&count(2,{0x44,0x02})==0);
-    hub.on_change({});hub.set_owned_authorizer({});
+    hub.on_change({});
     for(const uint8_t key:{0x01,0x02})hub.release_key(key);
     run_idle(8);fixture_complete_all();run_idle(8);
     fixture_tick=100000;
-    std::puts("Presses waiting behind the first context are dropped without disturbing the deferred FIFO when the input epoch changes");
+    std::puts("Presses waiting for a lookup are dropped when the input epoch changes meanwhile");
 }
 
 int main(int argc,char** argv){
@@ -568,12 +561,12 @@ int main(int argc,char** argv){
     else if(scenario=="authority-kept")authority_loss_between_source_phases(false);
     else if(scenario=="lookup-waiter-first")lookup_fifo(false);
     else if(scenario=="lookup-step-first")lookup_fifo(true);
-    else if(scenario=="route-commit")route_completion_commits_before_policy();
+    else if(scenario=="route-policy")policy_during_route_uses_the_new_activity();
     else if(scenario=="audio-key-released")power_press_after_audio_key_released();
     else if(scenario=="audio-key-held")power_press_while_audio_key_held();
     else if(scenario=="audio-key-held-deferred")deferred_power_press_while_audio_key_held();
-    else if(scenario=="context-lookup-keys")stale_input_behind_resumed_context("keys");
-    else if(scenario=="context-lookup-repair")stale_input_behind_resumed_context("repair");
-    else if(scenario=="context-lookup-selection")stale_input_behind_resumed_context("selection");
+    else if(scenario=="press-lookup-keys")stale_input_behind_lookup("keys");
+    else if(scenario=="press-lookup-repair")stale_input_behind_lookup("repair");
+    else if(scenario=="press-lookup-selection")stale_input_behind_lookup("selection");
     else{std::fprintf(stderr,"unknown scenario '%s'\n",scenario.c_str());return 2;}
 }

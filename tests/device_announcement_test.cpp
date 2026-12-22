@@ -249,13 +249,13 @@ static void activity_settles_only_after_its_own_work(){
     assert(fixture_configure(hub,{{"Watch","TV","Source","Source","",0}}));run_one_command();run_idle(4);
     fixture_async_autocomplete=false;
     assert(hub.request_activity(0)==ESP_OK);run_one_command();run_idle(2);
-    assert(!fixture_pending.empty()&&hub.snapshot().current_activity==-1&&hub.snapshot().activity_settling);
+    assert(!fixture_pending.empty()&&hub.snapshot().current_activity==0&&hub.snapshot().activity_settling);
     // A new peer reports its physical address while the activity's first
     // frame is still on the wire. Its identity queries queue behind it.
     receive({{0x8f,0x84,0x20,0,4},5});
     assert(pending(0x83)==1&&pending(0x46)==1&&pending(0x8c)==1);
-    // The activity is settling until it has committed and finished,
-    // whichever frames are on the wire meanwhile.
+    // The activity is settling until it has finished, whichever frames are
+    // on the wire meanwhile.
     for(unsigned pass=0;pass<200;++pass){
         const auto state=hub.snapshot();
         if(state.current_activity==0&&!state.activity_settling)break;

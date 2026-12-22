@@ -79,9 +79,8 @@ an explicit scan requested by the user in the UI, or a `find_device()` lookup
 whose device is missing from the cache. Such a lookup is legitimate for an
 actual communication attempt with that device and for these checks of incoming
 traffic: answering Give Device Power Status (the current source), handling
-Report Audio Status (the audio device), applying an owned context on a member
-(its source) and the held-volume check before a finite key press (the audio
-device). That's it!
+Report Audio Status (the audio device) and the held-volume check before a
+finite key press (the audio device). That's it!
 - Cache-miss lookup scans have a 120-second cooldown independently for every
 Amity / tentacle / CEC side. Scan only the missing recipient's side and preserve
 the opposite side's cache. Repeated misses during cooldown remain unresolved;

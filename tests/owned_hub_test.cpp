@@ -144,7 +144,9 @@ static void startup_discards_keys(){
     const auto sent=startup_trace();
     assert(std::count_if(sent.begin(),sent.end(),[](const auto& tx){return tx.gpio==1&&tx.frame.size==2&&tx.frame.data[1]==0x04;})==1);
     assert(std::count_if(sent.begin(),sent.end(),[](const auto& tx){return tx.gpio==2&&tx.frame.size==3&&tx.frame.data[1]==0x44&&tx.frame.data[2]==0x6d;})==1);
-    assert(std::count_if(sent.begin(),sent.end(),[](const auto& tx){return tx.gpio==2&&tx.frame.size==4&&tx.frame.data[1]==0x86;})==1);
+    // The boot scan that finds the current source routes to it, and the
+    // activity's own source step does so once.
+    assert(std::count_if(sent.begin(),sent.end(),[](const auto& tx){return tx.gpio==2&&tx.frame.size==4&&tx.frame.data[1]==0x86;})==2);
 }
 static void observation_pressure(){
     fixture_present=true;HubService hub;hub.set_system_identity(group,controller);hub.set_boot_identity(boot);assert(fixture_start(hub,1,2)==ESP_OK);
@@ -422,6 +424,37 @@ static void scoped_audio_fallback_chooses_display_owner(){
         assert(edges[0].edges[0].down&&!edges[1].edges[0].down);
     }
 }
+// The volume shown is the current activity's audio device's, or none until
+// that device has reported it.
+static void volume_belongs_to_the_audio_device(){
+    fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;
+    HubService hub;hub.set_system_identity(group,controller);hub.set_boot_identity(boot);assert(fixture_start(hub,1,2)==ESP_OK);
+    assert(hub.configure_scoped({{"Watch","display","source","source","",0},{"Listen","display","source","","",0},{"Play","display","","source","",0},{"Source only","","source","","",0}},
+        {{"display",named(controller,m::Side::front,"TV")},{"source",named(controller,m::Side::back,"Source")}},{},controller,1)==ESP_OK);
+    run_one_command();fixture_finish_discovery(hub);
+    enum {off=-1,watch,listen,play,source_only};
+    int selected=off,shown=-1;bool stale=false;
+    // -1 stands for an unknown volume.
+    const auto volume=[](const auto& state){return state.audio_status_known?static_cast<int>(state.volume):-1;};
+    hub.on_change([&](const auto& state){if(state.current_activity==selected&&volume(state)!=shown)stale=true;});
+    const auto start=[&](int index,int expected){
+        selected=index;shown=expected;stale=false;
+        if(index<0)assert(hub.standby());else assert(fixture_select(hub,index));
+        run_one_command();finish_local(hub);run_idle(4);
+        assert(!stale&&hub.snapshot().current_activity==index&&volume(hub.snapshot())==expected);
+    };
+    const auto report=[&](int gpio,uint8_t address,int reported){
+        shown=reported;fixture_incoming.push_back({gpio,{{static_cast<uint8_t>(address<<4|(gpio==1?4:0)),0x7a,static_cast<uint8_t>(reported)},3}});run_idle(4);
+        assert(volume(hub.snapshot())==reported);
+    };
+    start(watch,-1);report(2,4,30);
+    start(listen,-1);report(1,0,12); // Listen has no audio device, so its display is one.
+    start(watch,-1);report(2,4,31);
+    start(play,31);                  // The same audio device keeps its volume.
+    start(source_only,-1);           // Nothing here has a volume.
+    start(watch,-1);report(2,4,32);
+    start(off,-1);start(watch,-1);
+}
 static void cec_ack_controls_hold(){
     fixture_present=true;
     cec::BoardProfile profile{cec::BoardProfileId::Development4Tentacle,1,amity::max_tentacles,
@@ -669,7 +702,7 @@ static void configuration_preserves_discovery(){
     verify();
     std::puts("Activity configuration preserves native device records/discovery and selected/unselected remote HDMI snapshots without rediscovery");
 }
-static void activity_commits_after_source_tx_without_peer_status(){
+static void activity_finishes_after_source_tx_without_peer_status(){
     fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;
     HubService hub;hub.set_system_identity(group,controller);hub.set_boot_identity(boot);
     assert(fixture_start(hub,1,2)==ESP_OK);
@@ -679,14 +712,14 @@ static void activity_commits_after_source_tx_without_peer_status(){
     fixture_tick=0;fixture_sent.clear();fixture_async_autocomplete=false;
     const auto started=fixture_time;
     assert(hub.request_activity(0)==ESP_OK);run_one_command();run_idle(2);
-    assert(hub.snapshot().current_activity==-1&&hub.activity_setup_in_progress());
+    assert(hub.snapshot().current_activity==0&&hub.activity_setup_in_progress());
     assert(fixture_pending.size()==1&&fixture_pending.front().gpio==1&&fixture_pending.front().frame.data[1]==0x04);
     bool route=false,finished=false;
     for(unsigned pass=0;pass<48;++pass){
         if(!fixture_pending.empty()){
             const auto pending=fixture_pending.front();
             if(pending.frame.size>1&&pending.frame.data[1]==0x86){
-                assert(hub.snapshot().current_activity==-1);route=true;
+                assert(hub.activity_setup_in_progress());route=true;
             }
             assert(fixture_complete_next(cec::TxResult::Success));
         }
@@ -709,11 +742,11 @@ static void cold_lookup_blocks_following_activity(int next){
     run_one_command();fixture_finish_discovery(hub);const auto boot_scan=hub.snapshot().discovery_generation;
     fixture_tick=0;fixture_time+=130000000;fixture_sent.clear();fixture_async_autocomplete=false;
     assert(hub.request_activity(0)==ESP_OK);run_one_command();run_idle(2);
-    assert(hub.snapshot().current_activity==-1&&fixture_sent.size()==1);
+    assert(hub.snapshot().current_activity==0&&fixture_sent.size()==1);
     assert(hub.request_activity(next)==ESP_OK);run_one_command();run_idle(2);
-    assert(fixture_sent.size()==1&&hub.snapshot().current_activity==-1);
+    assert(fixture_sent.size()==1&&hub.snapshot().current_activity==0);
     assert(fixture_complete_next(cec::TxResult::Success,1));run_idle(2);
-    assert(hub.snapshot().current_activity==-1&&hub.activity_setup_in_progress());
+    assert(hub.snapshot().current_activity==0&&hub.activity_setup_in_progress());
     assert(std::any_of(fixture_pending.begin(),fixture_pending.end(),[](const auto& tx){return tx.gpio==2&&tx.frame.size==1;}));
     assert(hub.press_key(0x41,true));run_idle(2);
     assert(std::none_of(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){
@@ -984,7 +1017,7 @@ static void link_fence_discards_pending_key_lookup(){
     assert(std::count_if(fixture_completed.begin(),fixture_completed.end(),[](const auto& frame){return frame.destination()==8&&frame.size==3&&frame.data[1]==0x44&&frame.data[2]==0x41;})==1);
     fixture_tick=100000;
 }
-static void pending_new_boot_context_blocks_old_routing(){
+static void new_boot_context_replaces_old_routing_at_once(){
     fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;
     HubService hub;hub.set_system_identity(group,member);hub.set_boot_identity(boot);hub.set_coordinator_authority(false);
     assert(fixture_start(hub,1,2)==ESP_OK&&hub.bind_owned_controller(controller,1,controller_boot)==ESP_OK);fixture_finish_discovery(hub);
@@ -995,13 +1028,16 @@ static void pending_new_boot_context_blocks_old_routing(){
     context.generation=1;context.source=named(member,m::Side::front,"Late");
     fixture_peer_name=[](int gpio){return std::string(gpio==1?"Late":"Source");};
     fixture_tick=0;fixture_time+=130000000;fixture_async_autocomplete=false;fixture_sent.clear();fixture_completed.clear();
-    assert(hub.submit_owned(context,auth).code==m::AdmissionCode::pending);
+    // The new context applies although its source is not cached. A press waits
+    // for that source and never reaches the one of the old context.
+    assert(hub.submit_owned(context,auth));
     const std::array<m::KeyEdge,2> tap{{{4,true},{4,false}}};
-    assert(hub.submit_key_edges(tap,2,1,auth.link_id,0).code==m::AdmissionCode::stale);
+    assert(hub.submit_key_edges(tap,2,1,auth.link_id,0).code==m::AdmissionCode::pending);
     assert(std::none_of(fixture_sent.begin(),fixture_sent.end(),[](const auto& frame){return frame.frame.size==3&&frame.frame.data[1]==0x44&&frame.frame.data[2]==4;}));
     fixture_complete_all();fixture_async_autocomplete=true;fixture_finish_discovery(hub,1);run_idle(4);
-    assert(hub.submit_key_edges(tap,2,1,auth.link_id,0));run_idle(4);
-    assert(std::count_if(fixture_completed.begin(),fixture_completed.end(),[](const auto& frame){return frame.destination()==0&&frame.size==3&&frame.data[1]==0x44&&frame.data[2]==4;})==1);
+    const auto presses=[]{return std::count_if(fixture_completed.begin(),fixture_completed.end(),[](const auto& frame){return frame.destination()==0&&frame.size==3&&frame.data[1]==0x44&&frame.data[2]==4;});};
+    assert(presses()==1);
+    assert(hub.submit_key_edges(tap,2,1,auth.link_id,0));run_idle(4);assert(presses()==2);
     assert(std::none_of(fixture_completed.begin(),fixture_completed.end(),[](const auto& frame){return frame.destination()==4&&frame.size==3&&frame.data[1]==0x44&&frame.data[2]==4;}));
     fixture_peer_name={};fixture_tick=100000;
 }
@@ -1112,4 +1148,4 @@ static void distinct_activity_ids_with_identical_equipment(bool remote){
     if(other)assert(delivered_generations.back()!=second_wire_generation);
     assert(primary.request_activity(-1)==ESP_OK);finish(-1);latest_task=primary_task;fixture_peer_address={};fixture_tick=100000;
 }
-int main(){compact_keys_and_quiet_publication();member_selection_refreshes_projection_without_discovery();scoped_audio_fallback_chooses_display_owner();for(bool remote_owner:{false,true})audio_keys_use_audio_or_display(remote_owner);accepted_reports_count_before_the_owner_merges_them();removed_owner_snapshots_release_capacity();replaced_key_owners_reuse_slots();cold_audio_lookup_precedes_finite_switch_transmission();source_theft_switch_repair_preserves_audio_hold();member_maintenance_finishes_key_cleanup();raw_keys_resolve_current_role_on_sparse_adapter();release_without_binding_is_noop();independent_release_and_link_fencing();for(bool down:{false,true})link_fence_during_key_admission(down);link_fence_discards_pending_key_lookup();pending_new_boot_context_blocks_old_routing();for(bool remote:{false,true})distinct_activity_ids_with_identical_equipment(remote);cold_lookup_waiters_resume_in_arrival_order();transmission_only_rx_does_not_block_a_ready_lookup();local_activity_frames();first_matching_osd();startup_discards_keys();observation_pressure();owner_keys();cec_ack_controls_hold();queued_request_lifetime();every_adapter();explicit_scan_reaches_member_during_selection();remote_receiver_parity();configuration_preserves_discovery();activity_commits_after_source_tx_without_peer_status();for(int next:{-1,0,1})cold_lookup_blocks_following_activity(next);std::puts("FIFO cold-lookup resumption with responsive cached keys/RX, explicit owner start/standby frames, queued request lifetime, CEC ACK-based hold lifecycle, first OSD match, startup taps, observation pressure, removed-owner snapshot cleanup/capacity reuse, independent owner keys, authorization, and all-adapter discovery passed");}
+int main(){compact_keys_and_quiet_publication();member_selection_refreshes_projection_without_discovery();scoped_audio_fallback_chooses_display_owner();volume_belongs_to_the_audio_device();for(bool remote_owner:{false,true})audio_keys_use_audio_or_display(remote_owner);accepted_reports_count_before_the_owner_merges_them();removed_owner_snapshots_release_capacity();replaced_key_owners_reuse_slots();cold_audio_lookup_precedes_finite_switch_transmission();source_theft_switch_repair_preserves_audio_hold();member_maintenance_finishes_key_cleanup();raw_keys_resolve_current_role_on_sparse_adapter();release_without_binding_is_noop();independent_release_and_link_fencing();for(bool down:{false,true})link_fence_during_key_admission(down);link_fence_discards_pending_key_lookup();new_boot_context_replaces_old_routing_at_once();for(bool remote:{false,true})distinct_activity_ids_with_identical_equipment(remote);cold_lookup_waiters_resume_in_arrival_order();transmission_only_rx_does_not_block_a_ready_lookup();local_activity_frames();first_matching_osd();startup_discards_keys();observation_pressure();owner_keys();cec_ack_controls_hold();queued_request_lifetime();every_adapter();explicit_scan_reaches_member_during_selection();remote_receiver_parity();configuration_preserves_discovery();activity_finishes_after_source_tx_without_peer_status();for(int next:{-1,0,1})cold_lookup_blocks_following_activity(next);std::puts("FIFO cold-lookup resumption with responsive cached keys/RX, explicit owner start/standby frames, queued request lifetime, CEC ACK-based hold lifecycle, first OSD match, startup taps, observation pressure, removed-owner snapshot cleanup/capacity reuse, independent owner keys, authorization, and all-adapter discovery passed");}

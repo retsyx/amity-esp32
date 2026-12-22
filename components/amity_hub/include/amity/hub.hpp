@@ -207,7 +207,7 @@ private:
     // Local variables survive lookup/TX completion. This is neither a second
     // activity plan nor an outgoing CEC frame queue.
     struct ActivityExecution {
-        enum class Step { Release, Off, On, Source, Switch, Announce, Commit, Audio, ForceOwned, Finish };
+        enum class Step { Release, Off, On, Source, Switch, Announce, Audio, ForceOwned, Finish };
         Activity before,after;std::vector<std::string> before_names,after_names;
         int target=-1;size_t cursor=0;Step step=Step::Off;bool repair=false,waiting_tx=false,source_started=false,source_done=false,switch_started=false,switch_done=false;
         std::optional<bool> source_present;system::AdmissionCode switch_result=system::AdmissionCode::accepted;std::vector<system::CecPortRef> force_ports;

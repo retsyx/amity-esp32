@@ -17,7 +17,7 @@ static void canceled_activity_frame_is_settling(){
     assert(hub.request_activity(0)==ESP_OK);run_one_command();run_idle(2);
     assert(fixture_pending.size()==1&&fixture_pending.front().frame.data[1]==0x04&&hub.snapshot().activity_settling);
     assert(hub.begin_maintenance()==ESP_OK);run_idle(2);
-    assert(!hub.maintenance_ready()&&hub.snapshot().current_activity==-1&&hub.snapshot().activity_settling);
+    assert(!hub.maintenance_ready()&&hub.snapshot().current_activity==0&&hub.snapshot().activity_settling);
     fixture_complete_all();run_idle(2);
     assert(hub.maintenance_ready()&&!hub.snapshot().activity_settling);
     hub.end_maintenance();fixture_async_autocomplete=true;fixture_tick=100000;
@@ -67,7 +67,7 @@ int main(){
     assert(hub.press_key(0x40)); // Setup discards new downs before pressed-state registration.
     assert(hub.request_activity(0)==ESP_OK); // An accepted same-target repair remains behind setup.
     run_one_command();run_idle(2);
-    assert(hub.snapshot().current_activity==-1&&hub.snapshot().activity_settling);
+    assert(hub.snapshot().current_activity==0&&hub.snapshot().activity_settling);
     assert(fixture_pending.size()==1&&fixture_pending.front().gpio==1&&fixture_pending.front().frame.data[1]==0x04);
     assert(hub.request_activity(1)==ESP_OK);run_one_command();run_idle(2);
     assert(fixture_sent.size()==1); // No ignored Power or repair can overtake this completion.

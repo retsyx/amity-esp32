@@ -41,10 +41,6 @@ bool Hub::execute_owned(const system::OwnedIntent& intent) {
     pending_resolution_ = 0;
     const auto side = intent.target.port.side == system::Side::front ? BusSide::Front : BusSide::Back;
     if (intent.kind == system::OwnedIntentKind::context) {
-        if(intent.selected&&intent.source&&intent.source->port.octopus_id==intent.target.port.octopus_id&&intent.source->port.tentacle_id==intent.target.port.tentacle_id){
-            find_device(intent.source->osd_name,intent.source->port.side==system::Side::front?BusSide::Front:BusSide::Back);
-            if(pending_resolution_)return false;
-        }
         const auto previous=current();const auto previous_source_side=owner_source_side_,previous_audio_side=owner_audio_side_;
         const bool previously_selected=selected_>=0;
         Activity context; owner_source_side_.reset(); owner_audio_side_.reset();
@@ -65,6 +61,8 @@ bool Hub::execute_owned(const system::OwnedIntent& intent) {
            previous.switch_input!=context.switch_input||previous_source_side!=owner_source_side_||previous_audio_side!=owner_audio_side_)++activity_generation_;
         owned_generation_=intent.generation;
         if (intent.source_changed||previous.source!=context.source||previous_source_side!=owner_source_side_) playing_ = false;
+        // The previous audio device's status says nothing about another one.
+        if (previous.audio!=context.audio||previous_audio_side!=owner_audio_side_) {audio_status_known_=muted_=false;volume_=127;}
 #ifdef ESP_PLATFORM
         ESP_LOGI("amity_hub", "Owner context applied owner=%s adapter=%u selected=%d generation=%llu source=%s source_side=%d",
             intent.target.port.octopus_id.str().c_str(),intent.target.port.tentacle_id,intent.selected,
@@ -611,6 +609,13 @@ bool ActivityHub::select_activity(int index, ActionReady ready) {
         if(ready)ready();
         if(!activity_execution_->repair)++owned_generation_;
         if(next_owned_generation_){owned_generation_=*next_owned_generation_;next_owned_generation_.reset();}
+        if(!activity_execution_->repair){
+            // The started activity is current before its first command goes
+            // out, so whatever a device does in response is judged against it.
+            const bool source_changed=index<0||activity_execution_->before.source!=activity_execution_->after.source;
+            selected_=index;++activity_generation_;audio_status_known_=false;volume_=127;
+            publish_owned_context(source_changed);
+        }
         if(transport_.activity_step_pending()){activity_execution_->waiting_tx=true;return false;}
     }
     auto& execution=*activity_execution_;
@@ -640,45 +645,39 @@ bool ActivityHub::select_activity(int index, ActionReady ready) {
     case Step::Source:
         if(const auto source=target(execution.after.source);source&&source->port.octopus_id!=scoped_owner_){
             const auto sw=target(execution.after.switch_device);
-            execution.step=sw&&sw->port.octopus_id==scoped_owner_?Step::Switch:Step::Commit;break;
+            execution.step=sw&&sw->port.octopus_id==scoped_owner_?Step::Switch:Step::Audio;break;
         }
         if(!execution.source_started){
             execution.source_started=true;
             if(const auto source=target(execution.after.source)){
                 system::OwnedIntent intent;intent.kind=system::OwnedIntentKind::source_input;intent.target=*source;intent.generation=owned_generation_;
-                intent.selected=true;intent.source_changed=!execution.repair&&execution.before.source!=execution.after.source;intent.source=source;intent.audio=target(execution.after.audio);intent.display=target(execution.after.display);intent.switch_device=target(execution.after.switch_device);intent.input=execution.after.switch_input;
+                intent.display=target(execution.after.display);
                 const auto result=owned_sender_(intent);
                 if(!result.pending){execution.source_done=true;execution.source_present=result.source_present;}
             }else{execution.source_done=true;execution.source_present=false;}
         }
         if(!execution.source_done||transport_.activity_step_pending())return false;
-        execution.step=execution.source_present&&!*execution.source_present?Step::Switch:Step::Commit;
+        execution.step=execution.source_present&&!*execution.source_present?Step::Switch:Step::Audio;
         break;
     case Step::Switch:
-        if(const auto sw=target(execution.after.switch_device);sw&&sw->port.octopus_id!=scoped_owner_){execution.step=Step::Commit;break;}
+        if(const auto sw=target(execution.after.switch_device);sw&&sw->port.octopus_id!=scoped_owner_){execution.step=Step::Audio;break;}
         if(!execution.switch_started){
             execution.switch_started=true;
             if(!execution.after.switch_device.empty())owned(system::OwnedIntentKind::switch_input,execution.after.switch_device,false,execution.after.switch_input);
             if(!transport_.activity_step_pending())execution.switch_done=true;
         }
         if(!execution.switch_done||transport_.activity_step_pending())return false;
-        execution.step=Step::Commit;break;
+        execution.step=Step::Audio;break;
     case Step::Announce:
         if(!execution.after.display.empty()){
             const auto display=target(execution.after.display);
             // Each display owner selects its own front input independently.
             // Do this before requesting the source, so its immediate reply
-            // follows the final routing step and sees the committed activity.
+            // follows the final routing step.
             // The source owner must not claim an unselected display adapter.
             if(display&&display->port.octopus_id==scoped_owner_)active_source(execution.after.display);
         }
         execution.step=Step::Source;if(pause_after_step())return false;break;
-    case Step::Commit:
-        if(!execution.repair){
-            selected_=index;++activity_generation_;audio_status_known_=false;volume_=127;
-            publish_owned_context(index<0||execution.before.source!=execution.after.source);
-        }
-        execution.step=Step::Audio;break;
     case Step::Audio:
         request_audio_status();
         execution.step=Step::Finish;if(pause_after_step())return false;break;

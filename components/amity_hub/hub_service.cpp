@@ -128,7 +128,7 @@ struct HubService::Impl : Adapter {
     struct Command {
         explicit Command(Kind k,int v=0,bool r=false)
             :kind(k),repeat(r),cleanup_reservation(false),activity_bound(false),route_transition(false),owned_deferred(false),
-             local_activity_step(false),activity_canceled(false),activity_started(false),activity_completed(false),
+             local_activity_step(false),activity_canceled(false),activity_started(false),
              owned_waiting(false),owned_input_announced(false),configuration_applied(false),configuration_reservation(false),
              activity_reservation(false),selection_reservation(false),setup_blocked(false),selection_sent(false),
              value(static_cast<int16_t>(v)){}
@@ -136,7 +136,7 @@ struct HubService::Impl : Adapter {
         virtual uint32_t receipt()const{return 0;}
         Kind kind;
         bool repeat:1,cleanup_reservation:1,activity_bound:1,route_transition:1,owned_deferred:1,local_activity_step:1;
-        bool activity_canceled:1,activity_started:1,activity_completed:1,owned_waiting:1,owned_input_announced:1;
+        bool activity_canceled:1,activity_started:1,owned_waiting:1,owned_input_announced:1;
         bool configuration_applied:1,configuration_reservation:1,activity_reservation:1,selection_reservation:1,setup_blocked:1;
         bool selection_sent:1;
         int64_t input_admitted_us=0;
@@ -165,7 +165,7 @@ struct HubService::Impl : Adapter {
     };
     struct ActionCommand:Command {
         using Command::Command;
-        uint32_t activity_receipt=0,activity_instance=0;uint8_t context_cursor=0;
+        uint32_t activity_receipt=0,activity_instance=0;
         uint32_t receipt()const override{return activity_receipt;}
         system::AdmissionResult owned_result;
         system::OwnedIntent owned;system::OwnedAuthorization auth;
@@ -835,19 +835,18 @@ struct HubService::Impl : Adapter {
             }
             if(!command.activity_started){stage_owner_selection(command);command.activity_started=true;}
             if(key_cleanup_roles||key_cleanup_pending())return false;
-            if(!command.activity_completed){
-                if(!apply_activity(command.value,!command.action().owned.repair))return false;
-                command.activity_completed=true;
+            // The accepted activity is current on every adapter before its
+            // first command, whether or not its original transport scope
+            // still lives.
+            if(!activity_hub.activity_pending()){
+                owner_context=command.action().owned;
+                for(uint8_t id=0;id<amity::max_tentacles;++id)if(connector_configured(id))if(auto* engine=adapter(id)){
+                    auto context=command.action().owned;context.kind=system::OwnedIntentKind::context;context.activity_step=false;context.source_changed=false;
+                    context.target.port={consortium,octopus,id,system::Side::front};context.target.osd_name.clear();
+                    engine->hub.execute_owned(context);
+                }
             }
-            // These contexts are the result of the admitted local recipe,
-            // independent of whether its original transport scope still lives.
-            owner_context=command.action().owned;
-            for(;command.action().context_cursor<amity::max_tentacles;++command.action().context_cursor)if(connector_configured(command.action().context_cursor))if(auto* engine=adapter(command.action().context_cursor)){
-                auto context=command.action().owned;context.kind=system::OwnedIntentKind::context;context.activity_step=false;context.source_changed=false;
-                context.target.port={consortium,octopus,command.action().context_cursor,system::Side::front};context.target.osd_name.clear();
-                engine->hub.execute_owned(context);
-                if(engine->hub.pending_resolution()){command.discovery_sides=engine->hub.pending_resolution();return false;}
-            }
+            if(!apply_activity(command.value,!command.action().owned.repair))return false;
             break;
         case Kind::Key:
             if(stale_key(command))break;
@@ -1348,13 +1347,6 @@ struct HubService::Impl : Adapter {
         if(command.local_activity_step){
             if(command.action().activity_instance!=activity_instance)return;
             if(!local_activity_authorized(command.action().auth,command.action().activity_instance))return;
-            if(command.action().owned.kind==system::OwnedIntentKind::source_input&&result.code==system::AdmissionCode::accepted&&result.source_present.value_or(false)){
-                // The source step has completed its actual CEC transmission.
-                // Commit this owner's original next context before causal RX.
-                if(auto* engine=adapter(command.action().owned.target.port.tentacle_id)){
-                    auto context=command.action().owned;context.kind=system::OwnedIntentKind::context;context.activity_step=false;engine->hub.execute_owned(context);
-                }
-            }
             action_result({command.action().owned,result});
         }
         if(!command.owned_deferred)finish(command.reply,result);
@@ -1468,8 +1460,8 @@ struct HubService::Impl : Adapter {
             if(p.execution_enabled&&!p.maintenance_started&&!p.retiring.load()){
                 p.apply_emergency_release();p.schedule_key_cleanup();
                 // A reply may already be waiting when its preceding TX
-                // completes. Resume that original activity step first, so RX
-                // observes the activity established by the completed command.
+                // completes. Resume that original activity step first, so its
+                // next command goes ahead of anything the reply causes.
                 for(uint8_t id=0;id<amity::max_tentacles;++id)if(auto* engine=p.adapter(id))
                     changed=engine->complete_transmissions()||changed;
                 changed=p.resume_discovered()||changed;
@@ -1835,10 +1827,6 @@ system::AdmissionResult HubService::Adapter::execute_owned(const system::OwnedIn
         }
         if(!local_step&&intent.generation<received_generation)return {system::AdmissionCode::stale,"Activity input was superseded"};
         if(!local_step)received_generation=intent.generation;
-        if(intent.kind==K::context&&intent.selected&&intent.source&&intent.source->port.octopus_id==intent.target.port.octopus_id&&intent.source->port.tentacle_id==intent.target.port.tentacle_id){
-            hub.find_device(intent.source->osd_name,intent.source->port.side==system::Side::front?BusSide::Front:BusSide::Back);
-            if(hub.pending_resolution())return {system::AdmissionCode::pending,"Original owner lookup is in progress"};
-        }
         if(intent.kind==K::power||intent.kind==K::source_input||intent.kind==K::switch_input||intent.kind==K::query_audio){
             const auto* device=hub.find_device(intent.target.osd_name,intent.target.port.side==system::Side::front?BusSide::Front:BusSide::Back);
             if(hub.pending_resolution())return {system::AdmissionCode::pending,"Original owner lookup is in progress"};

@@ -45,7 +45,7 @@ static void activity_waits_for_each_owner_action(bool source_present){
     unsigned ready=0;const auto begin=[&]{++ready;};
     assert(!hub.select_activity(0,begin));
     assert(steps.actions.size()==1&&steps.actions.back().kind==m::OwnedIntentKind::power&&steps.actions.back().target.osd_name=="TV"&&steps.actions.back().on);
-    assert(hub.activity_pending()&&hub.snapshot().current_activity==-1);
+    assert(hub.activity_pending()&&hub.snapshot().current_activity==0);
     // A lookup or transmission pending at an owner pauses this recipe. Cached
     // later work and another selection cannot pass the current action.
     assert(!hub.select_activity(0,begin)&&!hub.standby()&&steps.actions.size()==1);
@@ -57,10 +57,10 @@ static void activity_waits_for_each_owner_action(bool source_present){
     steps.complete(hub);assert(!hub.select_activity(0,begin));
     assert(steps.actions.size()==4&&steps.actions.back().kind==m::OwnedIntentKind::announce_active_source);
     steps.complete(hub);assert(!hub.select_activity(0,begin));
-    assert(steps.actions.size()==5&&steps.actions.back().kind==m::OwnedIntentKind::source_input&&hub.snapshot().current_activity==-1);
+    assert(steps.actions.size()==5&&steps.actions.back().kind==m::OwnedIntentKind::source_input&&hub.snapshot().current_activity==0);
     steps.complete(hub,source_present);assert(!hub.select_activity(0,begin));
     if(!source_present){
-        assert(steps.actions.size()==6&&steps.actions.back().kind==m::OwnedIntentKind::switch_input&&steps.actions.back().input==3&&hub.snapshot().current_activity==-1);
+        assert(steps.actions.size()==6&&steps.actions.back().kind==m::OwnedIntentKind::switch_input&&steps.actions.back().input==3&&hub.snapshot().current_activity==0);
         steps.complete(hub);assert(!hub.select_activity(0,begin));
     }
     assert(hub.snapshot().current_activity==0&&steps.actions.back().kind==m::OwnedIntentKind::query_audio);
