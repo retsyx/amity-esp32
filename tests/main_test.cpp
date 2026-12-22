@@ -15,6 +15,7 @@
 #include "seams.hpp"
 // Declares vTaskDelete before the hook below redefines its calls.
 #include "freertos/task.h"
+#include "driver/gpio.h"
 
 namespace {
 // Runs as a task deletes itself, before the deletion.
@@ -23,6 +24,11 @@ void deleting_task();
 // vTaskDelete never returns on the target, so the locals of the frame that
 // calls it are never destroyed. The hook observes them at that point.
 #define vTaskDelete(task) (deleting_task(), vTaskDelete(task))
+// A GPIO of the fixed test wiring that a scenario makes unusable.
+static int unusable_gpio = -1;
+static bool usable_output(int gpio) { return gpio != unusable_gpio && GPIO_IS_VALID_OUTPUT_GPIO(gpio); }
+#undef GPIO_IS_VALID_OUTPUT_GPIO
+#define GPIO_IS_VALID_OUTPUT_GPIO(gpio) usable_output(gpio)
 #include "main.cpp"
 #undef vTaskDelete
 
@@ -165,6 +171,11 @@ struct Board {
     std::vector<bool> controller, authority, loads;
     esp_err_t load = ESP_OK;
     esp_err_t activation = ESP_OK;
+    // How many HDMI starts fail, the profile of each start, and the adapters
+    // the consortium learns.
+    unsigned hdmi_failures = 0;
+    std::vector<cec::BoardProfile> hdmi_starts;
+    uint8_t adapters = 0xf;
     // The saved configuration web_admin::load installs in the hub.
     config_store::ConfigurationSnapshot configuration;
     amity::Snapshot snapshot;
@@ -418,7 +429,8 @@ void install_boot() {
     install<&amity::HubService::start>([](amity::HubService &, const cec::BoardProfile &profile,
                                           const std::array<uint16_t, amity::max_tentacles> &) {
         CHECK(profile.id == amity::board_profile.id);
-        return ESP_OK;
+        board.hdmi_starts.push_back(profile);
+        return board.hdmi_starts.size() > board.hdmi_failures ? ESP_OK : ESP_FAIL;
     });
     install<&device_settings::adapter_defaults>([] { return device_settings::AdapterDefaults{}; });
     install<&system_services::adapter_settings::install>([](amity::SystemControl &control) { CHECK(&control == &hub); });
@@ -480,7 +492,7 @@ void install_boot() {
     });
     install<&amity::network_diagnostics::start>([] {});
     install<&amity::consortium::runtime_set_hardware_profile>([](uint8_t supported, uint8_t mask) {
-        CHECK(supported == amity::board_profile.tentacle_count && mask == 1);
+        CHECK(supported == amity::board_profile.tentacle_count && mask == board.adapters);
         return ESP_OK;
     });
     install<&amity::consortium::runtime_start>([](model::ConsortiumId group, model::OctopusId local, model::BootId boot,
@@ -827,6 +839,36 @@ void boot_original_without_authority() {
     board.status.authority_ready = false;
     app_main();
     CHECK(!original_interfaces_enabled.load() && tasks_named("remote_input").empty() && !registered.ip_events);
+}
+
+// HDMI control that cannot start leaves every CEC wire and the button alone,
+// says so, and keeps the administration available.
+void check_boot_without_hdmi() {
+    const auto &profile = board.hdmi_starts.back();
+    CHECK(profile.tentacle_count == amity::board_profile.tentacle_count && profile.reset_button == -1);
+    for (const auto &wire : profile.ports) CHECK(wire.gpio == -1);
+    CHECK(hub.hardware_error().find("HDMI control could not start.") == 0);
+    CHECK(original_interfaces_enabled.load() && count("web_admin::start") == 1);
+}
+void boot_original_invalid_pins() {
+    install_boot();
+    install_interfaces();
+    original();
+    unusable_gpio = amity::board_profile.ports[7].gpio;
+    board.adapters = 0;
+    app_main();
+    CHECK(board.hdmi_starts.size() == 1 && count("device_settings::start_reset_button") == 0);
+    check_boot_without_hdmi();
+}
+void boot_original_hdmi_start_fails() {
+    install_boot();
+    install_interfaces();
+    original();
+    board.hdmi_failures = 1;
+    board.adapters = 0;
+    app_main();
+    CHECK(board.hdmi_starts.size() == 2 && board.hdmi_starts[0].ports[7].gpio == amity::board_profile.ports[7].gpio);
+    check_boot_without_hdmi();
 }
 
 // Retirement: the hub's fence, HTTPS, the administration service, Matter's
@@ -2152,6 +2194,8 @@ int main(int argc, char **argv) {
         {"boot-original-without-consortium", boot_original_without_consortium},
         {"boot-original-unreadable", boot_original_unreadable},
         {"boot-original-without-authority", boot_original_without_authority},
+        {"boot-original-invalid-pins", boot_original_invalid_pins},
+        {"boot-original-hdmi-start-fails", boot_original_hdmi_start_fails},
         {"retire-headless", retire_headless},
         {"retire-published", retire_published},
         {"retire-fence-fails", retire_fence_fails},

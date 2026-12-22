@@ -41,7 +41,8 @@ set(main_libs main_host_sources main_sdk_seams main_web_admin_seams main_system_
 if(AMITY_TEST_TIER STREQUAL standalone)
     set(main_scenarios
         boot-unclaimed boot-member boot-original boot-original-unnamed-responder boot-original-without-consortium
-        boot-original-unreadable boot-original-without-authority
+        boot-original-unreadable boot-original-without-authority boot-original-invalid-pins
+        boot-original-hdmi-start-fails
         retire-headless retire-published retire-fence-fails retire-web-fails retire-matter-fails retire-homekit-fails
         retire-errors-ranked retire-later-errors-ranked retire-mdns-removal-fails retire-unregistered retire-in-flight
         setup-button-matter setup-button-add

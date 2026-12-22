@@ -121,8 +121,8 @@ private:
 // The caller owns storage and activation.
 bool initialize_configuration(model::ConsortiumId, model::OctopusId, uint8_t supported_tentacles,
     Configuration&, std::string& error);
-// A compiled carrier can add stable connector capacity without approving or
-// persisting equipment availability.
+// Raise the saved adapter capacity to the running firmware's, without approving
+// or persisting equipment availability.
 bool reconcile_hardware_profile(Configuration&, model::OctopusId, uint8_t capacity,
     bool& changed, std::string& error);
 

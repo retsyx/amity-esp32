@@ -7,9 +7,17 @@
  */
 
 #pragma once
-// The Amity build's values that main/main.cpp reads, with the default board
-// profile. The two settings that app_main tests with #if,
+// The Amity build's values that main/main.cpp reads. The two settings that app_main tests with #if,
 // CONFIG_SPIRAM_USE_MALLOC and CONFIG_AMITY_PRODUCTION_UPDATES, come from each
 // test build's definitions instead: main_test builds once with neither and once
 // with both.
 #define CONFIG_LWIP_IPV6_NUM_ADDRESSES 6
+#define CONFIG_AMITY_BOARD_RESET_GPIO 4
+#define CONFIG_AMITY_TENTACLE0_FRONT_GPIO 1
+#define CONFIG_AMITY_TENTACLE0_BACK_GPIO 2
+#define CONFIG_AMITY_TENTACLE1_FRONT_GPIO 5
+#define CONFIG_AMITY_TENTACLE1_BACK_GPIO 6
+#define CONFIG_AMITY_TENTACLE2_FRONT_GPIO 7
+#define CONFIG_AMITY_TENTACLE2_BACK_GPIO 8
+#define CONFIG_AMITY_TENTACLE3_FRONT_GPIO 9
+#define CONFIG_AMITY_TENTACLE3_BACK_GPIO 44

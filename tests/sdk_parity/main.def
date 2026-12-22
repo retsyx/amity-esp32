@@ -12,6 +12,15 @@
 // headers: sdkconfig.h esp_event.h esp_netif.h esp_wifi.h mdns.h driver/gpio.h
 // target: main/main.cpp
 AMITY_PARITY(lwip_ipv6_addresses, CONFIG_LWIP_IPV6_NUM_ADDRESSES)
+AMITY_PARITY(board_reset_gpio, CONFIG_AMITY_BOARD_RESET_GPIO)
+AMITY_PARITY(tentacle0_front_gpio, CONFIG_AMITY_TENTACLE0_FRONT_GPIO)
+AMITY_PARITY(tentacle0_back_gpio, CONFIG_AMITY_TENTACLE0_BACK_GPIO)
+AMITY_PARITY(tentacle1_front_gpio, CONFIG_AMITY_TENTACLE1_FRONT_GPIO)
+AMITY_PARITY(tentacle1_back_gpio, CONFIG_AMITY_TENTACLE1_BACK_GPIO)
+AMITY_PARITY(tentacle2_front_gpio, CONFIG_AMITY_TENTACLE2_FRONT_GPIO)
+AMITY_PARITY(tentacle2_back_gpio, CONFIG_AMITY_TENTACLE2_BACK_GPIO)
+AMITY_PARITY(tentacle3_front_gpio, CONFIG_AMITY_TENTACLE3_FRONT_GPIO)
+AMITY_PARITY(tentacle3_back_gpio, CONFIG_AMITY_TENTACLE3_BACK_GPIO)
 
 AMITY_PARITY(event_any_id, ESP_EVENT_ANY_ID)
 AMITY_PARITY(ip_event_sta_got_ip, IP_EVENT_STA_GOT_IP)

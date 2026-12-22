@@ -1669,8 +1669,8 @@ functions need no report-writing code.
 
 From the Pi's repository root, `./cec-harness/run-suite RESULTS IMAGES [--no-soak]`
 runs the full suite. IMAGES holds `amity-partition.bin` (image A),
-`amity-update-B.bin` and `amity-update-C.bin`: three distinct development-4T
-images built from one source. The suite holds the bench lock
+`amity-update-B.bin` and `amity-update-C.bin`: three distinct images built
+from one source. The suite holds the bench lock
 `test-results/functional/amity-bench.lock`, flashes A onto every DUT, then runs
 in order: CEC responder clearing, factory reset of every DUT, `enrollment`,
 `ble_keyboard`, `all` with the upgrade to B, `consortium_four_duts_main4` with

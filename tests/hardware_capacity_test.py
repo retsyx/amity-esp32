@@ -15,8 +15,7 @@ def capacity(header):
 
 
 def check_kconfig(maximum, source):
-    profiles = re.findall(r'AMITY_BOARD_DEVELOPMENT_([0-9]+)T\b', source)
-    assert profiles and all(int(count) == maximum for count in profiles), 'Development profile capacity differs'
+    assert not re.search(r'^\s*(choice|if)\b', source, re.M), 'Every board runs the same build'
     menus = [(int(label), int(slot)) for label, slot in re.findall(
         r'^menu "HDMI adapter ([0-9]+) \(stable connector ([0-9]+)\)"$', source, re.M)]
     assert menus == [(slot + 1, slot) for slot in range(maximum)], 'Connector menus differ'
@@ -24,14 +23,11 @@ def check_kconfig(maximum, source):
     fields = re.findall(r'^config (AMITY_TENTACLE[0-9]+_[A-Z_]+)$', source, re.M)
     assert len(fields) == len(expected) and set(fields) == expected, 'Connector GPIO fields differ'
     assert all(int(slot) < maximum for slot in re.findall(r'AMITY_TENTACLE([0-9]+)_', source)), 'Out-of-range connector reference'
-    assert re.search(r'^\s*default AMITY_BOARD_LEGACY_1T\s*$', source, re.M), 'Default board must retain one adapter'
 
 
 def check_tooling(maximum, tooling):
     assert tooling['MAX_TENTACLES'] == maximum and tooling['MAX_CEC_PORTS'] == 2 * maximum, 'Release tooling capacity differs'
-    assert tooling['LEGACY'] == 'esp32s3-legacy-1t-v1', 'Legacy profile identity differs'
-    assert tooling['DEVELOPMENT'] == f'esp32s3-development-{maximum}t-v1', 'Development profile identity differs'
-    assert tooling['BOARD_FLAGS'] == ('AMITY_BOARD_LEGACY_1T', f'AMITY_BOARD_DEVELOPMENT_{maximum}T'), 'Board flags differ'
+    assert tooling['PROFILE'] == f'esp32s3-development-{maximum}t-v1', 'Profile identity differs'
 
 
 class HardwareCapacityTest(unittest.TestCase):
@@ -45,6 +41,17 @@ class HardwareCapacityTest(unittest.TestCase):
     def test_production_sources_agree(self):
         check_kconfig(self.maximum, self.kconfig)
         check_tooling(self.maximum, self.tooling)
+
+    def test_ordinary_build_keeps_the_identity_of_installed_boards(self):
+        # An installed board refuses an update whose identity differs from its
+        # own, so a changed default pin or name leaves it needing a USB install.
+        pins = dict(re.findall(r'^config (AMITY_\w+_GPIO)\n(?:    .*\n)*?    default (\S+)$', self.kconfig, re.M))
+        self.assertEqual(len(pins), 2 * self.maximum + 1)
+        self.assertEqual(self.tooling['default_config'](), pins)
+        self.assertEqual(self.tooling['identity'](self.tooling['descriptor'](pins)),
+                         ('esp32s3-development-4t-v1', '88f260b0368b703f60c87d93289f8f193a6b0e8c100b2ac4378bc6ecfdcda9a0'))
+        defaults = (ROOT / 'sdkconfig.defaults').read_text()
+        self.assertNotRegex(defaults, r'CONFIG_AMITY_(BOARD|TENTACLE)', 'main/Kconfig.projbuild holds the board pins')
 
 
 if __name__ == '__main__':

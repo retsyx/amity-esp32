@@ -120,25 +120,31 @@ static void parallel_line_tests() {
 static bool valid_gpio(int gpio) { return gpio >= 0 && gpio <= 48 && gpio != 46; }
 static void profile_tests() {
     using E = cec::ProfileError;
-    auto p = cec::legacy_board2_profile;
-    assert(cec::validate_board_profile(p, valid_gpio) == E::None);
-    assert(cec::validate_board_profile(cec::legacy_buttonless_profile, valid_gpio) == E::None);
-    p.ports[1].gpio = 1; assert(cec::validate_board_profile(p, valid_gpio) == E::DuplicateGpio);
-    p = cec::legacy_board2_profile; p.ports[1].side = cec::Side::Front;
+    const cec::BoardProfile board{cec::BoardProfileId::Development4Tentacle, 1, 4,
+        {{0, cec::Side::Front, 1}, {0, cec::Side::Back, 2}, {1, cec::Side::Front, -1}, {1, cec::Side::Back, -1},
+         {2, cec::Side::Front, -1}, {2, cec::Side::Back, -1}, {3, cec::Side::Front, -1}, {3, cec::Side::Back, -1}}, 4, -1};
+    auto p = board;
+    assert(cec::validate_board_profile(p, valid_gpio, nullptr, 0, valid_gpio) == E::None);
+    assert(cec::validate_board_profile(p, valid_gpio) == E::InvalidGpio); // The button needs a usable input.
+    p.reset_button = -1; assert(cec::validate_board_profile(p, valid_gpio) == E::None);
+    p = board; p.ports[1].gpio = 1; assert(cec::validate_board_profile(p, valid_gpio) == E::DuplicateGpio);
+    p = board; p.ports[1].side = cec::Side::Front;
     assert(cec::validate_board_profile(p, valid_gpio) == E::InvalidConnector);
-    p = cec::legacy_board2_profile; p.ports[1].gpio = 46;
+    p = board; p.ports[1].gpio = 46;
     assert(cec::validate_board_profile(p, valid_gpio) == E::InvalidGpio);
-    p = cec::legacy_board2_profile; p.ports[1].gpio = 4;
+    p = board; p.ports[1].gpio = 4;
     assert(cec::validate_board_profile(p, valid_gpio) == E::PeripheralConflict);
-    p = cec::legacy_board2_profile; const int reserved[] = {2};
+    p = board; const int reserved[] = {2};
     assert(cec::validate_board_profile(p, valid_gpio, reserved, 1) == E::PeripheralConflict);
     const int button_reserved[] = {4};
     assert(cec::validate_board_profile(p, valid_gpio, button_reserved, 1) == E::PeripheralConflict);
     p.revision = 2; assert(cec::validate_board_profile(p, valid_gpio) == E::Unsupported);
-    p = cec::legacy_board2_profile; p.tentacle_count = 0;
+    p = board; p.id = static_cast<cec::BoardProfileId>(1);
+    assert(cec::validate_board_profile(p, valid_gpio, nullptr, 0, valid_gpio) == E::Unsupported);
+    p = board; p.tentacle_count = 1;
+    assert(cec::validate_board_profile(p, valid_gpio, nullptr, 0, valid_gpio) == E::Unsupported);
+    p.tentacle_count = 0;
     assert(cec::validate_board_profile(p, valid_gpio) == E::InvalidCount);
-    p = cec::legacy_board2_profile; p.ports[1].gpio = 3;
-    assert(cec::validate_board_profile(p, valid_gpio) == E::Unsupported);
     cec::BoardProfile development{cec::BoardProfileId::Development4Tentacle,1,4,{},-1,-1};
     auto oversized=development;oversized.tentacle_count=5;
     assert(cec::validate_board_profile(oversized,valid_gpio)==E::InvalidCount);

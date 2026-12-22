@@ -44,7 +44,7 @@ For a new board, use the provisioning tool to prepare a firmware image and setup
 ### Download
 
 1. Go to the latest [Amity Release](https://github.com/retsyx/amity-esp32/releases/latest).
-2. From the release's **Assets**, download `amity-firmware.zip` and the setup-tool ZIP for your computer:
+2. From the release's **Assets**, download `amity-firmware.zip` and the setup-tool ZIP for your computer. The same firmware runs on every Amity board.
 
    | Computer | Setup tool |
    |---|---|
@@ -252,10 +252,9 @@ The backup contains activities and device-specific control settings. It does not
 
 Note: Downgrades are unsupported.
 
-1. Download  `amity-firmware.zip` from the latest [Amity Release](https://github.com/retsyx/amity-esp32/releases/latest).
-2. Unzip `amity-firmware.zip`. The update binary in is `amity-update.bin`.
-3. In the admin page, open the `Advanced` tab and press the `Update firmware` button. Select the downloaded `amity-update.bin` file and confirm the installation.
-4. Keep all Amities powered as the update progresses. Once the update is complete, all Amities will restart together.
+1. Download `amity-update.bin` from the latest [Amity Release](https://github.com/retsyx/amity-esp32/releases/latest). The same file updates every Amity board.
+2. In the admin page, open the `Advanced` tab and press the `Update firmware` button. Select the downloaded `amity-update.bin` file and confirm the installation.
+3. Keep all Amities powered as the update progresses. Once the update is complete, all Amities will restart together.
 
 ### Factory Reset
 

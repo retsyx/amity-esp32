@@ -16,21 +16,21 @@ with tempfile.TemporaryDirectory() as directory:
     der=profile.publisher_der(public)
     config,evidence=profile.prepare(der,'/offline-separate-native-rsa3072.pem',path/'prepared')
     assert evidence['profile_valid'] and not evidence['production_qualified'] and not evidence['device_mutations']
+    assert (evidence['hardware_profile'],evidence['hardware_mapping_sha256'])==profile.identity(profile.descriptor(profile.default_config()))
     table=profile.partitions(config.parent/'partitions.production.csv');values=profile.read_config(config)
     assert table['amity_factory']['encrypted'] and not table['amity_cfg']['encrypted']
     for name in profile.REQUIRED:
         changed=dict(values);changed[name]='n';assert not profile.audit(changed,table,der)['profile_valid'],name
     changed=dict(values);changed['AMITY_RELEASE_PUBLIC_KEY_DER_HEX']='"00"';assert not profile.audit(changed,table,der)['profile_valid']
     assert not profile.audit(values,profile.partitions(ROOT/'partitions.csv'),der)['profile_valid']
-    changed=dict(values);changed.pop('AMITY_BOARD_LEGACY_1T');assert not profile.audit(changed,table,der)['profile_valid']
-    changed=dict(values);changed['AMITY_BOARD_DEVELOPMENT_4T']='y';assert not profile.audit(changed,table,der)['profile_valid']
-    board={'AMITY_BOARD_LEGACY_1T':'n','AMITY_BOARD_DEVELOPMENT_4T':'y','AMITY_BOARD_RESET_GPIO':'-1'}
+    changed=dict(values);changed.pop('AMITY_BOARD_RESET_GPIO');assert not profile.audit(changed,table,der)['profile_valid']
+    board={'AMITY_BOARD_RESET_GPIO':'-1'}
     for slot in range(4):
         for name in ('FRONT_GPIO','BACK_GPIO'):board[f'AMITY_TENTACLE{slot}_{name}']='-1'
-    development,evidence=profile.prepare(der,'/offline-separate-native-rsa3072.pem',path/'development',board)
+    custom,evidence=profile.prepare(der,'/offline-separate-native-rsa3072.pem',path/'custom',board)
     assert evidence['profile_valid'] and evidence['hardware_profile']=='esp32s3-development-4t-v1' and len(evidence['hardware_mapping_sha256'])==64
     assert not evidence['production_qualified'] and not evidence['device_mutations']
-    invalid=profile.read_config(development);invalid['AMITY_BOARD_RESET_GPIO']='19';assert not profile.audit(invalid,table,der)['profile_valid']
+    invalid=profile.read_config(custom);invalid['AMITY_BOARD_RESET_GPIO']='19';assert not profile.audit(invalid,table,der)['profile_valid']
     changed=dict(values);changed['SECURE_BOOT_ALLOW_JTAG']='y';assert not profile.audit(changed,table,der)['profile_valid']
     subprocess.run(['openssl','genpkey','-algorithm','EC','-pkeyopt','ec_paramgen_curve:P-384','-out',str(key)],check=True,capture_output=True)
     subprocess.run(['openssl','pkey','-in',str(key),'-pubout','-out',str(public)],check=True,capture_output=True)

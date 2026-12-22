@@ -8,11 +8,11 @@ import re
 _limits_header = Path(__file__).resolve().parents[1] / 'components/amity_system/include/amity/hardware_limits.hpp'
 MAX_TENTACLES = int(re.search(r'^#define AMITY_MAX_TENTACLES ([1-9][0-9]*)$', _limits_header.read_text(), re.MULTILINE)[1])
 MAX_CEC_PORTS = 2 * MAX_TENTACLES
-LEGACY = 'esp32s3-legacy-1t-v1'
-DEVELOPMENT = f'esp32s3-development-{MAX_TENTACLES}t-v1'
+# Installed boards accept only updates that carry this exact name and the digest
+# of the pin mapping below. Changing either needs a USB installation.
+PROFILE = f'esp32s3-development-{MAX_TENTACLES}t-v1'
 START = b'AMITY_HARDWARE_BEGIN_V1\n'
 END = b'AMITY_HARDWARE_END_V1\n'
-BOARD_FLAGS = ('AMITY_BOARD_LEGACY_1T', f'AMITY_BOARD_DEVELOPMENT_{MAX_TENTACLES}T')
 
 
 def read_config(path):
@@ -33,6 +33,12 @@ def read_config(path):
     return result
 
 
+def default_config():
+    """The board pins of an ordinary build, as main/Kconfig.projbuild sets them."""
+    source = (Path(__file__).resolve().parents[1] / 'main/Kconfig.projbuild').read_text()
+    return dict(re.findall(r'^config (AMITY_\w+_GPIO)\n(?:    (?!default ).*\n)*    default (-?[0-9]+)$', source, re.MULTILINE))
+
+
 def integer(value):
     if not isinstance(value, str) or not re.fullmatch(r'-1|0|[1-9][0-9]*', value):
         raise ValueError('GPIO identity requires canonical integer values')
@@ -42,21 +48,9 @@ def integer(value):
     return number
 
 
-def boolean(value):
-    if value not in ('y', 'n', '1', '0', None):
-        raise ValueError('GPIO identity requires boolean board settings')
-    return int(value in ('y', '1'))
-
-
 def descriptor(config):
-    legacy, development = (boolean(config.get(key)) for key in BOARD_FLAGS)
-    if legacy + development != 1:
-        raise ValueError('Select exactly one explicit SDK board profile')
-    if legacy:
-        return START + (f'profile={LEGACY}\nrevision=1\ncapacity=1\nreset=4\nstatus=-1\n'
-                        'slot0=1,2\n').encode() + END
     reset = integer(config.get('AMITY_BOARD_RESET_GPIO'))
-    lines = [f'profile={DEVELOPMENT}', 'revision=1', f'capacity={MAX_TENTACLES}', f'reset={reset}', 'status=-1']
+    lines = [f'profile={PROFILE}', 'revision=1', f'capacity={MAX_TENTACLES}', f'reset={reset}', 'status=-1']
     assigned = [] if reset < 0 else [reset]
     forbidden = {0, 3, 19, 20, 45, 46, *range(22, 38)}
     for slot in range(MAX_TENTACLES):
@@ -82,22 +76,18 @@ def identity(raw):
         raise ValueError('Malformed hardware descriptor') from error
     if len(values) != len(lines) or values.get('revision') != '1' or values.get('status') != '-1':
         raise ValueError('Duplicate or unsupported hardware descriptor fields')
-    profile = values.get('profile')
-    if profile == LEGACY:
-        config = {BOARD_FLAGS[0]: 'y', BOARD_FLAGS[1]: 'n'}
-    elif profile == DEVELOPMENT and values.get('capacity') == str(MAX_TENTACLES):
-        config = {BOARD_FLAGS[0]: 'n', BOARD_FLAGS[1]: 'y', 'AMITY_BOARD_RESET_GPIO': values.get('reset')}
-        for slot in range(MAX_TENTACLES):
-            items = values.get(f'slot{slot}', '').split(',')
-            if len(items) != 2:
-                raise ValueError('Malformed hardware slot descriptor')
-            for name, value in zip(('FRONT_GPIO', 'BACK_GPIO'), items):
-                config[f'AMITY_TENTACLE{slot}_' + name] = value
-    else:
+    if values.get('profile') != PROFILE or values.get('capacity') != str(MAX_TENTACLES):
         raise ValueError('Unknown hardware profile')
+    config = {'AMITY_BOARD_RESET_GPIO': values.get('reset')}
+    for slot in range(MAX_TENTACLES):
+        items = values.get(f'slot{slot}', '').split(',')
+        if len(items) != 2:
+            raise ValueError('Malformed hardware slot descriptor')
+        for name, value in zip(('FRONT_GPIO', 'BACK_GPIO'), items):
+            config[f'AMITY_TENTACLE{slot}_' + name] = value
     if descriptor(config) != raw:
         raise ValueError('Hardware descriptor is not the exact closed canonical profile')
-    return profile, hashlib.sha256(raw).hexdigest() if profile == DEVELOPMENT else ''
+    return PROFILE, hashlib.sha256(raw).hexdigest()
 
 
 def image_identity(data, config=None):

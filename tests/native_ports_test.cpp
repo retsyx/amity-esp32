@@ -14,7 +14,7 @@ static void adapter_settings_owner_tests() {
     auto deadline = [] { return uint64_t(fixture_time) / 1000 + 5000; };
     {
         LocalHubService owner; setup(owner);
-        assert(owner.start(cec::legacy_buttonless_profile, std::array<uint16_t,4>{{0x2000,0x3000,0x4000,0x5000}}) == ESP_OK);
+        assert(owner.start(fixture_profile(1,2), std::array<uint16_t,4>{{0x2000,0x3000,0x4000,0x5000}}) == ESP_OK);
         assert(owner.bind_owned_controller(live_id<OctopusId>(2),1,boot)==ESP_OK);fixture_finish_discovery(owner);
         const auto initial = owner.snapshot();
         const auto slots = owner.adapter_runtime_snapshot(); assert(slots.size() == 4);
@@ -41,8 +41,7 @@ static void adapter_settings_owner_tests() {
         assert(owner.commit_adapter_settings(boot, {{4,0x6000}}, deadline(), [&]{++writes;return ESP_OK;}) == ESP_ERR_INVALID_ARG);
         assert(owner.commit_adapter_settings(boot, {{0,0x6000},{0,0x5000}}, deadline(), [&]{++writes;return ESP_OK;}) == ESP_ERR_INVALID_ARG);
     }
-    auto sparse = cec::legacy_buttonless_profile; sparse.id = cec::BoardProfileId::Development4Tentacle; sparse.tentacle_count = 4;
-    for(unsigned i=0;i<8;++i)sparse.ports[i]={static_cast<uint8_t>(i/2),i%2?cec::Side::Back:cec::Side::Front,-1};
+    auto sparse = fixture_profile(-1,-1);
     {
         LocalHubService owner; setup(owner); assert(fixture_start(owner,sparse)==ESP_OK);assert(owner.bind_owned_controller(live_id<OctopusId>(2),1,boot)==ESP_OK);run_idle(2);
         for(const auto& slot:owner.adapter_runtime_snapshot())assert(!slot.configured&&!slot.effective_front_physical);
@@ -137,10 +136,10 @@ static void passive_start_can_become_main() {
     }));
     fixture_tick=100000;
 }
-// The development carrier's four configured adapters. Only adapter 0 has an
-// HDMI adapter attached. Lines 1-3 never go high: every poll there ends at the
-// CEC engine's line timeout, no address is claimed, and between scans those
-// adapters keep repeating claim-only cycles.
+// Only adapter 0 has an HDMI adapter attached, as on a single adapter board.
+// Lines 1-3 never go high: every poll there ends at the CEC engine's line
+// timeout, no address is claimed, and between scans those adapters keep
+// repeating claim-only cycles.
 static const int carrier_gpios[8]={1,2,5,6,7,8,9,44};
 static void start_carrier(amity::HubService& owner){
     fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;

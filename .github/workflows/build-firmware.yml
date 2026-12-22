@@ -112,27 +112,11 @@ jobs:
         run: sh tests/run_host_tests.sh standalone
 
   build:
-    name: ${{ matrix.title }}
+    name: ESP32-S3 firmware
     # Branch pushes cover pull requests from this repository; only forks need the PR run.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # The default board profile produces the main release assets.
-          - board: default
-            title: ESP32-S3 firmware
-            ccache: ccache
-          # The functional test bench's four-adapter development carrier.
-          # Releases also attach its firmware (release-firmware.yml).
-          - board: development-4t
-            title: ESP32-S3 firmware (development 4T)
-            ccache: ccache-development-4t
-            sdkconfig: sdkconfig.development-4t
-            hardware_profile: esp32s3-development-4t-v1
-            hardware_mapping: 88f260b0368b703f60c87d93289f8f193a6b0e8c100b2ac4378bc6ecfdcda9a0
     defaults:
       run:
         shell: bash
@@ -167,7 +151,7 @@ jobs:
           cache-dependency-path: amity-provision/go.sum
 
       - name: Validate release version
-        if: matrix.board == 'default' && inputs.release_tag != ''
+        if: inputs.release_tag != ''
         run: python3 tools/release_version.py "$RELEASE_TAG"
 
       - name: Read pinned SDK commits
@@ -245,24 +229,17 @@ jobs:
             .cache/espressif
           key: ${{ steps.sdk-cache.outputs.cache-primary-key }}
 
-      # Each board profile keeps its own compiler cache.
       - name: Restore compiler cache
         uses: actions/cache/restore@v6
         with:
           path: .cache/ccache
-          key: ${{ matrix.ccache }}-${{ runner.os }}-${{ hashFiles('SDK_VERSIONS.txt') }}-${{ github.sha }}
-          restore-keys: ${{ matrix.ccache }}-${{ runner.os }}-${{ hashFiles('SDK_VERSIONS.txt') }}-
+          key: ccache-${{ runner.os }}-${{ hashFiles('SDK_VERSIONS.txt') }}-${{ github.sha }}
+          restore-keys: ccache-${{ runner.os }}-${{ hashFiles('SDK_VERSIONS.txt') }}-
 
       - name: Build firmware and provisioning package
-        env:
-          BOARD_DEFAULTS: ${{ matrix.sdkconfig }}
         run: |
           source tools/env.sh
-          if [[ -n "$BOARD_DEFAULTS" ]]; then
-            idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;$BOARD_DEFAULTS" set-target esp32s3
-          else
-            idf.py set-target esp32s3
-          fi
+          idf.py set-target esp32s3
           idf.py build provisioning-package
           ccache --show-stats
 
@@ -272,26 +249,22 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .cache/ccache
-          key: ${{ matrix.ccache }}-${{ runner.os }}-${{ hashFiles('SDK_VERSIONS.txt') }}-${{ github.sha }}
+          key: ccache-${{ runner.os }}-${{ hashFiles('SDK_VERSIONS.txt') }}-${{ github.sha }}
 
       # The rest of the host tests read the pinned SDK, managed components or
       # the generated build configuration; the host-tests job runs the others.
       - name: Run host tests that need the SDK
-        if: matrix.board == 'default'
         run: |
           source tools/env.sh
           sh tests/run_host_tests.sh sdk
 
       - name: Build provisioner release packages
-        if: matrix.board == 'default'
         run: python3 amity-provision/build_release.py
 
       - name: Prepare downloadable release assets
-        if: matrix.board == 'default'
         run: python3 tools/release_assets.py
 
       - name: Upload build artifacts
-        if: matrix.board == 'default'
         uses: actions/upload-artifact@v7
         with:
           name: amity-esp32-${{ github.sha }}
@@ -299,44 +272,17 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      # A wrong board selection must fail here, not on the bench.
-      - name: Check and stage development board firmware
-        if: matrix.board == 'development-4t'
-        env:
-          HARDWARE_PROFILE: ${{ matrix.hardware_profile }}
-          HARDWARE_MAPPING: ${{ matrix.hardware_mapping }}
-        run: |
-          jq -e --arg profile "$HARDWARE_PROFILE" --arg mapping "$HARDWARE_MAPPING" \
-            '.hardware_profiles == [$profile] and .hardware_mapping_sha256 == $mapping' build/amity.release.json
-          mkdir -p build/development-4t
-          cp build/amity-partition.bin build/amity-update.bin build/amity.release.json build/amity-firmware.zip \
-            build/amity.bin build/amity.elf build/amity.map build/development-4t/
-          if [[ -f build/amity.release.sig ]]; then
-            cp build/amity.release.sig build/development-4t/
-          fi
-
-      - name: Upload development board build artifacts
-        if: matrix.board == 'development-4t'
-        uses: actions/upload-artifact@v7
-        with:
-          name: amity-esp32-development-4t-${{ github.sha }}
-          path: build/development-4t/*
-          if-no-files-found: error
-          retention-days: 14
-
       # Upgrade scenarios need bundles that differ from the flashed image A.
       # Recompiling the app descriptor gives B and C new build times.
       - name: Build bench upgrade images
-        if: matrix.board == 'development-4t' && inputs.bench_images
+        if: inputs.bench_images
         env:
-          HARDWARE_PROFILE: ${{ matrix.hardware_profile }}
-          HARDWARE_MAPPING: ${{ matrix.hardware_mapping }}
           CCACHE_DISABLE: '1'
         run: |
           source tools/env.sh
           descriptor=build/esp-idf/esp_app_format/CMakeFiles/__idf_esp_app_format.dir/esp_app_desc.c.obj
           mkdir -p build/bench
-          cp build/development-4t/amity-partition.bin build/bench/
+          cp build/amity-partition.bin build/bench/
           hashes=("$(sha256sum < build/amity.bin)")
           for image in B C; do
             if [[ ! -f "$descriptor" ]]; then
@@ -345,8 +291,6 @@ jobs:
             fi
             touch -t 200001010000 "$descriptor"
             idf.py build
-            jq -e --arg profile "$HARDWARE_PROFILE" --arg mapping "$HARDWARE_MAPPING" \
-              '.hardware_profiles == [$profile] and .hardware_mapping_sha256 == $mapping' build/amity.release.json
             hashes+=("$(sha256sum < build/amity.bin)")
             cp build/amity-update.bin "build/bench/amity-update-$image.bin"
           done
@@ -357,7 +301,7 @@ jobs:
           fi
 
       - name: Upload bench firmware
-        if: matrix.board == 'development-4t' && inputs.bench_images
+        if: inputs.bench_images
         uses: actions/upload-artifact@v7
         with:
           name: amity-bench-firmware-${{ github.sha }}

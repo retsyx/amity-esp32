@@ -39,8 +39,7 @@ def manifest(image,signing_key_id='',sdkconfig=None):
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,96}',release_id):raise ValueError('Application version cannot form a release identifier')
     value=dict(format=1,release_id=release_id,firmware_version=version,
         image_bytes=str(len(data)),image_sha256=digest,image_elf_sha256=data[176:208].hex(),
-        hardware_profiles=[hardware],signing_key_id=signing_key_id)
-    if mapping:value['hardware_mapping_sha256']=mapping
+        hardware_profiles=[hardware],hardware_mapping_sha256=mapping,signing_key_id=signing_key_id)
     return value
 
 def main():

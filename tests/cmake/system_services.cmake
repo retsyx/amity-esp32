@@ -55,10 +55,18 @@ if(AMITY_TEST_TIER STREQUAL standalone)
     amity_command_test(release_manifest_fixture "${PYTHON3}" -S "${T}/release_manifest_fixture.py"
         "${CMAKE_BINARY_DIR}/release-manifest.json")
     set_tests_properties(release_manifest_fixture PROPERTIES FIXTURES_SETUP release_manifest)
+    # An ordinary build's board pins. The fixture's hardware identity comes
+    # from main/Kconfig.projbuild, so these must match its defaults.
+    set(board_pins CONFIG_AMITY_BOARD_RESET_GPIO=4
+        CONFIG_AMITY_TENTACLE0_FRONT_GPIO=1 CONFIG_AMITY_TENTACLE0_BACK_GPIO=2
+        CONFIG_AMITY_TENTACLE1_FRONT_GPIO=5 CONFIG_AMITY_TENTACLE1_BACK_GPIO=6
+        CONFIG_AMITY_TENTACLE2_FRONT_GPIO=7 CONFIG_AMITY_TENTACLE2_BACK_GPIO=8
+        CONFIG_AMITY_TENTACLE3_FRONT_GPIO=9 CONFIG_AMITY_TENTACLE3_BACK_GPIO=44)
     amity_test(release_manifest_test
         SOURCES "${C}/system_services/release_manifest.cpp" "${T}/release_manifest_test.cpp"
         INCLUDES "${C}/consortium/include" "${C}/amity_system/include" "${C}/system_services/include"
-        LIBS amity_model amity_consortium
+        LIBS amity_model amity_consortium OpenSSL::Crypto
+        DEFINES ${board_pins}
         ARGS "${CMAKE_BINARY_DIR}/release-manifest.json"
         FIXTURES release_manifest)
     amity_test(cohort_update_test
@@ -67,6 +75,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES "${T}/cohort_fakes" "${T}/cec_hub_fakes" "${T}/reset_fakes" "${C}/consortium/include"
             "${C}/amity_system/include" "${C}/config_store/include" "${C}/system_services/include"
         LIBS amity_model amity_consortium OpenSSL::Crypto
+        DEFINES ${board_pins}
         ARGS "${CMAKE_BINARY_DIR}/release-manifest.json"
         FIXTURES release_manifest)
     amity_test(firmware_maintenance_test

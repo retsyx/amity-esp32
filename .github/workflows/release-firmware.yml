@@ -45,17 +45,6 @@ jobs:
           name: amity-esp32-${{ github.sha }}
           path: dist
 
-      - name: Download development board build artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: amity-esp32-development-4t-${{ github.sha }}
-          path: build
-
-      - name: Add development board firmware
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python3 tools/release_assets.py --board development-4t --release dist
-
       - name: Create release with firmware and provisioner assets
         shell: bash
         env:

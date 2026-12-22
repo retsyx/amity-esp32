@@ -3,13 +3,9 @@
 #include "cec/board_profile.hpp"
 #include "sdkconfig.h"
 
-// Existing Amity board2 values remain the default firmware profile.
-#define AMITY_CEC_FRONT_GPIO 1
-#define AMITY_CEC_BACK_GPIO 2
-#define AMITY_FW_RESET_GPIO 4
-
 namespace amity {
-#if CONFIG_AMITY_BOARD_DEVELOPMENT_4T
+// Every Amity board runs this one mapping. A board with a single HDMI adapter
+// uses adapter 0 and leaves the pins of the other three unconnected.
 inline constexpr cec::BoardProfile board_profile{
     cec::BoardProfileId::Development4Tentacle, 1, amity::max_tentacles,
     {
@@ -23,11 +19,4 @@ inline constexpr cec::BoardProfile board_profile{
         {3, cec::Side::Back, CONFIG_AMITY_TENTACLE3_BACK_GPIO},
     }, CONFIG_AMITY_BOARD_RESET_GPIO, -1
 };
-#else
-inline constexpr auto board_profile = cec::legacy_board2_profile;
-static_assert(board_profile.tentacle_count == 1);
-static_assert(board_profile.ports[0].gpio == AMITY_CEC_FRONT_GPIO);
-static_assert(board_profile.ports[1].gpio == AMITY_CEC_BACK_GPIO);
-static_assert(board_profile.reset_button == AMITY_FW_RESET_GPIO);
-#endif
 }

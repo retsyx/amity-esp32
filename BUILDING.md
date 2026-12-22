@@ -96,7 +96,7 @@ idf.py build provisioning-package
 | `build/amity-partition.bin` | Application and release metadata used by `idf.py flash` and the provisioning package |
 | `build/amity-provision-native` | Setup tool for the build computer |
 
-The default board profile keeps the existing GPIO1/GPIO2 HDMI adapter mapping and GPIO4 setup/reset button. For a custom development carrier, run `idf.py menuconfig` and select **Amity board profile → Development carrier**. Its default isolated CEC GPIO assignments use the standard XIAO ESP32-S3 edge headers:
+There is one firmware for every Amity board. It drives four HDMI adapters; a single adapter board connects only the first and leaves the other pins open. The CEC GPIO assignments use the standard XIAO ESP32-S3 edge headers:
 
 | HDMI adapter | Front GPIO | XIAO pin | Back GPIO | XIAO pin |
 | --- | --- | --- | --- | --- |
@@ -105,19 +105,18 @@ The default board profile keeps the existing GPIO1/GPIO2 HDMI adapter mapping an
 | 3 | 7 | D8 | 8 | D9 |
 | 4 | 9 | D10 | 44 | D7 / RX |
 
-These defaults leave GPIO4 / D3 available for the setup/reset button, avoid strapping GPIO3 / D2, and avoid GPIO43 / D6 / TX because ROM boot output can drive it before the firmware starts. GPIO44 / D7 / RX supports ordinary bidirectional GPIO; keep UART0 unused on that pin. The standard headers provide four adapter pairs under these constraints. [Seeed pinout](https://wiki.seeedstudio.com/xiao_esp32s3_pin_multiplexing/), [ESP32-S3 boot and UART behavior](https://www.espressif.com/sites/default/files/documentation/esp32-s3_datasheet_en.pdf).
+GPIO4 / D3 is the active-low setup/reset button. The assignments avoid strapping GPIO3 / D2, and avoid GPIO43 / D6 / TX because ROM boot output can drive it before the firmware starts. GPIO44 / D7 / RX supports ordinary bidirectional GPIO; keep UART0 unused on that pin. The standard headers provide four adapter pairs under these constraints. [Seeed pinout](https://wiki.seeedstudio.com/xiao_esp32s3_pin_multiplexing/), [ESP32-S3 boot and UART behavior](https://www.espressif.com/sites/default/files/documentation/esp32-s3_datasheet_en.pdf).
 
-Override these assignments in menuconfig to match the carrier, or set both GPIOs of an unused adapter to `-1`. Saved assignments, including explicit `-1` values, take precedence over these defaults. Configure the optional active-low setup/reset button GPIO if the carrier needs the physical setup gesture; it defaults to disabled. There are no separate adapter-presence inputs. Configured CEC wires remain usable; actual CEC responses and command ACKs determine communication results. The CEC wires use external pull-ups with the internal GPIO pulls disabled.
+For custom wiring, change the assignments under **Amity board pins** in the configuration menu, opened as shown below. Set both GPIOs of an unused adapter, or the GPIO of a missing button, to `-1`. There are no separate adapter-presence inputs. Configured CEC wires remain usable; actual CEC responses and command ACKs determine communication results. The CEC wires use external pull-ups with the internal GPIO pulls disabled.
 
-GPIO mapping is included in the firmware identity, so an update for a different profile or mapping is rejected. Use a separate build directory for each carrier mapping and qualify its electrical behavior and simultaneous CEC timing before use.
-
-`sdkconfig.development-4t` selects the development carrier with these four default adapter pairs and the setup/reset button on GPIO4, as used by the functional test bench. CI builds it alongside the default profile, and each release attaches its firmware as the `amity-development-4t…` assets. To build it locally:
+The GPIO assignments are included in the firmware identity: a board accepts an update only if it was built with the same assignments, so changing them needs a USB install. All Amities in a group must run the same build and therefore share one wiring. Keep custom wiring apart from the standard build with its own build directory and its own configuration file, which is otherwise the shared `sdkconfig` in the project root:
 
 ```sh
-idf.py -B build-4t -D SDKCONFIG=build-4t/sdkconfig \
-  -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.development-4t" set-target esp32s3
-idf.py -B build-4t -D SDKCONFIG=build-4t/sdkconfig build provisioning-package
+idf.py -B build-custom -D SDKCONFIG=build-custom/sdkconfig menuconfig
+idf.py -B build-custom -D SDKCONFIG=build-custom/sdkconfig build
 ```
+
+Qualify the electrical behavior and simultaneous CEC timing of custom wiring before use.
 
 To prepare a fresh device:
 

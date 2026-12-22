@@ -4,9 +4,7 @@
 #include "amity/consortium/wire.hpp"
 #include <algorithm>
 #include <set>
-#if CONFIG_AMITY_BOARD_DEVELOPMENT_4T
 namespace config_store { std::string sha256_hex(std::string_view); }
-#endif
 namespace system_services::updates {
 namespace {
 namespace c=amity::consortium;
@@ -34,11 +32,7 @@ std::string compiled_hardware_profile(){
     return std::string(descriptor.substr(first+8,end-first-8));
 }
 std::string compiled_hardware_mapping_sha256(){
-#if CONFIG_AMITY_BOARD_DEVELOPMENT_4T
     return config_store::sha256_hex(hardware_descriptor_anchor);
-#else
-    return {};
-#endif
 }
 bool parse_release_manifest(std::string_view text,ReleaseManifest& out,std::string& error){
     const auto fail=[&](const char* message){error=message;return false;};c::Json value;c::JsonError detail;ReleaseManifest m;uint64_t format=0;
@@ -51,11 +45,7 @@ bool parse_release_manifest(std::string_view text,ReleaseManifest& out,std::stri
     if(!std::all_of(m.release_id.begin(),m.release_id.end(),[](unsigned char b){return (b>='a'&&b<='z')||(b>='A'&&b<='Z')||(b>='0'&&b<='9')||b=='.'||b=='_'||b=='-';}))return fail(invalid);
     const auto* profiles=value.get("hardware_profiles");if(!profiles||profiles->type!=c::Json::Type::array||profiles->array.size()!=1||!token(&profiles->array.front(),m.hardware_profile,1,64)||m.hardware_profile!=compiled_hardware_profile())return fail(hardware);
     const auto* mapping=value.get("hardware_mapping_sha256");
-#if CONFIG_AMITY_BOARD_DEVELOPMENT_4T
-        if(!token(mapping,m.hardware_mapping_sha256,64,64)||!hex(m.hardware_mapping_sha256,64)||m.hardware_mapping_sha256!=compiled_hardware_mapping_sha256())return fail(hardware);
-#else
-    if(mapping)return fail(hardware);
-#endif
+    if(!token(mapping,m.hardware_mapping_sha256,64,64)||!hex(m.hardware_mapping_sha256,64)||m.hardware_mapping_sha256!=compiled_hardware_mapping_sha256())return fail(hardware);
     m.canonical=canonical(value);
     if(text!=m.canonical)return fail(invalid);
     out=std::move(m);return true;

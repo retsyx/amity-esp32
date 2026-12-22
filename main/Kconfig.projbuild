@@ -1,32 +1,12 @@
-# Development mappings are compiled independently of portable system configuration.
-menu "Amity board profile"
+# The board's GPIO assignments are independent of the saved system configuration.
+menu "Amity board pins"
 
-choice AMITY_BOARD_PROFILE
-    prompt "CEC carrier profile"
-    default AMITY_BOARD_LEGACY_1T
+comment "Every Amity board uses the defaults. Change them only for custom wiring."
 
-config AMITY_BOARD_LEGACY_1T
-    bool "Existing Amity board2 (one HDMI adapter, GPIO1/GPIO2)"
-
-config AMITY_BOARD_DEVELOPMENT_4T
-    bool "Development carrier (up to four optional HDMI adapters)"
-    help
-        Experimental GPIO mapping for a custom isolated-CEC carrier. Every
-        connector retains its index 0..3. Defaults use the standard XIAO
-        ESP32-S3 edge headers: front/back GPIO pairs 1/2, 5/6, 7/8 and 9/44.
-        GPIO4 remains available for the setup/reset button;
-        GPIO3 (strapping) and GPIO43 (ROM UART
-        transmit) are not used. Override GPIO assignments to match the carrier.
-        Set both GPIOs to -1 to disable a connector. Device communication uses
-        normal CEC responses and acknowledgments.
-        This selection does not qualify electrical loading or eight-line timing.
-endchoice
-
-if AMITY_BOARD_DEVELOPMENT_4T
 config AMITY_BOARD_RESET_GPIO
-    int "Optional active-low setup/reset button GPIO (-1 disables)"
+    int "Active-low setup/reset button GPIO (-1 disables)"
     range -1 48
-    default -1
+    default 4
 
 menu "HDMI adapter 1 (stable connector 0)"
 config AMITY_TENTACLE0_FRONT_GPIO
@@ -72,5 +52,4 @@ config AMITY_TENTACLE3_BACK_GPIO
     default 44
 endmenu
 
-endif
 endmenu

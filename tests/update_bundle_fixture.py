@@ -19,9 +19,10 @@ image = bytearray(288)
 image[0] = 0xe9
 image[32:36] = bytes.fromhex('3254cdab')
 image[176:208] = bytes(range(32))
-image += hardware_profile.descriptor({'AMITY_BOARD_LEGACY_1T': 'y', 'AMITY_BOARD_DEVELOPMENT_4T': 'n'})
+image += hardware_profile.descriptor(hardware_profile.default_config())
+profile, mapping = hardware_profile.image_identity(image)
 manifest = {'image_bytes': str(len(image)), 'image_sha256': hashlib.sha256(image).hexdigest(),
             'image_elf_sha256': image[176:208].hex(), 'signing_key_id': '',
-            'hardware_profiles': ['esp32s3-legacy-1t-v1']}
+            'hardware_profiles': [profile], 'hardware_mapping_sha256': mapping}
 canonical = json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()
 Path(sys.argv[1]).write_bytes(update_bundle.bundle(bytes(image), canonical))

@@ -6,7 +6,7 @@
 
 namespace cec {
 enum class Side : uint8_t { Front, Back };
-enum class BoardProfileId : uint8_t { LegacyBoard2 = 1, LegacyButtonless = 2, Development4Tentacle = 3 };
+enum class BoardProfileId : uint8_t { Development4Tentacle = 3 };
 struct PortPin {
     uint8_t tentacle_id = 0;
     Side side = Side::Front;
@@ -20,12 +20,6 @@ struct BoardProfile {
     int reset_button = -1;
     int status_led = -1;
 };
-// These mappings describe the existing board. They do not qualify additional
-// tentacles or new setup gestures, indicators, or HDMI electrical performance.
-inline constexpr BoardProfile legacy_board2_profile{
-    BoardProfileId::LegacyBoard2, 1, 1, {{0, Side::Front, 1}, {0, Side::Back, 2}}, 4, -1};
-inline constexpr BoardProfile legacy_buttonless_profile{
-    BoardProfileId::LegacyButtonless, 1, 1, {{0, Side::Front, 1}, {0, Side::Back, 2}}, -1, -1};
 
 enum class ProfileError : uint8_t {
     None, InvalidCount, InvalidConnector, InvalidGpio, DuplicateGpio, PeripheralConflict, Unsupported
@@ -45,8 +39,8 @@ inline ProfileError validate_board_profile(const BoardProfile &profile,
         bool (*valid_output)(int), const int *reserved = nullptr, size_t reserved_count = 0,
         bool (*valid_input)(int) = nullptr) {
     if (!profile.tentacle_count || profile.tentacle_count > amity::max_tentacles) return ProfileError::InvalidCount;
-    const bool development = profile.id == BoardProfileId::Development4Tentacle;
-    if (development && (profile.revision != 1 || profile.tentacle_count != amity::max_tentacles)) return ProfileError::Unsupported;
+    if (profile.id != BoardProfileId::Development4Tentacle || profile.revision != 1 ||
+        profile.tentacle_count != amity::max_tentacles) return ProfileError::Unsupported;
     bool connectors[amity::max_cec_ports]{};
     const size_t count = 2u * profile.tentacle_count;
     for (size_t i = 0; i < count; ++i) {
@@ -56,7 +50,7 @@ inline ProfileError validate_board_profile(const BoardProfile &profile,
         const size_t connector = 2u * port.tentacle_id + (port.side == Side::Back ? 1u : 0u);
         if (connectors[connector]) return ProfileError::InvalidConnector;
         connectors[connector] = true;
-        if (development && port.gpio == -1) continue;
+        if (port.gpio == -1) continue;
         if (!valid_output || !valid_output(port.gpio)) return ProfileError::InvalidGpio;
         for (size_t j = 0; j < i; ++j)
             if (profile.ports[j].gpio == port.gpio) return ProfileError::DuplicateGpio;
@@ -79,23 +73,8 @@ inline ProfileError validate_board_profile(const BoardProfile &profile,
     for (size_t j = 0; j < reserved_count; ++j)
         if ((profile.reset_button >= 0 && profile.reset_button == reserved[j]) ||
             (profile.status_led >= 0 && profile.status_led == reserved[j])) return ProfileError::PeripheralConflict;
-    if (development) {
-        if ((profile.reset_button >= 0 && (!valid_input || !valid_input(profile.reset_button))) ||
-            (profile.status_led >= 0 && (!valid_output || !valid_output(profile.status_led)))) return ProfileError::InvalidGpio;
-        return ProfileError::None;
-    }
-    const BoardProfile *supported = nullptr;
-    if (profile.id == BoardProfileId::LegacyBoard2) supported = &legacy_board2_profile;
-    if (profile.id == BoardProfileId::LegacyButtonless) supported = &legacy_buttonless_profile;
-    if (!supported || profile.revision != supported->revision ||
-        profile.tentacle_count != supported->tentacle_count ||
-        profile.reset_button != supported->reset_button || profile.status_led != supported->status_led)
-        return ProfileError::Unsupported;
-    for (size_t i = 0; i < count; ++i) {
-        const auto &port = profile.ports[i];
-        const auto &expected = supported->ports[2u * port.tentacle_id + (port.side == Side::Back ? 1u : 0u)];
-        if (port.gpio != expected.gpio) return ProfileError::Unsupported;
-    }
+    if ((profile.reset_button >= 0 && (!valid_input || !valid_input(profile.reset_button))) ||
+        (profile.status_led >= 0 && (!valid_output || !valid_output(profile.status_led)))) return ProfileError::InvalidGpio;
     return ProfileError::None;
 }
 }

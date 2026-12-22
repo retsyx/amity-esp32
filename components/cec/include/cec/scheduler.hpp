@@ -4,8 +4,7 @@
 #include "amity/hardware_limits.hpp"
 
 namespace cec {
-// Software capacity, not a hardware-qualified port-count claim. The current
-// board registry exposes two ports. Callers serialize attachment and ticking.
+// One engine for each CEC wire. Callers serialize attachment and ticking.
 class EngineBank {
 public:
     static constexpr size_t capacity = amity::max_cec_ports;

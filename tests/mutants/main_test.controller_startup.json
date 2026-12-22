@@ -500,6 +500,20 @@
       "file": "main/main.cpp",
       "find": "amity::consortium::runtime_lifecycle_hooks({retire_original_interfaces,",
       "replace": "amity::consortium::runtime_lifecycle_hooks({[]{return ESP_OK;},"
+    },
+    {
+      "id": "invalid-pins-driven",
+      "check": "pins that cannot be used keep every CEC wire passive",
+      "file": "main/main.cpp",
+      "find": "if (profile_error != cec::ProfileError::None) {",
+      "replace": "if (false) {"
+    },
+    {
+      "id": "failed-hdmi-start-fatal",
+      "check": "a failed HDMI start keeps the administration available",
+      "file": "main/main.cpp",
+      "find": "    if(cec_start!=ESP_OK){",
+      "replace": "    if(false){"
     }
   ]
 }

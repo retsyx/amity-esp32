@@ -58,7 +58,7 @@ def bundle(image,manifest,signature=b''):
     # Cross-check image-bound hardware metadata; never relabel it for a target.
     from hardware_profile import image_identity
     profile,mapping=image_identity(image)
-    if value.get('hardware_profiles')!=[profile] or value.get('hardware_mapping_sha256','')!=mapping:
+    if value.get('hardware_profiles')!=[profile] or value.get('hardware_mapping_sha256')!=mapping:
         raise ValueError('Manifest hardware identity differs from the compiled image')
     return prefix+manifest+signature+image
 

@@ -16,7 +16,7 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
-from hardware_profile import descriptor, identity, BOARD_FLAGS, read_config as read_board_config
+from hardware_profile import default_config, descriptor, identity, read_config as read_board_config
 REQUIRED={name:'y' for name in (
     'AMITY_PRODUCTION_UPDATES','SECURE_BOOT','SECURE_BOOT_V2_ENABLED',
     'SECURE_BOOT_BUILD_SIGNED_BINARIES','SECURE_FLASH_ENC_ENABLED',
@@ -81,9 +81,9 @@ def prepare(key,native_reference,out,board_config=None):
             columns=line.split(',');columns[-1]=' encrypted';line=','.join(columns)
         rows.append(line)
     table.write_text('\n'.join(rows)+'\n')
-    selected=board_config if board_config is not None else {BOARD_FLAGS[0]:'y',BOARD_FLAGS[1]:'n'}
+    selected=board_config if board_config is not None else default_config()
     identity(descriptor(selected))  # Validate before emitting a build defaults file.
-    board_values={name:value for name,value in selected.items() if name in BOARD_FLAGS or name=='AMITY_BOARD_RESET_GPIO' or name.startswith('AMITY_TENTACLE')}
+    board_values={name:value for name,value in selected.items() if name=='AMITY_BOARD_RESET_GPIO' or name.startswith('AMITY_TENTACLE')}
     values={**REQUIRED,**board_values,'SECURE_BOOT_SIGNING_KEY':json.dumps(native_reference),'AMITY_RELEASE_PUBLIC_KEY_DER_HEX':json.dumps(key.hex()),'PARTITION_TABLE_CUSTOM_FILENAME':json.dumps(str(table.resolve()))}
     config=out/'sdkconfig.production.defaults'
     config.write_text('# Offline production profile; device provisioning is a separate physical operation.\n'+'\n'.join('CONFIG_'+name+'='+value for name,value in values.items())+'\n')
@@ -114,7 +114,7 @@ def storage_keys(partition_file,out):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);sub=parser.add_subparsers(dest='command',required=True)
-    create=sub.add_parser('prepare');create.add_argument('--publisher-public-key',type=Path,required=True);create.add_argument('--native-signing-key-reference',required=True);create.add_argument('--output-dir',type=Path,required=True);create.add_argument('--board-sdkconfig',type=Path,help='Preserve an explicit validated development GPIO profile; otherwise select the fixed legacy board')
+    create=sub.add_parser('prepare');create.add_argument('--publisher-public-key',type=Path,required=True);create.add_argument('--native-signing-key-reference',required=True);create.add_argument('--output-dir',type=Path,required=True);create.add_argument('--board-sdkconfig',type=Path,help='Keep the validated board pins of this configuration instead of the default ones')
     check=sub.add_parser('audit');check.add_argument('--publisher-public-key',type=Path,required=True);check.add_argument('--sdkconfig',type=Path,required=True);check.add_argument('--partitions',type=Path,required=True);check.add_argument('--output',type=Path)
     derive=sub.add_parser('derive-storage-keys');derive.add_argument('--nvs-key-partition',type=Path,required=True);derive.add_argument('--output-dir',type=Path,required=True)
     args=parser.parse_args()

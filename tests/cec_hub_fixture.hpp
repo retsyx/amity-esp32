@@ -47,15 +47,16 @@ template<class Service> esp_err_t fixture_start(Service& service,const cec::Boar
     std::array<uint16_t,amity::max_tentacles> defaults{};defaults.fill(0x1000);defaults[0]=physical;
     return service.start(profile,defaults);
 }
-// A single-adapter fixture names adapter 0's two GPIOs. The default board keeps
-// its exact profile; other pins use the development carrier's mapping.
-template<class Service> esp_err_t fixture_start(Service& service,int front,int back,uint16_t physical=0x1000) {
-    if(front==1&&back==2)return fixture_start(service,cec::legacy_board2_profile,physical);
+// A single-adapter fixture names adapter 0's two GPIOs; the others have none.
+inline cec::BoardProfile fixture_profile(int front,int back) {
     cec::BoardProfile profile{cec::BoardProfileId::Development4Tentacle,1,amity::max_tentacles,{},-1,-1};
     for(uint8_t id=0;id<amity::max_tentacles;++id){
         profile.ports[2u*id]={id,cec::Side::Front,id?-1:front};profile.ports[2u*id+1u]={id,cec::Side::Back,id?-1:back};
     }
-    return fixture_start(service,profile,physical);
+    return profile;
+}
+template<class Service> esp_err_t fixture_start(Service& service,int front,int back,uint16_t physical=0x1000) {
+    return fixture_start(service,fixture_profile(front,back),physical);
 }
 [[maybe_unused]] static bool fixture_select(amity::HubService& hub,int index){return hub.request_activity(index)==ESP_OK;}
 // Adapter state is read through the observation each owner publishes.

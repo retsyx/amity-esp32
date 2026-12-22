@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-check compiled board descriptors, image manifests and GPIO-map fences."""
+"""Cross-check the compiled board descriptor, image manifests and GPIO-map fences."""
 import hashlib
 import json
 import os
@@ -16,12 +16,15 @@ import hardware_profile as hardware
 import release_manifest as release
 
 
-def development():
-    values = {'AMITY_BOARD_LEGACY_1T': 'n', 'AMITY_BOARD_DEVELOPMENT_4T': 'y', 'AMITY_BOARD_RESET_GPIO': '-1'}
+def unwired():
+    values = {'AMITY_BOARD_RESET_GPIO': '-1'}
     for slot in range(4):
         for key in ('FRONT_GPIO', 'BACK_GPIO'):
             values[f'AMITY_TENTACLE{slot}_{key}'] = '-1'
     return values
+
+
+BUILDS = {'default': hardware.default_config(), 'custom': unwired()}
 
 
 CPP = r'''
@@ -66,8 +69,8 @@ class HardwareReleaseTests(unittest.TestCase):
         sources = ['components/system_services/release_manifest.cpp', 'components/consortium/json.cpp',
                    'components/consortium/update.cpp', 'components/consortium/wire.cpp',
                    'components/consortium/owned_intent.cpp', 'components/consortium/settings.cpp', 'components/amity_system/model.cpp']
-        for name, config in [('legacy', {'AMITY_BOARD_LEGACY_1T': 'y', 'AMITY_BOARD_DEVELOPMENT_4T': 'n'}), ('development', development())]:
-            flags = ['-DCONFIG_' + key + '=' + ('1' if value == 'y' else '0' if value == 'n' else value) for key, value in config.items()]
+        for name, config in BUILDS.items():
+            flags = ['-DCONFIG_' + key + '=' + value for key, value in config.items()]
             binary = cls.base / name
             subprocess.run(shlex.split(os.environ.get('CXX', 'c++')) +
                            ['-std=c++17', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined'] + include + flags +
@@ -95,50 +98,52 @@ class HardwareReleaseTests(unittest.TestCase):
         self.assertIn(result.returncode, [0, 1], result.stderr)
         return result.returncode == 0
 
-    def test_compiled_marker_matches_independent_python_for_both_profiles(self):
-        for name, config in [('legacy', {'AMITY_BOARD_LEGACY_1T': 'y'}), ('development', development())]:
+    def test_compiled_marker_matches_independent_python(self):
+        for name, config in BUILDS.items():
             actual = subprocess.check_output([str(self.binaries[name])])
             self.assertEqual(actual, hardware.descriptor(config))
-            self.assertEqual(hardware.identity(actual)[0], hardware.LEGACY if name == 'legacy' else hardware.DEVELOPMENT)
+            self.assertEqual(hardware.identity(actual), (hardware.PROFILE, hashlib.sha256(actual).hexdigest()))
 
     def test_exact_profile_and_mapping_required_before_admission(self):
-        for name, config in [('legacy', {'AMITY_BOARD_LEGACY_1T': 'y'}), ('development', development())]:
+        for name, config in BUILDS.items():
             value = self.manifest(self.image(name + '.bin', config))
             self.assertTrue(self.accepts(name, value))
-            self.assertFalse(self.accepts('development' if name == 'legacy' else 'legacy', value))
-            for profiles in [[], ['unknown'], value['hardware_profiles'] * 2, [hardware.LEGACY, hardware.DEVELOPMENT]]:
+            self.assertFalse(self.accepts('custom' if name == 'default' else 'default', value))
+            for profiles in [[], ['unknown'], value['hardware_profiles'] * 2, [hardware.PROFILE, 'unknown']]:
                 self.assertFalse(self.accepts(name, value | {'hardware_profiles': profiles}))
-            if name == 'development':
-                self.assertEqual(value['hardware_mapping_sha256'], hashlib.sha256(hardware.descriptor(config)).hexdigest())
-                absent = dict(value); absent.pop('hardware_mapping_sha256')
-                self.assertFalse(self.accepts(name, absent))
-                self.assertFalse(self.accepts(name, value | {'hardware_mapping_sha256': '0' * 64}))
-                changed = dict(config); changed['AMITY_TENTACLE3_FRONT_GPIO'] = '1'; changed['AMITY_TENTACLE3_BACK_GPIO'] = '2'
-                self.assertFalse(self.accepts(name, value | {'hardware_mapping_sha256': hashlib.sha256(hardware.descriptor(changed)).hexdigest()}))
-            else:
-                self.assertNotIn('hardware_mapping_sha256', value)
-                self.assertFalse(self.accepts(name, value | {'hardware_mapping_sha256': '0' * 64}))
+            self.assertEqual(value['hardware_mapping_sha256'], hashlib.sha256(hardware.descriptor(config)).hexdigest())
+            absent = dict(value); absent.pop('hardware_mapping_sha256')
+            self.assertFalse(self.accepts(name, absent))
+            self.assertFalse(self.accepts(name, value | {'hardware_mapping_sha256': '0' * 64}))
+            changed = dict(config); changed['AMITY_TENTACLE3_FRONT_GPIO'] = '10'; changed['AMITY_TENTACLE3_BACK_GPIO'] = '11'
+            self.assertFalse(self.accepts(name, value | {'hardware_mapping_sha256': hashlib.sha256(hardware.descriptor(changed)).hexdigest()}))
+
+    def test_file_for_other_hardware_is_named_as_such(self):
+        value = self.manifest(self.image('other.bin', BUILDS['default'])) | {'hardware_profiles': ['another-board-v1']}
+        path = self.base / 'other.json'; path.write_bytes(release.canonical(value))
+        result = subprocess.run([str(self.binaries['default']), str(path)], capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout), (1, 'This firmware is for different Amity hardware.\n'))
 
     def test_semver_build_metadata_release_is_admitted(self):
         # Release tags may carry semver build metadata. Every generated
         # release must pass the firmware's own manifest rule.
         def versioned(version):
-            path = self.image('versioned.bin', {'AMITY_BOARD_LEGACY_1T': 'y'})
+            path = self.image('versioned.bin', BUILDS['default'])
             image = bytearray(path.read_bytes()); image[48:80] = version.ljust(32, b'\0'); path.write_bytes(image)
             return path
         for version in [b'0.2.0+rc1', b'1.0.0-rc.1+build.5']:
             value = self.manifest(versioned(version))
             self.assertEqual(value['firmware_version'], version.decode())
-            self.assertTrue(self.accepts('legacy', value), value['release_id'])
+            self.assertTrue(self.accepts('default', value), value['release_id'])
         with self.assertRaisesRegex(ValueError, 'release identifier'):
             self.manifest(versioned(b'0.2.0 rc1'))
 
     def test_generator_rejects_stale_config_and_unknown_or_ambiguous_images(self):
-        config = development(); image = self.image('checks.bin', config)
+        config = unwired(); image = self.image('checks.bin', config)
         sdkconfig = self.base / 'sdkconfig.json'
-        sdkconfig.write_text(json.dumps({key: value == 'y' if value in ['y', 'n'] else int(value) for key, value in config.items()}))
-        self.assertEqual(self.manifest(image, sdkconfig)['hardware_profiles'], [hardware.DEVELOPMENT])
-        sdkconfig.write_text(json.dumps({'AMITY_BOARD_LEGACY_1T': True}))
+        sdkconfig.write_text(json.dumps({key: int(value) for key, value in config.items()}))
+        self.assertEqual(self.manifest(image, sdkconfig)['hardware_profiles'], [hardware.PROFILE])
+        sdkconfig.write_text(json.dumps({key: int(value) for key, value in BUILDS['default'].items()}))
         with self.assertRaisesRegex(ValueError, 'differs'):
             self.manifest(image, sdkconfig)
         raw = image.read_bytes()
@@ -148,16 +153,15 @@ class HardwareReleaseTests(unittest.TestCase):
                 self.manifest(image)
 
     def test_explicit_sdk_selection_and_gpio_validation(self):
-        for config in [{}, {'AMITY_BOARD_LEGACY_1T': 'y', 'AMITY_BOARD_DEVELOPMENT_4T': 'y'}]:
+        with self.assertRaises(ValueError): hardware.descriptor({})
+        for key, value in [('AMITY_TENTACLE0_FRONT_GPIO', '1'), ('AMITY_BOARD_RESET_GPIO', '19'), ('AMITY_BOARD_RESET_GPIO', '24'), ('AMITY_BOARD_RESET_GPIO', 'invalid')]:
+            config = unwired(); config[key] = value
             with self.assertRaises(ValueError): hardware.descriptor(config)
-        for key, value in [('AMITY_TENTACLE0_FRONT_GPIO', '1'), ('AMITY_BOARD_RESET_GPIO', '19'), ('AMITY_BOARD_RESET_GPIO', '24'), ('AMITY_BOARD_DEVELOPMENT_4T', 'invalid')]:
-            config = development(); config[key] = value
-            with self.assertRaises(ValueError): hardware.descriptor(config)
-        config = development(); config.pop('AMITY_TENTACLE0_FRONT_GPIO')
+        config = unwired(); config.pop('AMITY_TENTACLE0_FRONT_GPIO')
         with self.assertRaises(ValueError): hardware.descriptor(config)
 
     def test_slot_identity_contains_only_the_two_cec_wires(self):
-        config = development()
+        config = unwired()
         config.update(AMITY_TENTACLE2_FRONT_GPIO='7', AMITY_TENTACLE2_BACK_GPIO='8')
         raw = hardware.descriptor(config)
         self.assertIn(b'slot2=7,8\n', raw)

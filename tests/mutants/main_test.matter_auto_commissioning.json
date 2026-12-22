@@ -243,13 +243,6 @@
       "replace": "#if !CONFIG_AMITY_PRODUCTION_UPDATES\n    if(group_start==ESP_OK&&activated==ESP_OK){\n        start_boot_matter_setup();\n    }\n#endif"
     },
     {
-      "id": "boot-setup-development-board-only",
-      "check": "boot setup is not compiled out for the default board",
-      "file": "main/main.cpp",
-      "find": "    if(group_start==ESP_OK&&activated==ESP_OK){\n        start_boot_matter_setup();\n    }",
-      "replace": "#ifdef CONFIG_AMITY_BOARD_DEVELOPMENT_4T\n    if(group_start==ESP_OK&&activated==ESP_OK){\n        start_boot_matter_setup();\n    }\n#endif"
-    },
-    {
       "id": "button-no-matter-setup",
       "check": "a short setup press offers Matter setup again",
       "file": "main/main.cpp",

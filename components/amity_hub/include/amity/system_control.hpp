@@ -90,7 +90,7 @@ private:
     void update_outcomes_locked(const Snapshot&,const config_store::Configuration*)const;
     void refresh_outcomes()const;
     HubService local_;
-    cec::BoardProfile profile_=cec::legacy_board2_profile;
+    cec::BoardProfile profile_{cec::BoardProfileId::Development4Tentacle,1,amity::max_tentacles,{}}; // No pins until start().
     system::ConsortiumId consortium_;
     system::OctopusId octopus_;
     system::BootId boot_;
