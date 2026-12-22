@@ -548,6 +548,61 @@ static void stale_input_behind_lookup(const std::string& bump){
     std::puts("Presses waiting for a lookup are dropped when the input epoch changes meanwhile");
 }
 
+// Complete every pending frame except discovery polls, which stay on the wire.
+static void complete_frames(){
+    for(;;){
+        const auto next=std::find_if(fixture_pending.begin(),fixture_pending.end(),[](const auto& tx){return tx.frame.size>1;});
+        if(next==fixture_pending.end())return;
+        const auto tx=*next;fixture_pending.erase(next);fixture_completed.push_back(tx.frame);
+        tx.completion->result.store(cec::TxResult::Success,std::memory_order_release);
+    }
+}
+static void advance(unsigned passes){for(unsigned pass=0;pass<passes;++pass){complete_frames();run_idle(1);}}
+static m::QualifiedDeviceName local_name(m::Side side,const char* name){return {{group,controller,0,side},name};}
+
+// The source moves to another logical address while its activity starts, so the
+// next thing that needs it waits for a scan. An activity, Off or a repair that
+// begins before that scan ends completes after it, with or without a button
+// that waits for the same scan.
+static void choice_during_source_lookup(const std::string& choice){
+    for(const bool pressed:{false,true}){
+        fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;fixture_incoming.clear();
+        HubService hub;hub.set_system_identity(group,controller);hub.set_boot_identity(boot);
+        assert(fixture_start(hub,1,2)==ESP_OK);
+        assert(hub.configure_scoped({{"Watch","display","source","","",0},{"Play","display","source","source","",0},{"Look","display","","","",0}},
+            {{"display",local_name(m::Side::front,"TV")},{"source",local_name(m::Side::back,"Source")}},{},controller,1)==ESP_OK);
+        run_one_command();fixture_finish_discovery(hub);
+        // Past the boot scan's lookup cooldown.
+        fixture_tick=0;fixture_time+=130000000;fixture_async_autocomplete=false;fixture_sent.clear();
+        assert(hub.request_activity(0)==ESP_OK);run_one_command();
+        const auto routed=[]{return std::any_of(fixture_pending.begin(),fixture_pending.end(),[](const auto& tx){return tx.gpio==2&&tx.frame.size>1&&tx.frame.data[1]==0x86;});};
+        for(unsigned pass=0;pass<64&&!routed();++pass)advance(1);
+        assert(routed());
+        fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x04},5}});run_idle(1);
+        for(unsigned pass=0;pass<64&&hub.activity_setup_in_progress();++pass)advance(1);
+        assert(!hub.activity_setup_in_progress()&&hub.snapshot().current_activity==0);
+        const auto scan=hub.snapshot().discovery_generation;
+        if(pressed){assert(hub.press_key(0x01,true));run_one_command();run_idle(1);}
+        const int chosen=choice=="other"?1:choice=="no-source"?2:choice=="off"?-1:0;
+        assert((choice=="repair"?hub.repair_activity():hub.request_activity(chosen))==ESP_OK);run_one_command();advance(12);
+        assert(hub.snapshot().discovering);
+        fixture_async_autocomplete=true;fixture_complete_all();fixture_finish_discovery(hub,scan);run_idle(60);
+        auto state=hub.snapshot();
+        std::printf("choice=%s pressed=%d current=%d setup=%d settling=%d\n",choice.c_str(),pressed,state.current_activity,hub.activity_setup_in_progress(),state.activity_settling);
+        assert(state.current_activity==chosen&&!hub.activity_setup_in_progress()&&!state.activity_settling);
+        if(pressed)hub.release_key(0x01);
+        run_idle(4);fixture_sent.clear();
+        if(chosen>=0){
+            assert(hub.press_key(0x41,true));run_one_command();run_idle(2);assert(hub.release_key(0x41));run_idle(4);
+            assert(count(1,{0x44,0x41})+count(2,{0x44,0x41})>0);
+            assert(hub.request_activity(-1)==ESP_OK);run_one_command();run_idle(60);
+            state=hub.snapshot();assert(state.current_activity==-1&&!hub.activity_setup_in_progress()&&count(1,{0x36})==1);
+        }
+    }
+    fixture_tick=100000;
+    std::puts("A choice made while its source is being looked up completes after the lookup");
+}
+
 int main(int argc,char** argv){
     const std::string scenario=argc>1?argv[1]:"";
     if(scenario=="settings-commit")step_during_settings_commit();
@@ -568,5 +623,6 @@ int main(int argc,char** argv){
     else if(scenario=="press-lookup-keys")stale_input_behind_lookup("keys");
     else if(scenario=="press-lookup-repair")stale_input_behind_lookup("repair");
     else if(scenario=="press-lookup-selection")stale_input_behind_lookup("selection");
+    else if(scenario.rfind("lookup-choice-",0)==0)choice_during_source_lookup(scenario.substr(14));
     else{std::fprintf(stderr,"unknown scenario '%s'\n",scenario.c_str());return 2;}
 }

@@ -78,7 +78,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         LIBS amity_model
         SCENARIOS settings-commit ipc-full ipc-slots fifo-full-drop display-other-adapter source-other-adapter reaction-frame
             authority-loss authority-kept lookup-waiter-first lookup-step-first route-policy audio-key-released audio-key-held
-            audio-key-held-deferred press-lookup-keys press-lookup-repair press-lookup-selection)
+            audio-key-held-deferred press-lookup-keys press-lookup-repair press-lookup-selection
+            lookup-choice-same lookup-choice-other lookup-choice-no-source lookup-choice-off lookup-choice-repair)
     amity_test(source_policy_wire_test
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/source_policy_wire_test.cpp"
         INCLUDES ${hub_includes}
