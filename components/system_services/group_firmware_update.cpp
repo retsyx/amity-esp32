@@ -15,6 +15,10 @@ namespace system_services::updates {
 namespace {
 namespace c=amity::consortium;namespace m=amity::system;
 constexpr uint64_t peer_timeout_ms=120000,retry_ms=60000,activation_window_ms=10000;
+// A complete transfer takes about 95 seconds. One lost near its end needs time
+// to reconnect and to repeat what was already sent before it can get further.
+constexpr uint64_t repeat_timeout_ms=240000;
+constexpr unsigned transfer_restarts=3,longest_retry_shift=5;
 // Transfers and restart instructions proceed promptly; nothing else needs a
 // faster check than once a second.
 constexpr uint32_t step_ms=20,idle_ms=1000;
@@ -23,6 +27,8 @@ struct Target {
     uint64_t offset=0,last_progress=0,next_attempt=0;
     std::string phase="queued",error;
     m::MessageId begin{};
+    // Across restarts: repeating bytes already sent is not progress.
+    uint64_t furthest=0;unsigned restarts=0;
 };
 struct Cohort {
     m::MessageId id;
@@ -41,7 +47,7 @@ Cohort cohort;CohortHooks hooks;m::OctopusId local;
 std::string last_failed_upload="null";
 struct Pending {m::OctopusId owner;m::MessageId request;std::optional<c::Json> result;};
 std::optional<Pending> pending;
-struct Retry {m::BootId boot;std::string image,source;unsigned attempts=0;uint64_t after=0;};
+struct Retry {m::BootId boot;std::string image,source;unsigned attempts=0;uint64_t after=0;unsigned rounds=0;};
 std::map<m::OctopusId,Retry> retries;
 std::mutex incoming_gate;
 m::OctopusId incoming_owner;
@@ -161,7 +167,9 @@ void retry_later(const Target& target,const ReleaseManifest& source,bool failed_
     auto& retry=retries[target.owner];
     if(retry.image!=current->firmware_identity||retry.source!=source.image_elf_sha256)retry={current->boot_id,current->firmware_identity,source.image_elf_sha256,0,0};
     if(failed_boot&&current->boot_id&&current->boot_id!=retry.boot)++retry.attempts;
-    retry.after=now()+retry_ms;
+    // Pause longer after each round, up to half an hour, so that a member that
+    // keeps failing leaves room for other members and for new uploads.
+    retry.after=now()+(retry_ms<<std::min(retry.rounds++,longest_retry_shift));
 }
 void start_catchup(){
     if(!authority())return;
@@ -214,7 +222,7 @@ void distribute(){
         for(unsigned turn=0;turn<16&&target.offset<snapshot.release.image_bytes;++turn){
             std::string bytes;const auto count=size_t(std::min<uint64_t>(2048,snapshot.release.image_bytes-target.offset));
             const auto read=snapshot.automatic?read_running_image(target.offset,count,bytes,error):read_staged_image(target.offset,count,bytes,error);
-            if(read!=ESP_OK){const auto abort=fresh();c::Json ignored;exchange(target.owner,c::Kind::update_abort,release_request(abort,snapshot.release),abort,ignored,1000);fail_job(error);return;}
+            if(read!=ESP_OK){const auto abort=fresh();c::Json ignored;exchange(target.owner,c::Kind::update_abort,release_request(abort,snapshot.release),abort,ignored,1000);retry_later(target,snapshot.release);fail_job(error);return;}
             const auto sent=c::runtime_send_update(target.owner,c::Kind::update_chunk,
                 c::encode_update_chunk(target.begin,target.offset,bytes),5000);
             if(sent==ESP_ERR_NO_MEM){backpressured=true;break;}
@@ -227,10 +235,12 @@ void distribute(){
         rejected_image=string(response,"stage")=="rejected";
         if(success){target.phase="staged";if(hooks.owner_maintenance)hooks.owner_maintenance(target.owner,false);}else error="This Amity has not confirmed firmware validation.";
     }
-    if(success&&!stream_failed){if(target.offset>snapshot.targets[snapshot.current].offset)target.last_progress=now();target.error.clear();target.next_attempt=0;}
+    if(success&&!stream_failed){if(target.offset>target.furthest){target.furthest=target.offset;target.last_progress=now();}target.error.clear();target.next_attempt=0;}
     else{
         target.error=backpressured?"":std::move(error);target.next_attempt=backpressured?0:now()+1000;
-        if(rejected_image){
+        // Only this member refused the image: other members and the main keep a
+        // user's update. A catch-up has no other member to continue with.
+        if(rejected_image&&snapshot.automatic){
             retry_later(target,snapshot.release);
             fail_job("Firmware image validation failed. All devices retained their current firmware.");
             return;
@@ -240,11 +250,14 @@ void distribute(){
         const auto after=peer(target.owner);
         if(target.phase!="skipped"&&(!after||!available(*after)||stream_failed||staging)){
             if(hooks.owner_maintenance)hooks.owner_maintenance(target.owner,false);
+            if(target.phase=="uploading")++target.restarts;
             target.phase="queued";target.offset=0;
         }
-        if(target.phase!="skipped"&&now()-target.last_progress>=peer_timeout_ms){
+        // Only a member that is connected can be repeating its transfer.
+        const auto limit=target.restarts&&after&&available(*after)?repeat_timeout_ms:peer_timeout_ms;
+        if(target.phase!="skipped"&&(target.restarts>transfer_restarts||now()-target.last_progress>=limit)){
             if(hooks.owner_maintenance)hooks.owner_maintenance(target.owner,false);
-            target.phase="skipped";target.error="Firmware update timed out. It will be retried when this Amity reconnects.";retry_later(target,snapshot.release);
+            target.phase="skipped";target.error="This Amity could not be updated now. It will be retried automatically.";retry_later(target,snapshot.release);
             if(current&&available(*current)){const auto abort=fresh();c::Json ignored;exchange(target.owner,c::Kind::update_abort,release_request(abort,snapshot.release),abort,ignored,1000);}
         }
     }
@@ -318,11 +331,14 @@ std::string cohort_status_json(){
     bool comma=false;
     for(const auto& p:current){
         const auto failed=retries.find(p.id);
-        if(!p.enrolled||p.provisional||failed==retries.end()||failed->second.attempts<3||
+        if(!p.enrolled||p.provisional||failed==retries.end()||
            failed->second.source!=own||failed->second.image!=p.firmware_identity||p.firmware_identity==own)continue;
+        // Another member's update may have replaced the job that reported this one.
+        const bool ended=failed->second.attempts>=3;
+        if(!ended&&now()>=failed->second.after)continue;
         if(comma)out+=',';
         comma=true;
-        out+="{\"octopus_id\":"+quote(p.id.str())+",\"phase\":\"failed\",\"image_elf_sha256\":"+quote(own)+",\"firmware_identity\":"+quote(p.firmware_identity)+"}";
+        out+="{\"octopus_id\":"+quote(p.id.str())+",\"phase\":"+quote(ended?"failed":"skipped")+",\"image_elf_sha256\":"+quote(own)+",\"firmware_identity\":"+quote(p.firmware_identity)+"}";
     }
     return out+"]}";
 }

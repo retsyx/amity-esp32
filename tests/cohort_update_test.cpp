@@ -32,7 +32,11 @@ bool interrupt_next_chunk=false,missing_running_release=false,release_allows_syn
 m::OctopusId destination=local;u::ReleaseManifest uploaded_release,running_release;
 std::string manifest,staged_bytes(4096,'s'),running_bytes(4096,'r');std::set<m::OctopusId> reject_stage;
 unsigned disk_writes=0,staged_reads=0,running_reads=0,chunk_admissions=0,chunk_results=0,stage_attempts=0,full_chunk_attempts=0,full_stage_attempts=0;
-bool corrupt_next_chunk=false,drop_next_chunk=false;
+bool corrupt_next_chunk=false,drop_next_chunk=false,unreadable_running_image=false;
+// A member whose link goes down with the given chunk of a transfer, for a while.
+struct Link {size_t lost_chunk;uint64_t outage;unsigned losses=~0u;uint64_t back_at=0;};
+std::map<m::OctopusId,Link> links;
+std::set<m::OctopusId> refuse_begin,ignore_activation;
 c::Json parse(std::string_view body){c::Json value;c::JsonError error;assert(c::parse_json(body,value,error));return value;}
 std::string field(const c::Json& value,const char* key){const auto* v=value.get(key);return v&&v->type==c::Json::Type::string?v->string:"";}
 std::string sha(std::string_view data){unsigned char bytes[32];SHA256(reinterpret_cast<const unsigned char*>(data.data()),data.size(),bytes);char text[65]{};for(unsigned n=0;n<32;++n)std::snprintf(text+2*n,3,"%02x",bytes[n]);return text;}
@@ -53,10 +57,11 @@ esp_err_t partition_release(bool running,ReleaseManifest& release,std::string& s
     signature.clear();if(running){assert(destination==local);if(missing_running_release){error="Running firmware release could not be verified";return ESP_FAIL;}release=running_release;return ESP_OK;}
     if(!nodes[destination].staged){error="No durable staged image";return ESP_ERR_INVALID_STATE;}release=*nodes[destination].staged;return ESP_OK;
 }
-esp_err_t read_running_image(uint64_t offset,size_t count,std::string& bytes,std::string&){assert(destination==local&&offset+count<=running_bytes.size());++running_reads;bytes=running_bytes.substr(offset,count);return ESP_OK;}
+esp_err_t read_running_image(uint64_t offset,size_t count,std::string& bytes,std::string& error){if(unreadable_running_image){error="Firmware image could not be read";return ESP_FAIL;}assert(destination==local&&offset+count<=running_bytes.size());++running_reads;bytes=running_bytes.substr(offset,count);return ESP_OK;}
 esp_err_t read_staged_image(uint64_t offset,size_t count,std::string& bytes,std::string&){assert(destination==local&&nodes[local].staged&&offset+count<=staged_bytes.size());++staged_reads;bytes=staged_bytes.substr(offset,count);return ESP_OK;}
 esp_err_t validate_release(std::string_view body,std::string_view,ReleaseManifest& release,std::string& error){return parse_release_manifest(body,release,error)?ESP_OK:ESP_ERR_INVALID_ARG;}
 esp_err_t peer_begin(const ReleaseManifest& release,std::string_view,std::string&){
+    if(refuse_begin.count(destination)){event("refuse");return ESP_ERR_TIMEOUT;}
     event("begin");auto& n=nodes[destination];n.received=release;n.bytes.clear();n.phase="installing";n.maintenance=true;return ESP_OK;
 }
 esp_err_t peer_chunk(std::string_view release,uint64_t offset,std::string_view bytes,std::string&){
@@ -68,7 +73,7 @@ esp_err_t peer_stage(std::string_view release,std::string&){
     event("stage");n.staged=n.received;n.received.reset();n.phase="staged_image";n.maintenance=false;return ESP_OK;
 }
 esp_err_t peer_install(std::string_view release,std::string&,uint32_t delay){
-    auto& n=nodes[destination];if(!n.staged||n.staged->release_id!=release||delay>15000)return ESP_ERR_INVALID_STATE;
+    auto& n=nodes[destination];if(!n.staged||n.staged->release_id!=release||delay>15000||ignore_activation.count(destination))return ESP_ERR_INVALID_STATE;
     event("activate");n.selected=true;n.reboot_at=clock_ms+delay;n.phase="boot_checking";return ESP_OK;
 }
 void peer_abort(const std::string&){event("abort");auto& n=nodes[destination];n.received.reset();n.maintenance=false;if(n.staged)n.phase="staged_image";else {n.phase="aborted";n.bytes.clear();}}
@@ -103,6 +108,9 @@ esp_err_t runtime_send_update(m::OctopusId to,Kind kind,std::string body,uint32_
         assert(frame.size()==40+chunk.bytes.size()&&parse_envelope(frame,envelope)==Error::none);
         assert(envelope.update_chunk&&envelope.update_chunk->bytes==chunk.bytes);
     }
+    if(const auto link=links.find(to);link!=links.end()&&kind==Kind::update_chunk&&link->second.losses&&chunk.offset==link->second.lost_chunk*2048){
+        --link->second.losses;link->second.back_at=clock_ms+link->second.outage;interrupt_next_chunk=true;
+    }
     const bool interrupted=kind==Kind::update_chunk&&interrupt_next_chunk;
     if(interrupted)interrupt_next_chunk=false;
     const auto handled=transport.handle(local,envelope);
@@ -121,12 +129,14 @@ c::RuntimePeerStatus& add_peer(m::OctopusId owner,bool online=true,bool manageme
     auto& n=nodes[owner];n.boot=identity<m::BootId>(owner==one?11:12);
     c::RuntimePeerStatus peer;peer.id=owner;peer.boot_id=n.boot;peer.enrolled=true;peer.ready=online&&!management;peer.management_ready=online&&management;peer.firmware_identity=n.elf;peers.push_back(peer);return peers.back();
 }
-void setup(){
+void setup(size_t image_bytes=4096){
+    staged_bytes.resize(image_bytes);running_bytes.resize(image_bytes);
     // Exercise every byte value, including NUL and JSON delimiters, on the wire.
     for(size_t i=0;i<staged_bytes.size();++i){staged_bytes[i]=char(i);running_bytes[i]=char(255-i);}
     std::string error;assert(u::parse_release_manifest(manifest,uploaded_release,error));
     const auto replace=[](std::string& text,const std::string& from,const std::string& to){const auto at=text.find(from);assert(at!=std::string::npos);text.replace(at,from.size(),to);};
     replace(uploaded_release.canonical,uploaded_release.image_sha256,sha(staged_bytes));uploaded_release.image_sha256=sha(staged_bytes);
+    replace(uploaded_release.canonical,"\"image_bytes\":\""+std::to_string(uploaded_release.image_bytes)+"\"","\"image_bytes\":\""+std::to_string(image_bytes)+"\"");uploaded_release.image_bytes=image_bytes;
     running_release=uploaded_release;
     running_release.release_id="running-release";running_release.image_elf_sha256=std::string(64,'d');
     running_release.canonical=uploaded_release.canonical;auto at=running_release.canonical.find(uploaded_release.release_id);assert(at!=std::string::npos);running_release.canonical.replace(at,uploaded_release.release_id.size(),running_release.release_id);
@@ -144,7 +154,10 @@ void upload_once(){
     nodes[local].staged=uploaded_release;nodes[local].bytes=staged_bytes;nodes[local].phase="staged_image";event("stage");
     u::system_upload_progress(staged_bytes.size());assert(u::finish_system_upload(error)==ESP_OK&&phase()=="distributing");
 }
-void poll(){u::poll_group_update();clock_ms+=1000;}
+void poll(){
+    for(auto& [owner,link]:links)if(link.back_at&&clock_ms>=link.back_at){link.back_at=0;for(auto& peer:peers)if(peer.id==owner)peer.management_ready=true;}
+    u::poll_group_update();clock_ms+=1000;
+}
 template<class Predicate>void until(Predicate condition,unsigned limit=400){for(unsigned n=0;n<limit&&!condition();++n)poll();if(!condition())std::cerr<<u::cohort_status_json()<<"\n";assert(condition());}
 size_t find(m::OctopusId owner,std::string_view action){for(size_t i=0;i<events.size();++i)if(events[i].owner==owner&&events[i].action==action)return i;assert(false);return 0;}
 void distribution(){
@@ -343,19 +356,123 @@ void rejected_stream_can_later_complete(bool missing){
 void missing_stream(){rejected_stream_can_later_complete(true);}void bad_stream_hash(){rejected_stream_can_later_complete(false);}
 void run(void(*scenario)()){const auto child=fork();assert(child>=0);if(child==0){scenario();std::cout.flush();_exit(0);}int status=0;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0);}
 void offline(){skipped_offline();}
+// A user's update repeats the transfer to a member that refused its image, and
+// no member restarts before that member has an image or was left out.
 void rejected(){
     setup();add_peer(one);add_peer(two);
     nodes[one].elf=nodes[two].elf=nodes[local].elf;for(auto& peer:peers)peer.firmware_identity=nodes[local].elf;
     upload_once();until([]{return nodes[one].staged.has_value();});
     assert(!nodes[one].selected&&!nodes[local].selected);corrupt_next_chunk=true;
-    until([]{return phase()=="failed";});
-    const auto report=cohort();const auto targets=report.get("targets")->array;
-    assert(field(targets[1],"phase")=="staged"&&field(targets[2],"phase")=="failed"&&!field(targets[2],"error").empty());
-    assert(!nodes[local].selected&&!nodes[one].selected&&!nodes[two].selected&&!nodes[two].staged);
-    assert(field(*report.get("last_failed_upload"),"phase")=="failed");
+    until([]{return stage_attempts==2;});
+    assert(phase()=="distributing"&&!nodes[two].staged&&!nodes[two].maintenance&&field(cohort().get("targets")->array[2],"phase")=="queued");
     for(const auto& item:events)assert(item.action!="activate");
-    assert(!nodes[one].maintenance&&!nodes[two].maintenance);
-    const auto count=events.size();for(unsigned turn=0;turn<8;++turn)poll();assert(phase()=="failed"&&events.size()==count);
-    std::cout<<"PASS browser cohort with one staged member and a second full-image SHA rejection fails before any activation\n";
+    until([]{return nodes[local].selected;});
+    assert(stage_attempts==3&&nodes[one].selected&&nodes[two].selected&&nodes[two].bytes==staged_bytes);
+    assert(find(two,"stage")<find(one,"activate")&&cohort().get("last_failed_upload")->type==c::Json::Type::null_value);
+    std::cout<<"PASS a member that refuses one complete image receives it again before any activation\n";
 }
-int main(int argc,char** argv){assert(argc==2);std::ifstream file(argv[1]);manifest.assign(std::istreambuf_iterator<char>(file),{});assert(!manifest.empty());run(distribution);run(poll_intervals);run(offline);run(catchup);run(matching_hello_releases_sync_fence);run(same_image);run(receiver_staging);run(rejected);run(retry_transient);run(authority_denials);run(rollback_budget);run(logical_restart_during_chunk);run(streaming_without_chunk_results);run(binary_chunks_bind_to_the_accepted_begin);run(fifo_backpressure_is_local);run(missing_stream);run(bad_stream_hash);run(upload_failure_reporting);run(source_failure_reporting);run(multiple_failure_reporting);}
+// Enough for eight turns, so that a transfer can be lost after a turn succeeded.
+constexpr size_t turn_bytes=16*2048,long_image=8*turn_bytes;
+size_t actions(m::OctopusId owner,std::string_view action){return size_t(std::count_if(events.begin(),events.end(),[&](const auto& item){return item.owner==owner&&item.action==action;}));}
+bool busy(){const auto current=phase();return current=="distributing"||current=="activating";}
+std::string reported(m::OctopusId owner){const auto report=cohort();for(const auto& row:report.get("automatic_failures")->array)if(field(row,"octopus_id")==owner.str())return field(row,"phase");return "";}
+bool fenced(m::OctopusId owner){for(auto fence=maintenance_fences.rbegin();fence!=maintenance_fences.rend();++fence)if(fence->first==owner)return fence->second;return false;}
+void user_update_skips(m::OctopusId owner,uint64_t limit){
+    const auto started=clock_ms;until([]{return nodes[local].selected;},2000);
+    assert(field(cohort().get("targets")->array[1],"phase")=="skipped"&&clock_ms-started<=limit);
+    assert(!nodes[owner].selected&&!nodes[owner].staged&&!nodes[owner].maintenance&&!fenced(owner));
+    assert(nodes[two].selected&&nodes[two].bytes==staged_bytes&&actions(owner,"begin")<=4);
+}
+void lost_transfers(){
+    for(const uint64_t outage:{3000,30000,110000}){
+        const auto child=fork();assert(child>=0);
+        if(child==0){
+            setup(long_image);add_peer(one);add_peer(two);links[one]={16,outage};
+            upload_once();user_update_skips(one,300000);_exit(0);
+        }
+        int status=0;assert(waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0);
+    }
+    std::cout<<"PASS a member that loses every transfer is left out of a user's update within five minutes; other members and the main are updated\n";
+}
+// Each transfer gets one turn further than the one before it.
+void creeping_transfers(){
+    setup(64*turn_bytes);add_peer(one);add_peer(two);links[one]={16,3000};upload_once();
+    size_t begins=0;const auto started=clock_ms;
+    until([&]{const auto now=actions(one,"begin");if(now!=begins){begins=now;links[one].lost_chunk=16*now;}return nodes[local].selected;},2000);
+    assert(begins==4&&!nodes[one].selected&&nodes[two].selected&&clock_ms-started<300000);
+    std::cout<<"PASS restarts are limited even when each transfer gets a little further\n";
+}
+// As on the device, the link's full queue slows a transfer to about 95 seconds.
+void one_late_loss(){
+    setup(48*turn_bytes);add_peer(one);links[one]={47*16,30000,1};upload_once();
+    until([]{full_chunk_attempts=clock_ms/1000%2;return nodes[local].selected;});
+    assert(nodes[one].selected&&nodes[one].bytes==staged_bytes&&actions(one,"begin")==2);
+    std::cout<<"PASS a transfer lost once near its end is repeated within the same update\n";
+}
+// The other member needs 95 seconds of its own after the first one is given up.
+void leaves_during_transfer(const char* what,void(*leave)()){
+    setup(95*turn_bytes);add_peer(one);add_peer(two);upload_once();
+    const auto started=clock_ms;until([&]{return clock_ms-started>=50000;});
+    assert(actions(one,"chunk")>100&&!nodes[one].staged);leave();
+    until([]{return nodes[local].selected;},2000);
+    assert(clock_ms-started<=280000&&field(cohort().get("targets")->array[1],"phase")=="skipped");
+    assert(!nodes[one].selected&&!fenced(one)&&nodes[two].selected&&nodes[two].bytes==staged_bytes);
+    std::cout<<"PASS a member that "<<what<<" during its transfer holds up the update for two minutes at most\n";
+}
+void removed_during_transfer(){leaves_during_transfer("is removed",[]{assert(peers.front().id==one);peers.erase(peers.begin());});}
+void unplugged_during_transfer(){leaves_during_transfer("is unplugged",[]{assert(peers.front().id==one);peers.front().ready=false;});}
+void refused_images(){
+    setup();add_peer(one);add_peer(two);reject_stage.insert(one);upload_once();user_update_skips(one,300000);
+    assert(actions(one,"begin")==4);
+    std::cout<<"PASS a member that refuses every complete image is left out of a user's update\n";
+}
+// Runs an hour of automatic updates. The first member never takes the image;
+// the second one must still be updated, and new uploads must be accepted.
+void failing_hour(const char* what,size_t image_bytes,uint64_t limit){
+    add_peer(one,true,true);add_peer(two,true,true);
+    unsigned occupied=0,longest=0,run=0;bool completed=false;
+    poll();assert(busy()&&reported(one).empty());
+    for(unsigned n=0;n<3600;++n){
+        poll();if(busy()){++occupied;longest=std::max(longest,++run);}else run=0;
+        if(nodes[two].selected&&peers.back().firmware_identity!=running_release.image_elf_sha256){
+            peers.back().firmware_identity=nodes[two].elf=running_release.image_elf_sha256;
+            peers.back().boot_id=nodes[two].boot=identity<m::BootId>(22);peers.back().ready=true;peers.back().management_ready=false;
+        }
+        // The finished job no longer names the first member, so its pause does.
+        if(phase()=="complete"&&!completed){completed=true;assert(reported(one)=="skipped");}
+    }
+    if(occupied*1000>limit)std::cerr<<what<<": busy "<<occupied<<" s, longest "<<longest<<" s\n";
+    assert(completed&&occupied*1000<=limit&&longest<=300&&nodes[two].bytes==running_bytes&&nodes[two].bytes.size()==image_bytes);
+    assert(!nodes[one].selected&&!nodes[one].maintenance&&reported(one)=="skipped"&&reported(two).empty());
+    // The member stays on the list of automatic updates.
+    until([]{return !busy();});std::string error;assert(u::begin_system_upload(uploaded_release,error)==ESP_OK);
+    u::fail_system_upload("The browser left");
+    links.clear();refuse_begin.clear();reject_stage.clear();ignore_activation.clear();
+    for(auto& peer:peers)if(peer.id==one)peer.management_ready=true;
+    until([]{return nodes[one].selected;},2000);assert(nodes[one].bytes==running_bytes);
+    std::cout<<"PASS "<<what<<" leaves an hour of automatic updates mostly idle, never holds up another member and is updated once it can be\n";
+}
+void hour_of_lost_transfers(){setup(long_image);links[one]={16,30000};failing_hour("a member that loses every transfer",long_image,900000);}
+void hour_of_refused_begins(){setup();refuse_begin.insert(one);failing_hour("a member that refuses every transfer",4096,900000);}
+void hour_of_refused_images(){setup();reject_stage.insert(one);failing_hour("a member that refuses every complete image",4096,60000);}
+void hour_without_activation(){
+    setup();ignore_activation.insert(one);add_peer(one,true,true);
+    unsigned occupied=0;for(unsigned n=0;n<3600;++n){poll();occupied+=busy();}
+    assert(occupied<=900&&reported(one)=="skipped");
+    std::cout<<"PASS a member that never restarts into its image is retried with growing pauses\n";
+}
+void briefly_busy(){
+    setup();add_peer(one);add_peer(two);refuse_begin.insert(one);upload_once();
+    for(unsigned n=0;n<100;++n)poll();
+    assert(actions(one,"refuse")>=90&&phase()=="distributing");refuse_begin.clear();
+    until([]{return nodes[local].selected;});assert(nodes[one].selected&&nodes[two].selected&&actions(one,"begin")==1);
+    std::cout<<"PASS a member that is busy for a hundred seconds is still part of the update\n";
+}
+void unreadable_source(){
+    setup();add_peer(one,true,true);unreadable_running_image=true;
+    unsigned occupied=0;for(unsigned n=0;n<3600;++n){poll();occupied+=busy();}
+    assert(occupied<=30&&actions(one,"begin")<=8&&reported(one)=="skipped"&&!fenced(one));
+    std::cout<<"PASS an unreadable running image pauses automatic updates\n";
+}
+int main(int argc,char** argv){assert(argc==2);std::ifstream file(argv[1]);manifest.assign(std::istreambuf_iterator<char>(file),{});assert(!manifest.empty());run(distribution);run(poll_intervals);run(offline);run(catchup);run(matching_hello_releases_sync_fence);run(same_image);run(receiver_staging);run(rejected);run(retry_transient);run(authority_denials);run(rollback_budget);run(logical_restart_during_chunk);run(streaming_without_chunk_results);run(binary_chunks_bind_to_the_accepted_begin);run(fifo_backpressure_is_local);run(missing_stream);run(bad_stream_hash);run(upload_failure_reporting);run(source_failure_reporting);run(multiple_failure_reporting);
+    run(lost_transfers);run(creeping_transfers);run(one_late_loss);run(removed_during_transfer);run(unplugged_during_transfer);run(refused_images);run(hour_of_lost_transfers);run(hour_of_refused_begins);run(hour_of_refused_images);run(hour_without_activation);run(briefly_busy);run(unreadable_source);}
