@@ -92,8 +92,8 @@
       "id": "boot-setup-ignores-fabrics",
       "check": "a board with fabrics opens no window",
       "file": "main/main.cpp",
-      "find": "    if(matter.fabric_count)return ESP_ERR_INVALID_STATE;\n    return amity_matter_open_commissioning(300);",
-      "replace": "return amity_matter_open_commissioning(300);"
+      "find": "    if(matter.fabric_count)return ESP_ERR_INVALID_STATE;\n",
+      "replace": ""
     },
     {
       "id": "boot-setup-two-fabrics",
@@ -101,6 +101,34 @@
       "file": "main/main.cpp",
       "find": "    if(matter.fabric_count)return ESP_ERR_INVALID_STATE;",
       "replace": "if(matter.fabric_count>1)return ESP_ERR_INVALID_STATE;"
+    },
+    {
+      "id": "boot-setup-ignores-remotes",
+      "check": "a main with a paired remote opens no window",
+      "file": "main/main.cpp",
+      "find": "        if(remotes.count){",
+      "replace": "        if(false){"
+    },
+    {
+      "id": "boot-setup-remote-stops-unclaimed",
+      "check": "an unclaimed board opens whatever is stored",
+      "file": "main/main.cpp",
+      "find": "    if(group.coordinator){\n        ble_remote_status_t",
+      "replace": "    if(true){\n        ble_remote_status_t"
+    },
+    {
+      "id": "boot-setup-remotes-unknown",
+      "check": "remotes that are not known yet are not taken for none",
+      "file": "main/main.cpp",
+      "find": "        if(!remotes.ready)return ESP_ERR_NOT_FINISHED;\n",
+      "replace": ""
+    },
+    {
+      "id": "boot-setup-remote-is-failure",
+      "check": "leaving setup to the admin page is not retried or logged as a failure",
+      "file": "main/main.cpp",
+      "find": "a remote is paired\");\n            return ESP_ERR_INVALID_STATE;",
+      "replace": "a remote is paired\");\n            return ESP_FAIL;"
     },
     {
       "id": "boot-setup-window-length",

@@ -47,6 +47,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         setup-button-matter setup-button-add
         await-claim await-member await-claim-lost await-prepared await-recovery
         matter-boot-unclaimed matter-boot-configured matter-boot-original matter-boot-fabric matter-boot-original-fabrics
+        matter-boot-unclaimed-remote matter-boot-original-remote-asleep matter-boot-original-remote-connected
+        matter-boot-remotes-unknown matter-boot-no-remotes-unknown matter-boot-remotes-never-known
         matter-boot-member matter-boot-prepared matter-boot-retired matter-boot-recovery matter-boot-uninitialized
         matter-boot-without-authority matter-boot-enrollment-open matter-boot-firmware-not-ready
         matter-boot-without-consortium matter-boot-without-activation matter-boot-status-invalid matter-boot-open-retry

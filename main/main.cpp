@@ -191,6 +191,18 @@ esp_err_t open_boot_matter_setup() {
     const auto read=amity_matter_get_status(&matter);
     if(read!=ESP_OK)return read;
     if(matter.fabric_count)return ESP_ERR_INVALID_STATE;
+    // Remotes are not listened for while a window is open, so a main with a
+    // paired one leaves setup to its admin page. An unclaimed board has no
+    // admin page and always opens. The saved remotes are known once ready.
+    if(group.coordinator){
+        ble_remote_status_t remotes{};
+        ble_remote_get_status(&remotes);
+        if(remotes.count){
+            ESP_LOGI("amity","Matter setup not opened automatically; a remote is paired");
+            return ESP_ERR_INVALID_STATE;
+        }
+        if(!remotes.ready)return ESP_ERR_NOT_FINISHED;
+    }
     return amity_matter_open_commissioning(300);
 }
 void start_boot_matter_setup() {

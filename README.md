@@ -127,7 +127,7 @@ There are many options for connecting a multi-adapter Amity. Generally, there wi
 
 Amity must be enrolled with a Matter home automation system to operate and to join your WiFi network.
 
-Amity Matter setup opens automatically at boot on a fresh board with no current Matter pairings; no button press is required. An Amity whose last Matter pairing was removed opens Matter setup again at boot.
+Amity Matter setup opens automatically at boot on a fresh board with no current Matter pairings; no button press is required. An Amity whose last Matter pairing was removed opens Matter setup again at boot, unless a remote is paired with it. In that case, open Matter setup from the Matter tab of Amity's admin page by pressing 'Start pairing'.
 
 Use the Matter pairing information from the provisioned setup card to complete Matter enrollment.
 

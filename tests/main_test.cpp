@@ -177,6 +177,10 @@ struct Board {
     unsigned windows = 0;
     esp_err_t status_result = ESP_OK, open_result = ESP_OK;
     unsigned status_failures = 0, open_failures = 0;
+    // Paired remotes, whether the first is connected rather than asleep, and
+    // how many reads find them not yet known.
+    unsigned remotes = 0, remotes_unknown = 0;
+    bool remote_connected = false;
     // Wi-Fi power save, and the errors each call returns.
     wifi_ps_type_t power_save = WIFI_PS_MIN_MODEM;
     bool power_save_ignored = false;
@@ -438,6 +442,22 @@ void install_boot() {
         registered.maintenance_end = std::move(end);
     });
     install<&heap_caps_get_free_size>([](uint32_t) -> size_t { return 65536; });
+    install<&ble_remote_get_status>([](ble_remote_status_t *status) {
+        *status = {};
+        // The saved remotes are read when the component starts.
+        if (!count("ble_remote_start")) return;
+        if (board.remotes_unknown) {
+            --board.remotes_unknown;
+            return;
+        }
+        status->ready = true;
+        status->count = board.remotes;
+        for (unsigned i = 0; i < board.remotes; ++i) status->remotes[i].waiting = true;
+        if (board.remote_connected) {
+            status->remotes[0].waiting = false;
+            status->remotes[0].connected = true;
+        }
+    });
     install<&amity::radio::start>([] { return ESP_OK; });
     install<&amity::consortium::runtime_register_gatt>([] { return ESP_OK; });
     install<&amity_matter_start>([](const amity_matter_callbacks_t *callbacks) {
@@ -1246,8 +1266,9 @@ void await_recovery() {
 
 // The automatic Matter setup at boot. A board's boot opens one 300 s window
 // when its firmware is healthy, its runtime is initialized, it is not a member,
-// it is eligible for original setup or a proven original with authority, and
-// Matter has no fabric. It needs no station address, button or radio.
+// it is eligible for original setup or a proven original with authority and no
+// paired remote, and Matter has no fabric. It needs no station address or
+// button.
 
 // The seam calls named after the first call of marker.
 std::size_t calls_after(const char *marker, const char *name) {
@@ -1289,6 +1310,62 @@ void matter_boot_original() {
     board.configuration = saved(configuration({"Watch"}));
     expect_boot_window();
     CHECK(original_interfaces_enabled.load());
+}
+
+// Each retry waits 100 ms.
+void retries_every_100_ms(std::function<void()> then = {}) {
+    amity_fake::on_delay([then = std::move(then)](TickType_t ticks) {
+        CHECK(ticks == pdMS_TO_TICKS(100));
+        if (then) then();
+    });
+}
+// An unclaimed board has no admin page to open setup from, so it opens whatever
+// is stored.
+void matter_boot_unclaimed_remote() {
+    install_boot();
+    install<&ble_remote_get_status>([](ble_remote_status_t *status) {
+        *status = {};
+        status->ready = true;
+        status->count = 1;
+    });
+    expect_boot_window();
+}
+// A main with a paired remote decides not to open, whether the remote is asleep
+// or connected. That is no failure: it is neither retried nor logged as one.
+template <bool connected> void matter_boot_original_remote() {
+    install_boot();
+    install_interfaces();
+    original();
+    board.remotes = connected ? 2 : 1;
+    board.remote_connected = connected;
+    app_main();
+    CHECK(count("amity_matter_open_commissioning") == 0 && board.windows == 0);
+    CHECK(count("ble_remote_get_status") == 1 && amity_fake::delays() == 0);
+    CHECK(amity_fake::logged("Matter setup not opened automatically; a remote is paired"));
+    CHECK(!amity_fake::logged("Could not open Matter setup automatically"));
+}
+// Remotes that are not known yet are neither none nor some: it asks again.
+template <unsigned remotes> void matter_boot_remotes_unknown() {
+    install_boot();
+    install_interfaces();
+    original();
+    board.remotes = remotes;
+    board.remotes_unknown = 2;
+    retries_every_100_ms();
+    app_main();
+    CHECK(count("ble_remote_get_status") == 3 && amity_fake::delays() == 2);
+    CHECK(board.windows == (remotes ? 0 : 1) && count("amity_matter_open_commissioning") == board.windows);
+    CHECK(amity_fake::logged("Matter setup not opened automatically; a remote is paired") == (remotes != 0));
+}
+void matter_boot_remotes_never_known() {
+    install_boot();
+    install_interfaces();
+    original();
+    board.remotes_unknown = 1000;
+    retries_every_100_ms();
+    app_main();
+    CHECK(count("amity_matter_open_commissioning") == 0 && amity_fake::delays() == 49);
+    CHECK(amity_fake::logged("Could not open Matter setup automatically: ESP_ERR_NOT_FINISHED"));
 }
 
 // Boots and expects no window, and no Matter status read for it.
@@ -1380,13 +1457,6 @@ void after_activation(std::function<void()> failures) {
     install<&web_admin::finish_configuration_activation>([failures = std::move(failures)] {
         failures();
         return board.activation;
-    });
-}
-// Each retry waits 100 ms.
-void retries_every_100_ms(std::function<void()> then = {}) {
-    amity_fake::on_delay([then = std::move(then)](TickType_t ticks) {
-        CHECK(ticks == pdMS_TO_TICKS(100));
-        if (then) then();
     });
 }
 void matter_boot_status_invalid() {
@@ -2103,6 +2173,12 @@ int main(int argc, char **argv) {
         {"matter-boot-unclaimed", matter_boot_unclaimed},
         {"matter-boot-configured", matter_boot_configured},
         {"matter-boot-original", matter_boot_original},
+        {"matter-boot-unclaimed-remote", matter_boot_unclaimed_remote},
+        {"matter-boot-original-remote-asleep", matter_boot_original_remote<false>},
+        {"matter-boot-original-remote-connected", matter_boot_original_remote<true>},
+        {"matter-boot-remotes-unknown", matter_boot_remotes_unknown<1>},
+        {"matter-boot-no-remotes-unknown", matter_boot_remotes_unknown<0>},
+        {"matter-boot-remotes-never-known", matter_boot_remotes_never_known},
         {"matter-boot-fabric", matter_boot_fabric},
         {"matter-boot-original-fabrics", matter_boot_original_fabrics},
         {"matter-boot-member", matter_boot_member},
