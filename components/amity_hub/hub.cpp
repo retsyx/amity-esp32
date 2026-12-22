@@ -447,7 +447,12 @@ void Hub::identity(BusSide side, const cec::Frame &frame) {
         break;
     case 0x8c: send(side, 15, {0x87, 0, 0, 0}); break;
     case 0xa5: send(side, 15, {0xa6, 6, static_cast<uint8_t>(front ? 0x10 : 0x80), 0, 0}); break;
-    case 0x46: if (src < 15) send(side, src, {0x47, 'a', 'm', 'i', 't', 'y'}); break;
+    case 0x46: {
+        if (src == 15) break;
+        const auto reply = "\x47" + osd_name_;
+        transport_.send(side, src, reinterpret_cast<const uint8_t *>(reply.data()), reply.size());
+        break;
+    }
     case 0x9f: if (src < 15) send(side, src, {0x9e, 6}); break;
     case 0xff: if (src < 15) send(side, src, {0, 0xff, 4}); break;
     case 0x8f: {

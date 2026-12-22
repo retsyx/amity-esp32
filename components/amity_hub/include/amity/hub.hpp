@@ -73,6 +73,7 @@ public:
 class Hub {
 public:
     explicit Hub(Transport &transport) : transport_(transport) {}
+    void set_osd_name(std::string name) { osd_name_ = std::move(name); }
     bool execute_owned(const system::OwnedIntent&);
     static bool source_input_announcement(const system::OwnedIntent&);
     bool source_input_announcement_here(const system::OwnedIntent&) const;
@@ -134,6 +135,7 @@ private:
     bool recipient_held(const Device&);
     bool finite_press(const Device&, const uint8_t*, size_t);
     Transport &transport_;
+    std::string osd_name_ = system::amity_osd_name();
     uint64_t owned_generation_ = 1;
     std::optional<BusSide> owner_source_side_, owner_audio_side_;
     Activity context_;

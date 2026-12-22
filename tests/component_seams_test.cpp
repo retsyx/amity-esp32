@@ -135,14 +135,15 @@ void complete() {
                 &HubService::activity_generation, &HubService::release_key, &HubService::standby, &HubService::discover,
                 &HubService::activity_state, &HubService::snapshot, &HubService::on_change, &HubService::playback_state,
                 &HubService::on_configuration_applied, &HubService::activity_setup_in_progress,
-                &HubService::set_system_identity, &HubService::set_boot_identity, &HubService::set_coordinator_authority,
+                &HubService::set_system_identity, &HubService::set_boot_identity, &HubService::set_osd_name,
+                &HubService::set_coordinator_authority,
                 &HubService::transition_coordinator_authority, &HubService::retire_membership,
                 &HubService::begin_maintenance, &HubService::end_maintenance, &HubService::maintenance_ready,
                 &HubService::configure_scoped, &HubService::submit_owned, &HubService::submit_key_edges,
                 &HubService::bind_owned_controller, &HubService::set_owned_authorizer, &HubService::set_owned_observer,
                 &HubService::update_owned_snapshot, &HubService::forget_owned_snapshots, &HubService::refresh_owned_context,
                 &HubService::owned_snapshots, &HubService::fence_owned, &HubService::discover_owned,
-                &HubService::executing_configuration_revision) == 41);
+                &HubService::executing_configuration_revision) == 42);
     CHECK(seams(&web_admin::load_configuration, &web_admin::configuration_is_passive,
                 &web_admin::configuration_needs_recovery, &web_admin::finish_configuration_activation,
                 &web_admin::admin_request, &web_admin::activity_editor_request) == 6);

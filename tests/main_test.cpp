@@ -419,6 +419,9 @@ void install_boot() {
                                                         model::OctopusId local) {
         CHECK(group == consortium && local == octopus);
     });
+    install<&amity::HubService::set_osd_name>([](amity::HubService &, std::string name) {
+        CHECK(name == board.startup.osd_name);
+    });
     install<&amity::HubService::set_coordinator_authority>([](amity::HubService &, bool enabled) {
         board.authority.push_back(enabled);
     });
@@ -680,6 +683,7 @@ void install_retirement() {
 void member() {
     board.startup.role = RuntimeStartup::member;
     board.startup.consortium_id = consortium;
+    board.startup.osd_name = "amity2";
     board.status.member = true;
     board.status.phase = "member";
     board.setup_eligible = false;
@@ -715,7 +719,8 @@ void check_boot() {
                    "device_settings::set_setup_button_handler", "device_settings::start_reset_button",
                    "config_store::load_system_identity", "amity::consortium::runtime_read_startup",
                    "amity_matter_set_controller_enabled", "amity::HubService::set_system_identity",
-                   "amity::HubService::set_coordinator_authority", "system_services::boot_id",
+                   "amity::HubService::set_osd_name", "amity::HubService::set_coordinator_authority",
+                   "system_services::boot_id",
                    "amity::HubService::set_boot_identity", "amity::HubService::start",
                    "system_services::adapter_settings::install", "amity::consortium::runtime_settings_hooks",
                    "amity::consortium::runtime_log_hooks", "web_admin::load", "amity::consortium::runtime_lifecycle_hooks",

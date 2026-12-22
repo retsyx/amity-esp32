@@ -240,7 +240,7 @@ HomeKit has its own pairing code, separate from Matter.
 
 ### Adding an Amity to a Multi-Amity Setup
 
-To add an uninitialized Amity to an existing Amity system, open the Amity devices tab, and press 'Add'. Hold the new Amity’s `RESET` button for approximately three seconds. Enter the new Amity's name, and add it.
+To add an uninitialized Amity to an existing Amity system, open the Amity devices tab, and press 'Add'. Hold the new Amity’s `RESET` button for approximately three seconds. Enter the new Amity's name, and add it. The TV may show the original Amity as `amity`, and the added ones as `amity2`, `amity3` and `amity4`.
 
 Note that Amity administration continues solely on the main Amity. Additional boards are configured and controlled entirely by the main Amity.
 

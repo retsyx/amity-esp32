@@ -118,6 +118,12 @@ Identity generate(unsigned n) {
 }
 
 Peer peer(const Identity &identity) { return {identity.id, identity.der, identity.spki, true}; }
+// A peer as the main stores it, with the OSD name it gave that member.
+Peer named(const Identity &identity, unsigned number) {
+    auto value = peer(identity);
+    value.osd_name = model::amity_osd_name(number);
+    return value;
+}
 
 // A self-signed leaf with the profile load_identity writes, written here so a
 // scenario can change one property at a time.
@@ -306,7 +312,7 @@ Group coordinator_group(const Identity &authority) {
 // The stored state of a coordinator that admitted member.
 std::string group_record(const Identity &authority, const Identity &member) {
     auto group = coordinator_group(authority);
-    group.peers.push_back(peer(member));
+    group.peers.push_back(named(member, 2));
     amity_tls_fake::erase_partition();
     CHECK(platform::save_group(group) == ESP_OK);
     return amity_tls_fake::blobs().at("amity_group/state");
@@ -603,7 +609,7 @@ void roster_capacity() {
     start();
     const auto authority = generate(1), member = generate(2), second = generate(3), third = generate(4);
     auto group = coordinator_group(authority);
-    group.peers = {peer(member), peer(second), peer(third)};
+    group.peers = {named(member, 2), named(second, 3), named(third, 4)};
     amity_tls_fake::erase_partition();
     CHECK(platform::save_group(group) == ESP_OK);
     Group restored;
@@ -880,12 +886,12 @@ void record_storage() {
 bool same_group(const Group &a, const Group &b) {
     if (a.role != b.role || a.consortium != b.consortium || a.authority != b.authority || a.revision != b.revision ||
         a.authority_host != b.authority_host || a.join_id != b.join_id || a.joining_id != b.joining_id ||
-        a.join_digest != b.join_digest || a.join_hostname != b.join_hostname || a.join_revision != b.join_revision ||
+        a.osd_name != b.osd_name || a.join_digest != b.join_digest || a.join_hostname != b.join_hostname || a.join_revision != b.join_revision ||
         a.peers.size() != b.peers.size())
         return false;
     for (std::size_t n = 0; n < a.peers.size(); ++n) {
         const auto &x = a.peers[n], &y = b.peers[n];
-        if (x.id != y.id || x.der != y.der || x.pin != y.pin || x.active != y.active) return false;
+        if (x.id != y.id || x.der != y.der || x.pin != y.pin || x.active != y.active || x.osd_name != y.osd_name) return false;
     }
     return true;
 }
@@ -911,6 +917,7 @@ void group_storage() {
     group.join_digest = std::string(64, 'e');
     group.join_revision = 1;
     group.join_hostname = "living-room";
+    group.osd_name = "amity2";
     group.peers.push_back(peer(coordinator));
     amity_tls_fake::writes().clear();
     CHECK(platform::save_group(group) == ESP_OK);
@@ -942,7 +949,7 @@ void group_capacity() {
     largest.size = 1024;
     std::vector<Identity> leaves;
     for (unsigned n = 0; n < 4; ++n) leaves.push_back(write_leaf(id<model::OctopusId>(20 + n), largest));
-    for (unsigned n = 0; n < 3; ++n) group.peers.push_back(peer(leaves[n]));
+    for (unsigned n = 0; n < 3; ++n) group.peers.push_back(named(leaves[n], 2 + n));
     group.peers[1].active = false;
     amity_tls_fake::erase_partition();
     CHECK(platform::save_group(group) == ESP_OK);

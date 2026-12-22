@@ -31,7 +31,7 @@ inline int starting_board=0;
 inline int submission_gap_us=25;
 inline void completed(const Port&,const cec::Frame&,cec::TxResult);
 // Until then a board's timer does not tick, and its pins stay as they are.
-inline std::array<int64_t,2> timer_held_until{};
+inline std::array<int64_t,5> timer_held_until{};
 
 // Bus::Impl::service() without its queues' memory management.
 inline void service(Port& p){
@@ -131,10 +131,12 @@ inline void completed(const Port& port,const cec::Frame& sent,cec::TxResult resu
         if(sent.data[1]==0x82||sent.data[1]==0x86)line.route=static_cast<uint16_t>(sent.data[2]<<8|sent.data[3]);
     }
 }
-// A board's timer ticks every 50 us, two boards 25 us apart. Every engine of a
-// board samples its line before any of them changes its output.
+// A board's timer ticks every 50 us, and each board has its own phase. Every
+// engine of a board samples its line before any of them changes its output.
+// 25 us steps keep two boards apart; 10 us steps keep five apart.
+inline int step_us=25;
 inline void tick(){
-    fixture_time+=25;const int board=static_cast<int>(fixture_time/25%2);
+    fixture_time+=step_us;const int board=static_cast<int>(fixture_time/step_us%(50/step_us));
     for(size_t i=0;i<replies.size();)if(replies[i].due<=fixture_time){auto& port=*replies[i].port;port.queue.push_back({replies[i].frame,4,{},nullptr});if(port.service_at<0)port.service_at=fixture_time;replies.erase(replies.begin()+static_cast<long>(i));}else ++i;
     static std::vector<std::pair<Port*,bool>> outputs;outputs.clear();
     const auto run=[&](Port& port,bool low,Line* line,Device* device){
@@ -171,9 +173,10 @@ struct Amity {
     amity::HubService hub;FakeTask* task=nullptr;m::OctopusId id;m::BootId boot;int64_t next_pass=0;
     std::vector<std::pair<int,int>> adapters;
     // Each pair is one adapter's Display-side and Source-side GPIO.
-    Amity(m::OctopusId owner,m::BootId started,std::vector<std::pair<int,int>> wired,bool main):id(owner),boot(started),adapters(std::move(wired)){
-        starting_board=main?0:1;
-        hub.set_system_identity(group,id);hub.set_boot_identity(boot);if(!main)hub.set_coordinator_authority(false);
+    // The first is the main. It named the others when they were added.
+    Amity(m::OctopusId owner,m::BootId started,std::vector<std::pair<int,int>> wired,unsigned number):id(owner),boot(started),adapters(std::move(wired)){
+        const bool main=number==1;starting_board=static_cast<int>(number-1)%(50/step_us);
+        hub.set_system_identity(group,id);hub.set_boot_identity(boot);hub.set_osd_name(m::amity_osd_name(number));if(!main)hub.set_coordinator_authority(false);
         cec::BoardProfile profile{cec::BoardProfileId::Development4Tentacle,1,amity::max_tentacles,{},-1,-1};
         for(uint8_t slot=0;slot<amity::max_tentacles;++slot){
             const auto pins=slot<adapters.size()?adapters[slot]:std::pair<int,int>{-1,-1};
@@ -187,7 +190,9 @@ struct Amity {
 // One main Amity, optionally with one added Amity behind a delayed link. They
 // can start in either order.
 struct Theater {
-    std::unique_ptr<Amity> main,member;int64_t link_delay_us=10000;bool linked=true;
+    std::unique_ptr<Amity> main,member;
+    std::vector<std::unique_ptr<Amity>> others; // More added Amities, which only share the wires.
+    int64_t link_delay_us=10000;bool linked=true;
     m::LinkId link=identity<m::LinkId>('6');uint64_t revision=1;
     const m::OctopusId main_id=identity<m::OctopusId>('2'),member_id=identity<m::OctopusId>('3');
     m::BootId main_boot=identity<m::BootId>('4');const m::BootId member_boot=identity<m::BootId>('5');
@@ -199,24 +204,30 @@ struct Theater {
         lines=std::move(wiring);passed.clear();replies.clear();
         for(auto& line:lines)for(size_t i=0;i<line.devices.size();++i){line.devices[i].port->board=static_cast<int>(i%2);attached(line.devices[i]);}
     }
-    ~Theater(){main.reset();member.reset();fixture_tick=100000;}
+    ~Theater(){main.reset();member.reset();others.clear();fixture_tick=100000;}
     void add_main(std::vector<std::pair<int,int>> adapters){
-        main=std::make_unique<Amity>(main_id,main_boot,adapters,true);
+        main=std::make_unique<Amity>(main_id,main_boot,adapters,1);
         if(member)report_member();
     }
     void add_member(std::vector<std::pair<int,int>> adapters){
-        member=std::make_unique<Amity>(member_id,member_boot,adapters,false);
+        member=std::make_unique<Amity>(member_id,member_boot,adapters,2);
         member->hub.set_owned_observer([this](const auto& report){if(linked&&main)reports.push_back({fixture_time+link_delay_us,report});});
         assert(member->hub.bind_owned_controller(main_id,revision,main_boot)==ESP_OK);
+    }
+    void add_other(std::vector<std::pair<int,int>> adapters,unsigned number){
+        const auto digit=static_cast<char>('a'+others.size());
+        others.push_back(std::make_unique<Amity>(identity<m::OctopusId>(digit),identity<m::BootId>(digit),adapters,number));
+        assert(others.back()->hub.bind_owned_controller(main_id,revision,main_boot)==ESP_OK);
     }
     void report_member(){for(const auto& report:member->hub.owned_snapshots())if(report.owner==member_id)reports.push_back({fixture_time+link_delay_us,report});}
     void step(int64_t until){
         auto next=until;
         for(const auto* amity:{main.get(),member.get()})if(amity)next=std::min(next,amity->next_pass);
+        for(const auto& amity:others)next=std::min(next,amity->next_pass);
         if(!deliveries.empty())next=std::min(next,deliveries.front().due);
         if(!reports.empty())next=std::min(next,reports.front().due);
         for(const auto& reply:replies)next=std::min(next,reply.due);
-        if(next>fixture_time+50&&quiet())fixture_time=next-next%25-25;
+        if(next>fixture_time+50&&quiet())fixture_time=next-next%step_us-step_us;
         tick();
         while(!deliveries.empty()&&deliveries.front().due<=fixture_time){
             const auto intent=deliveries.front().intent;deliveries.pop_front();
@@ -224,7 +235,8 @@ struct Theater {
             latest_task=member->task;assert(member->hub.submit_owned(intent,auth,0));
         }
         while(!reports.empty()&&reports.front().due<=fixture_time){assert(main->hub.update_owned_snapshot(reports.front().report));reports.pop_front();}
-        for(auto* amity:{main.get(),member.get()})if(amity&&amity->next_pass<=fixture_time){latest_task=amity->task;run_idle(1);amity->next_pass=fixture_time+10000;}
+        const auto pass=[](Amity* amity){if(amity&&amity->next_pass<=fixture_time){latest_task=amity->task;run_idle(1);amity->next_pass=fixture_time+10000;}};
+        pass(main.get());pass(member.get());for(const auto& amity:others)pass(amity.get());
         if(main)latest_task=main->task;
     }
     void run_ms(int64_t ms){for(const auto until=fixture_time+ms*1000;fixture_time<until;)step(until);}
@@ -278,7 +290,7 @@ struct Theater {
     // and nothing current. The link must be lost already.
     void restart_main(){
         const auto adapters=main->adapters;main.reset();main_boot=identity<m::BootId>('8');
-        main=std::make_unique<Amity>(main_id,main_boot,adapters,true);latest_task=main->task;
+        main=std::make_unique<Amity>(main_id,main_boot,adapters,1);latest_task=main->task;
     }
     // Select one activity (-1 for Off) and let it and its consequences finish.
     void select(int index){

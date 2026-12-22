@@ -14,7 +14,8 @@ repository now contains the standalone project.
 For the table below, the front playback address is 4, the back TV address is
 0, and the front physical address is 1.0.0.0 (the Python default and the ESP32
 fallback when no usable back-side address is reported at startup). Headers
-change naturally if address allocation chooses another address.
+change naturally if address allocation chooses another address. An added Amity
+answers Give OSD Name with the name its main gave it, `amity2` to `amity4`.
 
 | Trigger | Front response | Back response |
 | --- | --- | --- |

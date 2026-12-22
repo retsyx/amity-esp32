@@ -33,6 +33,8 @@ public:
     // neither selects an activity nor arms its input release gate.
     bool activity_setup_in_progress()const;
     void set_system_identity(system::ConsortiumId,system::OctopusId);void set_boot_identity(system::BootId);
+    // This Amity's name on every CEC wire of all its adapters, before start().
+    void set_osd_name(std::string);
     void set_coordinator_authority(bool);esp_err_t transition_coordinator_authority(bool);
     esp_err_t retire_membership();esp_err_t begin_maintenance();void end_maintenance();bool maintenance_ready()const;
     using OwnedSender=ActivityHub::OwnedSender;

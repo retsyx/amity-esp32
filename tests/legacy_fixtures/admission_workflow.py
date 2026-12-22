@@ -77,6 +77,7 @@ struct AdmissionClient {
     bool encrypt(std::string_view value,std::string& out){out="encrypted:"+std::string(value);return true;}
     bool decrypt(std::string_view value,std::string& out){if(value.substr(0,10)!="encrypted:")return false;out=value.substr(10);return true;}
 };
+std::string proposed_osd_name;
 bool gatt_client_exchange(bool encrypted,std::string_view input,std::string& out){
     if(!exchange_ok)return false;
     if(!encrypted){assert(input=="public-handshake");++handshakes;out="public-response";return true;}
@@ -90,6 +91,7 @@ bool gatt_client_exchange(bool encrypted,std::string_view input,std::string& out
         JoinProposal proposal;assert(decode_join_proposal(request.get("proposal")->string,proposal));
         assert(proposal.coordinator_id==identity.id&&proposal.coordinator_leaf==identity.der&&proposal.coordinator_pin==identity.spki);
         assert(proposal.candidate_id==ident<model::OctopusId>(3)&&proposal.candidate_leaf=="candidate-leaf"&&proposal.candidate_pin==std::string(64,'c'));
+        proposed_osd_name=proposal.candidate_osd_name;
         out="{\"phase\":\"prepared\",\"join_id\":\""+group.join_id.str()+"\",\"digest\":\""+group.join_digest+"\",\"hostname\":\""+admission.hostname+"\"}";
     }
     else {assert(phase=="wifi");assert(request.get("ssid")->string==hex("private-network"));assert(request.get("password")->string==hex("private-password"));out=wifi_reply;}

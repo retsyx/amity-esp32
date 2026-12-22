@@ -217,6 +217,7 @@ struct HubService::Impl : Adapter {
     std::array<AdapterRuntimeState,amity::max_tentacles> cached_adapters{};
     std::array<uint16_t,amity::max_tentacles> front_defaults=filled_tentacles(uint16_t{0x1000});
     system::ConsortiumId consortium;system::OctopusId octopus;system::BootId local_boot;
+    std::string osd_name=system::amity_osd_name();
     std::atomic<bool> local_coordinator{true},authority_transition{false},maintenance{false},maintenance_applied{false},settings_gate{false},retiring{false};
     std::shared_ptr<Reply> pending_settings;system::BootId settings_boot;std::vector<AdapterAddressChange> settings_adapters;
     uint64_t settings_deadline=0;std::function<esp_err_t()> settings_persist;bool settings_paused=false,owner_started=false,execution_enabled=false;
@@ -1998,6 +1999,7 @@ esp_err_t HubService::start(const cec::BoardProfile& profile, const std::array<u
         }
         p.native_ports[p.native_port_count++] = {pin.tentacle_id, side, bus, pin.gpio};
     }
+    for (uint8_t id = 0; id < amity::max_tentacles; ++id) if (auto* engine = p.adapter(id)) engine->hub.set_osd_name(p.osd_name);
     return p.start_owner();
 }
 std::vector<AdapterRuntimeState> HubService::adapter_runtime_snapshot() const {
@@ -2158,6 +2160,7 @@ void HubService::set_system_identity(system::ConsortiumId consortium, system::Oc
     if (!impl_->task) { impl_->consortium = consortium; impl_->octopus = octopus; }
 }
 void HubService::set_boot_identity(system::BootId boot) { if (!impl_->task && boot) impl_->local_boot = boot; }
+void HubService::set_osd_name(std::string name) { if (!impl_->task) impl_->osd_name = std::move(name); }
 void HubService::set_coordinator_authority(bool local) {
     if (!impl_->task) impl_->local_coordinator.store(local);
 }
