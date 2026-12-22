@@ -95,7 +95,7 @@ static int worker_receives = -1;
 static bool fixture_present = false;
 static std::function<uint8_t(int)> fixture_peer_address;
 static std::function<std::string(int)> fixture_peer_name;
-static uint8_t fixture_peer(int gpio) { return fixture_peer_address ? fixture_peer_address(gpio) : gpio == 1 ? 0 : 4; }
+[[maybe_unused]] static uint8_t fixture_peer(int gpio) { return fixture_peer_address ? fixture_peer_address(gpio) : gpio == 1 ? 0 : 4; }
 static std::function<cec::TxResult(int, const cec::Frame&)> fixture_wait_outcome;
 static bool fixture_require_available_mutex = false;
 [[maybe_unused]] static bool fixture_wire_deadlines = false;
@@ -206,6 +206,8 @@ int64_t esp_timer_get_time() { return fixture_time += fixture_tick; }
     std::fprintf(stderr,"discovery failed: current=%u after=%u discovering=%d auto=%d pending=%zu time=%lld\n",hub.snapshot().discovery_generation,after_generation,hub.snapshot().discovering,fixture_async_autocomplete,fixture_pending.size(),(long long)fixture_time);
     assert(false && "incremental discovery did not complete");
 }
+// A test with its own wire model defines CEC_HUB_FIXTURE_OWN_BUS and cec::Bus.
+#ifndef CEC_HUB_FIXTURE_OWN_BUS
 namespace cec {
 struct Bus::Impl { int gpio = 0; uint8_t address = 15; std::deque<Frame> received; };
 Bus::Bus() : impl_(new Impl) {}
@@ -319,3 +321,4 @@ static bool fixture_complete_next(cec::TxResult result, int gpio) {
 static void fixture_complete_all(cec::TxResult result) {
     while (fixture_complete_next(result)) {}
 }
+#endif

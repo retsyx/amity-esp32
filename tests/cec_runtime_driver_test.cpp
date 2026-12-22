@@ -38,7 +38,7 @@ struct Task { void (*code)(void *); void *arg; bool pumping = false; };
 struct FakeTimer { TimerCallback callback = nullptr; void *arg = nullptr; bool running = false; };
 struct EmptyQueue {};
 Gpio GPIO;
-static uint64_t now = 0, output_low = 0, external_low = 0;
+static uint64_t now = 0, output_low = 0, external_low = 0, joined_pins = 0;
 static unsigned timers_created = 0, low_edges = 0;
 static std::array<unsigned, 64> pin_edges{};
 static bool fail_task_creation = false;
@@ -119,7 +119,10 @@ void gpio_ll_set_level(Gpio *, gpio_num_t pin, int high) {
     const uint64_t mask = uint64_t{1} << pin;
     if (!high) { if (!(output_low & mask)) { ++low_edges; ++pin_edges[pin]; } output_low |= mask; }
     else output_low &= ~mask;
-    GPIO.in = static_cast<uint32_t>(~(output_low | external_low)); GPIO.in1.val = static_cast<uint32_t>(~(output_low | external_low) >> 32);
+    // A display joins the pins of joined_pins into one open-drain wire.
+    const uint64_t low = output_low | external_low;
+    const uint64_t levels = ~(low & joined_pins ? low | joined_pins : low);
+    GPIO.in = static_cast<uint32_t>(levels); GPIO.in1.val = static_cast<uint32_t>(levels >> 32);
 }
 esp_err_t gpio_set_level(gpio_num_t pin, int high) { gpio_ll_set_level(&GPIO, pin, high); return ESP_OK; }
 esp_err_t gptimer_new_timer(const gptimer_config_t *config, gptimer_handle_t *out) {
@@ -242,19 +245,24 @@ static void terminal_failure_diagnostics_tests() {
         assert(warning_logs.back() == "TX failed (GPIO 36, 3 bytes: 40 44 6d, result Timeout, attempts 1, started false)");
         external_low &= ~mask; gpio_set_level(pin, 1); step();
 
-        const auto arbitration_edges = pin_edges[pin];
+        // Another device keeps winning the header's second, one-valued bit. The
+        // frame was never sent, but a wire like this must not hold the FIFO.
+        const auto losses = bus.statistics().arbitration_losses;
+        unsigned arbitration_edges = pin_edges[pin], starts = 0;
         uint64_t first_edge_at = 0;
         before_tick = [&] {
-            if (!first_edge_at && pin_edges[pin] > arbitration_edges) first_edge_at = now - 50;
-            if (first_edge_at && now >= first_edge_at + 7600) {
-                // Another initiator wins the header's second, one-valued bit.
-                external_low |= mask;
+            if (!first_edge_at && pin_edges[pin] > arbitration_edges) { first_edge_at = now - 50; ++starts; }
+            const bool taken = first_edge_at && now >= first_edge_at + 7600 && now < first_edge_at + 8400;
+            if (taken != ((external_low & mask) != 0)) {
+                external_low ^= mask;
                 gpio_set_level(pin, (output_low & mask) == 0);
+                if (!taken) { first_edge_at = 0; arbitration_edges = pin_edges[pin]; }
             }
         };
         assert(bus.send_async_guarded(press, {}, completion, 1)); finish(completion); before_tick = {};
         assert(completion.result.load() == cec::TxResult::ArbitrationLost && warning_logs.size() == ++logged);
-        assert(warning_logs.back() == "TX failed (GPIO 36, 3 bytes: 40 44 6d, result ArbitrationLost, attempts 1, started true)");
+        assert(warning_logs.back() == "TX failed (GPIO 36, 3 bytes: 40 44 6d, result ArbitrationLost, attempts 0, started true)");
+        assert(starts == 15 && bus.statistics().arbitration_losses == losses + 15);
         external_low &= ~mask; gpio_set_level(pin, 1); step();
 
         const auto line_error_edges = pin_edges[pin]; bool delayed_tick = false;
@@ -313,6 +321,102 @@ static void terminal_failure_diagnostics_tests() {
         assert(warning_logs.back() == "TX failed (GPIO 36, 16 bytes: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f, result Nack, attempts 1, started true)");
     }
     assert(!timer && tasks.empty() && !output_low && !external_low);
+}
+
+// Two ports of one board on one wire start on the same timer tick, so the lower
+// address wins every collision. The other's frame was not sent and is no attempt.
+static void lost_collision_tests() {
+    constexpr unsigned winner_pin = 30, loser_pin = 31;
+    const cec::Frame press{{0x85, 0x44, 0x41}, 3}, release{{0x85, 0x45}, 2}, answer{{0x4f, 0x90, 0x01}, 3};
+    joined_pins = uint64_t{1} << winner_pin | uint64_t{1} << loser_pin;
+    cec::Bus winner, loser; assert(winner.start(winner_pin) == ESP_OK && loser.start(loser_pin) == ESP_OK);
+    winner.set_address(4); loser.set_address(8);
+    cec::Engine device; device.set_address(5);
+    struct Heard { uint64_t at; cec::Frame frame; };
+    std::vector<Heard> heard; std::function<void()> meanwhile;
+    before_tick = [&] {
+        if (meanwhile) meanwhile();
+        const uint64_t levels = uint64_t{GPIO.in} | uint64_t{GPIO.in1.val} << 32;
+        const bool low = device.tick(now, (levels & joined_pins) != 0);
+        external_low = low ? joined_pins : 0;
+        gpio_set_level(winner_pin, (output_low >> winner_pin & 1) == 0);
+        cec::Frame frame; if (device.take_received(frame)) heard.push_back({now, frame});
+    };
+    const auto same = [](const cec::Frame& one, const cec::Frame& two) {
+        return one.size == two.size && !std::memcmp(one.data, two.data, one.size);
+    };
+    const auto settle = [&] { for (unsigned pass = 0; pass < 200; ++pass) pump(); heard.clear(); };
+    const auto collisions = [&] { return loser.statistics().arbitration_losses; };
+    cec::TxCompletion pressed, released;
+
+    // A key press has one attempt. It loses the first start, goes next, ahead of
+    // the winner's second frame, and its release keeps its place behind it.
+    settle(); auto before = loser.statistics(); auto logged = warning_logs.size();
+    for (unsigned i = 0; i < 4; ++i) assert(winner.send_guarded(answer, {}));
+    assert(loser.send_async_guarded(press, {}, pressed, 1) && loser.send_async_guarded(release, {}, released));
+    finish(pressed); finish(released); while (!winner.idle()) pump();
+    assert(pressed.result.load() == cec::TxResult::Success && released.result.load() == cec::TxResult::Success);
+    assert(heard.size() == 6 && same(heard[0].frame, answer) && same(heard[1].frame, press));
+    assert(same(heard[2].frame, answer) && same(heard[3].frame, release));
+    assert(same(heard[4].frame, answer) && same(heard[5].frame, answer));
+    assert(collisions() == before.arbitration_losses + 2 && loser.statistics().retries == before.retries);
+    assert(loser.statistics().tx_errors == before.tx_errors && warning_logs.size() == logged);
+    assert(winner.statistics().arbitration_losses == 0);
+
+    // Unanswered, the press that lost first is still sent once and once only,
+    // and a frame with three attempts is still sent three times.
+    device.set_address(15); assert(device.install_receive_policy({true, 15}));
+    for (const unsigned attempts : {1u, 3u}) {
+        settle(); before = loser.statistics();
+        assert(winner.send_guarded(answer, {}) && loser.send_async_guarded(press, {}, pressed, attempts));
+        const auto edges = pin_edges[loser_pin]; finish(pressed);
+        assert(pressed.result.load() == cec::TxResult::Nack && collisions() == before.arbitration_losses + 1);
+        assert(warning_logs.back() == "TX failed (GPIO 31, 3 bytes: 85 44 41, result Nack, attempts " + std::to_string(attempts) + ", started true)");
+        assert(loser.statistics().retries == before.retries + attempts - 1);
+        assert(pin_edges[loser_pin] == edges + 2 + 11 * attempts); // The collision ends in the header's first bits.
+    }
+    device.set_address(5);
+
+    // A press that lost does not start again once it is cancelled, neither as
+    // soon as it lost nor while it waits for the wire after the winner's frame.
+    std::atomic<uint32_t> generation{1};
+    for (const bool waiting : {false, true}) {
+        settle(); before = loser.statistics(); generation.store(1);
+        meanwhile = [&] {
+            if (waiting ? !heard.empty() && now >= heard.front().at + 8000 : collisions() > before.arbitration_losses)
+                generation.store(2);
+        };
+        assert(winner.send_guarded(answer, {}) && loser.send_async_guarded(press, {&generation, 1}, pressed, 1));
+        const auto edges = pin_edges[loser_pin]; finish(pressed); meanwhile = {}; settle();
+        assert(generation.load() == 2 && pressed.result.load() == cec::TxResult::Cancelled);
+        assert(pin_edges[loser_pin] == edges + 2 && loser.statistics().cancelled == before.cancelled + 1);
+    }
+
+    // A port that polls for an address sends from it. The port that has the
+    // address loses to that poll in the recipient's bits. It still answers the
+    // poll, and then sends what it had to say.
+    settle(); before = loser.statistics(); cec::TxCompletion polled;
+    winner.set_address(15);
+    assert(winner.send_async_guarded({{0x88}, 1}, {}, polled, 1) && loser.send_async_guarded({{0x8f, 0x36}, 2}, {}, pressed, 1));
+    finish(polled); finish(pressed);
+    assert(polled.result.load() == cec::TxResult::Success && pressed.result.load() == cec::TxResult::Success);
+    assert(collisions() == before.arbitration_losses + 1);
+
+    // A wire pulled low in a later byte has broken the frame. That is an attempt.
+    settle(); before = loser.statistics(); const auto first_edge = pin_edges[loser_pin]; uint64_t bit_at = 0;
+    const auto device_tick = before_tick;
+    before_tick = [&] {
+        device_tick();
+        // The second bit of the opcode is a one.
+        if (!bit_at && pin_edges[loser_pin] > first_edge) bit_at = now - 50 + 4500 + 11 * 2400;
+        if (bit_at && now >= bit_at + 700 && now < bit_at + 1500) {
+            external_low = joined_pins; gpio_set_level(winner_pin, (output_low >> winner_pin & 1) == 0);
+        }
+    };
+    assert(loser.send_async_guarded(press, {}, pressed, 1)); finish(pressed);
+    assert(pressed.result.load() == cec::TxResult::LineError && collisions() == before.arbitration_losses);
+    assert(warning_logs.back().find("result LineError, attempts 1, started true, reason LowLine, ") != std::string::npos);
+    before_tick = {}; external_low = 0; joined_pins = 0; gpio_set_level(winner_pin, 1);
 }
 
 static void begin_rejection_diagnostics_tests() {
@@ -670,6 +774,7 @@ int main() {
     assert(!timer && tasks.empty() && cec::Bus::runtime_statistics().active_ports == 0);
     caller_attempt_tests();
     terminal_failure_diagnostics_tests();
+    lost_collision_tests();
     begin_rejection_diagnostics_tests();
     async_completion_contract_tests();
     copied_frame_fifo_tests();

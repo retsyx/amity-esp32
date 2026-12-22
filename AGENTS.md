@@ -44,6 +44,12 @@ with no selected equipment.
 - The main sends only key-down/key-up state changes and remembers the receiving Amity index. Each owner uses the full current activity and the shared resolver for key actions, including release. Held-button CEC press transmissions are generated locally by the owner.
 - When an Amity accepts an activity transition, stop old holds and invalidate old pending user-key lookups and queued user presses before initialization. No further old user press may start; an already-transmitting frame can finish. Old releases/completions cannot affect new holds. Normal key-up still preserves admitted-frame FIFO behavior.
 - Every CEC key-press frame uses one wire attempt; there are no key-press retries.
+- A lost collision is not an attempt. When another sender wins the wire during
+  arbitration, the frame was not sent; the CEC layer starts it again once the
+  wire is free, without using its attempt budget. This applies to every CEC
+  transmission. A frame that keeps losing fails after a fixed number of
+  collisions. A frame that was sent but not acknowledged, or that failed on
+  the wire, has used an attempt.
 - Any failed key-press transmission ends that key's pressed state and stops its
   repetition. A later matching button-up is a no-op.
 - Buttons remain active independently. Releasing Right while Volume Up is held

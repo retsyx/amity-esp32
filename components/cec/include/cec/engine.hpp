@@ -25,6 +25,10 @@ struct Frame {
     uint8_t destination() const { return data[0] & 15; }
 };
 enum class TxResult : uint8_t { Pending, Success, Nack, ArbitrationLost, LineError, Timeout, Cancelled };
+// How long the wire must have been free before a frame starts, in microseconds.
+// HDMI-CEC gives 3, 5 and 7 bit periods. A frame that lost a collision follows
+// another device's frame, so it starts before that device's next one.
+enum class FreeTime : uint16_t { Retry = 7200, AfterCollision = 12000, NewFrame = 16800 };
 
 // Numeric wire evidence only. A LineError can be a missed timer deadline or
 // a sampled low line; it is not by itself proof of faulty external wiring.
@@ -74,7 +78,7 @@ public:
     void set_address(uint8_t address);
     // A replacement waits until the current frame and its ACK have ended.
     bool install_receive_policy(ReceivePolicy policy);
-    bool begin(const Frame &frame, uint64_t now, bool retry = false, ExecutionFence fence = {});
+    bool begin(const Frame &frame, uint64_t now, FreeTime free_time = FreeTime::NewFrame, ExecutionFence fence = {});
     bool CEC_IRAM tick(uint64_t now, bool line_high);
     bool CEC_IRAM take_received(Frame &frame);
     bool CEC_IRAM take_observation(ReceiveObservation &observation);
@@ -104,7 +108,7 @@ private:
     ExecutionFence tx_fence_{};
     bool pending_ = false, transmitting_ = false, tx_sampled_ = false, tx_started_ = false;
     uint64_t requested_ = 0, tx_start_ = 0;
-    uint32_t free_time_ = 12000;
+    uint32_t free_time_ = 0;
     int tx_slot_ = -1;
     TxResult result_ = TxResult::Pending;
     TxDiagnostic diagnostic_{};

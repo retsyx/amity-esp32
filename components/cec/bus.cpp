@@ -64,7 +64,12 @@ struct Bus::Impl {
     bool work_started = false;
     std::atomic<bool> active{false};
     Work work{};
-    unsigned attempt = 0;
+    // An Amity port that has just sent waits longer than a frame that lost to
+    // it, so it wins at most once before that frame's turn. Other equipment
+    // may win again. The limit is generous; it keeps a faulty wire from
+    // holding the queue.
+    static constexpr unsigned max_collisions = 15;
+    unsigned attempt = 0, collisions = 0;
     uint64_t attempt_started_us = 0;
     void record_queue_depth();
     void service();
@@ -308,7 +313,7 @@ void Bus::Impl::service() {
     for (unsigned completed=0;completed<tx_capacity;++completed) {
         if (!active) {
             if (xQueueReceive(tx, &work, 0) != pdTRUE) return;
-            active = true; attempt_pending = false; attempt = 0; work_started = false;
+            active = true; attempt_pending = false; attempt = collisions = 0; work_started = false;
         }
         auto& r = runtime(); const uint64_t now = esp_timer_get_time();
         TxResult outcome = TxResult::Pending;
@@ -328,15 +333,20 @@ void Bus::Impl::service() {
             }
             attempt_pending = false;
         }
-        const bool terminal = outcome == TxResult::Success || outcome == TxResult::Cancelled;
+        const bool collided = outcome == TxResult::ArbitrationLost;
+        if (collided) { --attempt; ++collisions; }
+        const bool terminal = outcome == TxResult::Success || outcome == TxResult::Cancelled ||
+            collisions == max_collisions;
         if (!terminal && attempt < work.attempts) {
             const auto fence = work.fence;
             if (!fence_current(fence)) outcome = TxResult::Cancelled;
             else {
                 xQueueReset(result);
                 portENTER_CRITICAL(&r.lock);
-                const bool begun = engine.begin(work.frame, now, attempt > 0, fence);
-                if (begun && attempt) ++stats.retries;
+                const bool retry = attempt && !collided;
+                const bool begun = engine.begin(work.frame, now, collided ? FreeTime::AfterCollision :
+                    retry ? FreeTime::Retry : FreeTime::NewFrame, fence);
+                if (begun && retry) ++stats.retries;
                 portEXIT_CRITICAL(&r.lock);
                 if (begun) { ++attempt; attempt_pending = true; attempt_started_us = now; return; }
                 outcome = !fence_current(fence) ? TxResult::Cancelled : TxResult::LineError;

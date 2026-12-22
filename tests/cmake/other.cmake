@@ -106,6 +106,13 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SOURCES "${C}/cec/engine.cpp" "${C}/cec/scheduler.cpp" "${C}/cec/bus.cpp" "${T}/cec_runtime_driver_test.cpp"
         INCLUDES "${T}/cec_runtime_fakes" "${C}/amity_system/include" "${C}/cec/include")
 
+    amity_test(lost_collision_test
+        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/lost_collision_test.cpp"
+        INCLUDES ${hub_includes}
+        LIBS amity_model
+        SCENARIOS held-volume power-on scan)
+    target_compile_options(lost_collision_test PRIVATE -O2) # Minutes of modelled wire time.
+
     # Bluetooth remotes
     amity_test(ble_keyboard_test
         SOURCES "${C}/ble_remote/hid_keyboard.cpp" "${C}/ble_remote/atomic_remote.cpp"

@@ -35,6 +35,8 @@ public:
     // Admission never waits for FIFO capacity or wire acknowledgement. One
     // FIFO per wire holds 16 queued+active messages, including releases.
     // Rejection drops the submission without retaining it; FIFO-full drops log.
+    // A lost collision is not an attempt: the frame was not sent, keeps its
+    // place and starts again once the wire is free.
     bool send_guarded(const Frame &frame, ExecutionFence fence, unsigned attempts = 3);
     // Caller-owned tracking for the same sole FIFO. Rejection
     // leaves the tracker unchanged. Admission sets Pending; terminal publication

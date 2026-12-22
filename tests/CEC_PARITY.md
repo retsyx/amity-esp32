@@ -115,7 +115,10 @@ slots shared by all supplied frames, including releases. Every
 key-press frame gets one wire attempt. A failed admission or TX ends only its
 key's hold and makes one final-cleanup decision; unchanged down reports cannot
 restart it. A later physical up does not duplicate cleanup. Final release and
-ordinary commands use up to three wire attempts. A finite key recipe submits
+ordinary commands use up to three wire attempts. A lost collision is not an
+attempt, because the frame was not sent: it keeps its place in the FIFO and
+starts again five bit periods after the winner's frame, before the winner may
+start its next. A finite key recipe submits
 its press first, then attempts final release immediately only if the press was
 admitted and no other key keeps the recipient stream open. At 15 occupied
 slots the press enters slot 16 and release drops; at 16 the press drops

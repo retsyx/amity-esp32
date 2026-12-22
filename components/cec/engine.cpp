@@ -32,14 +32,14 @@ bool Engine::install_receive_policy(ReceivePolicy policy) {
     return true;
 }
 
-bool Engine::begin(const Frame &frame, uint64_t now, bool retry, ExecutionFence fence) {
+bool Engine::begin(const Frame &frame, uint64_t now, FreeTime free_time, ExecutionFence fence) {
     if (busy() || frame.size == 0 || frame.size > 16 || !fence_current(fence)) return false;
     tx_ = frame;
     tx_fence_ = fence;
     pending_ = true;
     tx_started_ = false;
     requested_ = now;
-    free_time_ = retry ? 7200 : 16800;
+    free_time_ = static_cast<uint32_t>(free_time);
     result_ = TxResult::Pending;
     diagnostic_ = {};
     return true;
@@ -190,7 +190,11 @@ bool Engine::tick(uint64_t now, bool high) {
             const bool broadcast = (tx_.data[0] & 15) == 15;
             if (high != broadcast) { fail(TxResult::Nack); return false; }
         } else if (one && !high) {
-            fail(TxResult::ArbitrationLost);
+            // The header decides a collision: the sender's address, or the
+            // recipient's when another device polls for this sender's own. A
+            // line held low in a later byte has broken the frame.
+            if (byte == 0) fail(TxResult::ArbitrationLost);
+            else line_error(LineErrorReason::LowLine, now, gap, high);
             return false;
         }
     }
