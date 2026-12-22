@@ -73,7 +73,7 @@ struct RuntimeNetworkHooks {
     std::function<bool(std::string &ssid,std::string &password)> export_credentials;
     std::function<esp_err_t(const std::string &ssid,const std::string &password)> stage_connect;
     std::function<esp_err_t()> commit;
-    std::function<void()> rollback;
+    std::function<esp_err_t()> rollback;
     std::function<esp_err_t(const std::string&)> set_hostname;
     std::function<std::string()> get_hostname;
 };

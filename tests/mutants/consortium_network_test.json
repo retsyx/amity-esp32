@@ -82,8 +82,8 @@
       "id": "stub-rollback-return",
       "check": "stub: early return from rollback()",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "void rollback(){",
-      "replace": "void rollback(){return;"
+      "find": "esp_err_t rollback(){",
+      "replace": "esp_err_t rollback(){return ESP_FAIL;"
     },
     {
       "id": "stub-install-fail",
@@ -405,15 +405,15 @@
       "id": "commit-keeps-staged",
       "check": "a commit ends staging",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "if(result==ESP_OK)staged=false;",
-      "replace": ""
+      "find": "CommitConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});\n    if(result==ESP_OK)staged=false;",
+      "replace": "CommitConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});\n    "
     },
     {
       "id": "commit-failure-ends-staging",
       "check": "a failed commit keeps staging",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "if(result==ESP_OK)staged=false;",
-      "replace": "staged=false;"
+      "find": "CommitConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});\n    if(result==ESP_OK)staged=false;",
+      "replace": "CommitConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});\n    staged=false;"
     },
     {
       "id": "commit-ignores-driver",
@@ -426,22 +426,29 @@
       "id": "commit-keeps-transaction",
       "check": "commit releases the transaction",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "if(result==ESP_OK)staged=false;\n    xSemaphoreGive(transaction);return result;",
-      "replace": "if(result==ESP_OK)staged=false;\n    return result;"
+      "find": "CommitConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});\n    if(result==ESP_OK)staged=false;\n    xSemaphoreGive(transaction);return result;",
+      "replace": "CommitConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});\n    if(result==ESP_OK)staged=false;\n    return result;"
     },
     {
       "id": "rollback-keeps-staged",
       "check": "rollback ends staging",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "return nc::ESPWiFiDriver::GetInstance().RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});staged=false;xSemaphoreGive(transaction);}",
-      "replace": "return nc::ESPWiFiDriver::GetInstance().RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});xSemaphoreGive(transaction);}"
+      "find": "RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});\n    if(result==ESP_OK)staged=false;",
+      "replace": "RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});"
+    },
+    {
+      "id": "failed-rollback-ends-staging",
+      "check": "a failed rollback keeps staging for another attempt",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});\n    if(result==ESP_OK)staged=false;",
+      "replace": "RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});\n    staged=false;"
     },
     {
       "id": "rollback-ignores-transaction",
       "check": "rollback needs the transaction",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "void rollback(){if(xSemaphoreTake(transaction,0)!=pdTRUE)return;",
-      "replace": "void rollback(){xSemaphoreTake(transaction,0);"
+      "find": "esp_err_t rollback(){\n    if(xSemaphoreTake(transaction,0)!=pdTRUE)return ESP_ERR_INVALID_STATE;",
+      "replace": "esp_err_t rollback(){\n    xSemaphoreTake(transaction,0);"
     },
     {
       "id": "export-without-address",

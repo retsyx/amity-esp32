@@ -54,7 +54,7 @@ struct Driver {
     uint64_t association_delay = 5000;
     bool association_ok = true;
     uint64_t associated_at = never, reverted_at = never;
-    CHIP_ERROR commit_result = CHIP_NO_ERROR;
+    CHIP_ERROR commit_result = CHIP_NO_ERROR, revert_result = CHIP_NO_ERROR;
     unsigned connects = 0, removes = 0, adds = 0;
     std::string removed, added_ssid, added_password, connected;
     wifi::ESPWiFiDriver::ConnectCallback *callback = nullptr;
@@ -147,7 +147,7 @@ void script() {
     amity_seam::install<&ESPWiFiDriver::RevertConfiguration>([](ESPWiFiDriver &) {
         CHECK(amity_fake::chip_stack_locked());
         driver.reverted_at = clock_ms();
-        return CHIP_NO_ERROR;
+        return driver.revert_result;
     });
     amity_seam::install<&ESPWiFiDriver::CommitConfiguration>([](ESPWiFiDriver &) {
         CHECK(amity_fake::chip_stack_locked());
@@ -268,8 +268,7 @@ void stored_networks() {
     driver.networks = {"unit-network"};
     ip_at = 5000;
     CHECK(hooks.stage_connect("unit-network", "pw") == ESP_OK && driver.removes == 0);
-    hooks.rollback();
-    CHECK(!staged);
+    CHECK(hooks.rollback() == ESP_OK && !staged);
     ip_at = never;
     driver.networks = {"older-network"};
     driver.association_ok = false;
@@ -319,7 +318,7 @@ void refused() {
 
 // Commit needs staging and an address, commits the driver on the CHIP task
 // and ends staging; a failed commit keeps it. Rollback reverts the driver and
-// ends staging.
+// ends staging; a refused or failed rollback keeps it for another attempt.
 void commit_and_rollback() {
     begin();
     CHECK(hooks.commit() == ESP_ERR_INVALID_STATE && commits() == 0);
@@ -336,8 +335,12 @@ void commit_and_rollback() {
     ip_at = clock_ms() + 5000;
     CHECK(hooks.stage_connect("unit-network", "pw") == ESP_OK && staged);
     const auto before = reverts();
-    hooks.rollback();
-    CHECK(!staged && reverts() == before + 1 && transaction_free());
+    amity_fake::fail_chip_scheduling(1);
+    CHECK(hooks.rollback() == ESP_FAIL && staged && reverts() == before && transaction_free());
+    driver.revert_result = CHIP_ERROR_INTERNAL;
+    CHECK(hooks.rollback() == ESP_FAIL && staged && reverts() == before + 1 && transaction_free());
+    driver.revert_result = CHIP_NO_ERROR;
+    CHECK(hooks.rollback() == ESP_OK && !staged && reverts() == before + 2 && transaction_free());
 }
 
 // While another task holds the transaction, commit, rollback and staging do
@@ -360,7 +363,7 @@ void transaction_busy() {
         changed.wait(lock, [&] { return held; });
     }
     CHECK(hooks.commit() == ESP_ERR_INVALID_STATE);
-    hooks.rollback();
+    CHECK(hooks.rollback() == ESP_ERR_INVALID_STATE);
     CHECK(hooks.stage_connect("unit-network", "pw") == ESP_ERR_INVALID_STATE);
     CHECK(reverts() == 0 && commits() == 0 && driver.adds == 0);
     {

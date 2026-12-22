@@ -79,7 +79,12 @@ esp_err_t commit(){
     if(result==ESP_OK)staged=false;
     xSemaphoreGive(transaction);return result;
 }
-void rollback(){if(xSemaphoreTake(transaction,0)!=pdTRUE)return;driver_call([]{return nc::ESPWiFiDriver::GetInstance().RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});staged=false;xSemaphoreGive(transaction);}
+esp_err_t rollback(){
+    if(xSemaphoreTake(transaction,0)!=pdTRUE)return ESP_ERR_INVALID_STATE;
+    const auto result=driver_call([]{return nc::ESPWiFiDriver::GetInstance().RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});
+    if(result==ESP_OK)staged=false;
+    xSemaphoreGive(transaction);return result;
+}
 }
 esp_err_t install_consortium_network_hooks(){transaction=xSemaphoreCreateMutex();completed=xSemaphoreCreateBinary();if(!transaction||!completed)return ESP_ERR_NO_MEM;
     amity::consortium::RuntimeNetworkHooks hooks{export_credentials,stage_connect,commit,rollback};

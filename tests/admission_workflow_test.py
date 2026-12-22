@@ -81,7 +81,39 @@ void rename_name_reservation(){
     assert(settings_operations.front().stage=="unknown");
     std::cout<<"PASS Add preserves hostname uniqueness against current live names and admitted renames before any network or enrollment work\n";
 }
+// Only the LAN can finish an enrollment, so the new Amity joins the network
+// before either side saves one.
+void wifi_join_precedes_membership(){
+    const auto scan=ident<model::MessageId>(1);
+    reset();assert(runtime_scan_admission(scan)==ESP_OK);during_wait=select;
+    during_wifi=[]{assert(saves==0&&!group.join_id&&group.peers.empty()&&hostnames.entries().empty());};run();
+    assert(phases==std::vector<std::string>({"identify","wifi","prepare"})&&saves==1&&admission.view.phase=="finishing");
+    // A refused password or a missing signal, a lost reply and a malformed one.
+    for(unsigned failure=0;failure<3;++failure){
+        reset();if(failure==0)wifi_reply="{\"phase\":\"networked\",\"ready\":false}";
+        if(failure==1)fail_phase="wifi";
+        if(failure==2)wifi_reply="{\"phase\":\"networked\"}";
+        assert(runtime_scan_admission(scan)==ESP_OK);during_wait=select;run();
+        assert(phases==std::vector<std::string>({"identify","wifi"})&&!saves&&!group.join_id&&group.peers.empty()&&hostnames.entries().empty());
+        const auto failed=runtime_admission_status();assert(failed.phase=="failed"&&!failed.error.empty());
+        assert((failed.error.find("could not join your Wi-Fi network")!=std::string::npos)==(failure==0));
+        // The same Amity can be added at once.
+        fail_phase.clear();wifi_reply="{\"phase\":\"networked\",\"ready\":true}";phases.clear();discoveries=0;
+        assert(runtime_scan_admission(scan)==ESP_OK);run();
+        assert(phases==std::vector<std::string>({"identify","wifi","prepare"})&&saves==1&&group.join_id&&admission.view.phase=="finishing"&&admission.view.error.empty());
+    }
+    // The membership can change while the new Amity joins the network.
+    reset();group.peers.push_back({ident<model::OctopusId>(10),"existing-leaf",std::string(64,'e'),true});
+    assert(runtime_scan_admission(scan)==ESP_OK);during_wait=select;during_wifi=[]{group.peers.clear();++group.revision;};run();
+    assert(saves==1&&group.join_revision==3&&group.peers.size()==1&&group.peers[0].id==ident<model::OctopusId>(3)&&admission.view.phase=="finishing");
+    // Nothing is saved yet, so the Add can still be cancelled.
+    reset();assert(runtime_scan_admission(scan)==ESP_OK);during_wait=select;
+    during_wifi=[]{assert(runtime_cancel_admission(ident<model::MessageId>(1))==ESP_OK);};run();
+    assert(phases.back()=="wifi"&&!saves&&!group.join_id&&admission.view.phase=="cancelled");
+    std::cout<<"PASS Wi-Fi join precedes saved membership; a failed or cancelled join saves nothing and the same Amity can be added again\n";
+}
 int run_tests(){
+    wifi_join_precedes_membership();
     rename_name_reservation();
     proposal_record_lifetime();
     roster_capacity();
@@ -120,8 +152,8 @@ int run_tests(){
     reset();bad_identity=true;assert(runtime_scan_admission(ident<model::MessageId>(1))==ESP_OK);during_wait=select;run();assert(admission.view.phase=="failed"&&saves==0&&wifi_exports==0);
     reset();bad_certificate=true;assert(runtime_scan_admission(ident<model::MessageId>(1))==ESP_OK);during_wait=select;run();assert(certificates==1&&admission.view.phase=="failed"&&saves==0&&wifi_exports==0);
     reset();networked=true;assert(runtime_scan_admission(ident<model::MessageId>(1))==ESP_OK);during_wait=select;run();assert(admission.view.phase=="finishing"&&wifi_exports==0&&encrypted_exchanges==2);
-    for(const std::string phase:{"prepare","wifi"}){
-        reset();fail_phase=phase;assert(runtime_scan_admission(ident<model::MessageId>(1))==ESP_OK);during_wait=select;run();
+    {
+        reset();fail_phase="prepare";assert(runtime_scan_admission(ident<model::MessageId>(1))==ESP_OK);during_wait=select;run();
         assert(saves==1&&group.join_id&&admission.view.phase=="finishing"&&!admission.view.error.empty());
         auto link=std::make_shared<Active>();link->peer=group.joining_id;link->ready=link->status.ready=true;link->status.hostname="room";links={link};
         assert(runtime_admission_status().phase=="complete"&&runtime_admission_status().error.empty());

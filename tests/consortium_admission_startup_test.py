@@ -52,7 +52,8 @@ std::atomic_bool initialized{false};
 Group group,seed;Identity identity;RuntimeStatus status;HostnameRegistry hostnames;
 void error(std::string value){status.last_error=std::move(value);}
 model::ConsortiumId singleton;model::BootId boot;uint64_t configuration=0;
-bool candidate_passive=false;
+bool candidate_passive=false,candidate_network_staged=false;
+RuntimeNetworkHooks network;
 RuntimeRadioHooks radio;uint64_t pending_radio_release=0,candidate_deadline=0,candidate_generation=0;
 struct ConnectionHealth{bool available=true;bool usable()const{return available;}};
 struct Active{
@@ -161,7 +162,7 @@ SUITE = r'''
 void reset(){
     initialized=false;status={};identity={};group={};seed={};hostnames={};singleton={};boot={};configuration=0;candidate_passive=false;
     created_tasks=recoveries=group_reads=identity_loads=0;identity_ok=psa_ok=group_ok=true;records.clear();fail_read.clear();platform::recorded_setup_timings.clear();
-    clock_limit=30000;clock_ms=transport_idle_at=netif_exists_at=netif_up_at=ip_ready_at=ip_query_success_at=0;early_connects=enrollment_closes=0;discovery_times.clear();on_loop_delay={};delays.clear();discoveries=connect_failures=setup_failures=launch_failures=launches=0;retain_launched=false;attempts.clear();unreachable.clear();warnings.clear();saved_hosts.clear();registered.clear();heard.clear();mdns_running=false;mdns_starts=0;mdns_start_error=mdns_query_error=ESP_OK;attempt_times.clear();links.clear();candidate_deadline=candidate_generation=pending_radio_release=0;radio={};
+    clock_limit=30000;clock_ms=transport_idle_at=netif_exists_at=netif_up_at=ip_ready_at=ip_query_success_at=0;early_connects=enrollment_closes=0;discovery_times.clear();on_loop_delay={};delays.clear();discoveries=connect_failures=setup_failures=launch_failures=launches=0;retain_launched=false;attempts.clear();unreachable.clear();warnings.clear();saved_hosts.clear();registered.clear();heard.clear();mdns_running=false;mdns_starts=0;mdns_start_error=mdns_query_error=ESP_OK;attempt_times.clear();links.clear();candidate_deadline=candidate_generation=pending_radio_release=0;radio={};candidate_network_staged=false;network={};
 }
 void seed_role(Group::Role role){
  seed.role=role;if(role==Group::unclaimed)return;
@@ -362,7 +363,26 @@ void implicit_connection_acquisition(){
  setup_member();retain_launched=true;auto unrelated=std::make_shared<Active>();unrelated->peer=ident<model::OctopusId>(99);links.push_back(unrelated);ensure_connection(identity,group,"192.0.2.1");
  check(attempts.size()==1&&launches==1&&links.size()==2&&!unrelated->cancelled,"unrelated peer was treated as the requested peer's connection");
 }
+// A network that setup joined lasts as long as the setup connection, unless the
+// Amity kept it. A refused return is tried again until it succeeds.
+void abandoned_setup_network(){
+ struct Stopped{};
+ for(int refusals:{-1,0,2}){
+  const bool kept=refusals<0;
+  reset();candidate_network_staged=!kept;transport_idle_at=300;int returned=0;
+  network.rollback=[&]{
+   check(clock_ms==uint64_t(300+100*returned),"setup network was returned during its connection or not on the next pass");
+   check(candidate_network_staged,"setup network counted as returned before the driver returned it");
+   check(std::async(std::launch::async,[]{std::unique_lock<std::mutex> guard(lock,std::try_to_lock);return guard.owns_lock();}).get(),"network driver called with the runtime locked");
+   return returned++<refusals?ESP_FAIL:ESP_OK;
+  };
+  on_loop_delay=[&]{if(clock_ms>=900)throw Stopped{};};
+  try{network_loop(nullptr);}catch(const Stopped&){}
+  check(returned==refusals+1&&!candidate_network_staged,"abandoned setup network was not returned exactly once");
+ }
+}
 void connection_tests(){
+    abandoned_setup_network();
     implicit_connection_acquisition();local_ipv4_tests();discovery_ignores_other_services();main_address_changes();discovery_failures_are_logged();
     setup_member();run_network();check(attempts==std::vector<std::string>{"192.0.2.1"}&&attempt_times.front()==0&&discoveries==0,"known authority waited for blocking mDNS before first attempt");
     check(!mdns_starts&&warnings.empty(),"member started mDNS although the saved address works");

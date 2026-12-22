@@ -44,7 +44,7 @@ uint64_t now_ms(){return clock_ms;}
 std::function<void()> during_wait;
 void vTaskDelay(unsigned ms){clock_ms+=ms;if(during_wait)during_wait();}
 bool spawn_ok=true,discover_ok=true,exchange_ok=true,networked=false,bad_identity=false,bad_certificate=false;
-std::string fail_phase;
+std::string fail_phase;std::vector<std::string> phases;std::string wifi_reply;std::function<void()> during_wifi;
 unsigned discoveries=0,reservations=0,releases=0,disconnects=0,wifi_exports=0,encrypted_exchanges=0,saves=0,certificates=0;
 unsigned candidate_snapshots=0;bool early_candidate_published=false;
 void* task_argument=nullptr;
@@ -82,6 +82,8 @@ bool gatt_client_exchange(bool encrypted,std::string_view input,std::string& out
     if(!encrypted){assert(input=="public-handshake");++handshakes;out="public-response";return true;}
     ++encrypted_exchanges;assert(input.substr(0,10)=="encrypted:");Json request;JsonError detail;assert(parse_json(input.substr(10),request,detail));
     const auto phase=request.get("phase")->string;
+    phases.push_back(phase);
+    if(phase=="wifi"&&during_wifi)during_wifi();
     if(phase==fail_phase)return false;
     if(phase=="identify")out="{\"phase\":\"identity\",\"octopus_id\":\""+ident<model::OctopusId>(bad_identity?4:3).str()+"\",\"leaf\":\""+hex("candidate-leaf")+"\",\"networked\":"+(networked?"true":"false")+"}";
     else if(phase=="prepare"){
@@ -90,7 +92,7 @@ bool gatt_client_exchange(bool encrypted,std::string_view input,std::string& out
         assert(proposal.candidate_id==ident<model::OctopusId>(3)&&proposal.candidate_leaf=="candidate-leaf"&&proposal.candidate_pin==std::string(64,'c'));
         out="{\"phase\":\"prepared\",\"join_id\":\""+group.join_id.str()+"\",\"digest\":\""+group.join_digest+"\",\"hostname\":\""+admission.hostname+"\"}";
     }
-    else {assert(phase=="wifi");assert(request.get("ssid")->string==hex("private-network"));assert(request.get("password")->string==hex("private-password"));out="{\"phase\":\"networked\",\"ready\":true}";}
+    else {assert(phase=="wifi");assert(request.get("ssid")->string==hex("private-network"));assert(request.get("password")->string==hex("private-password"));out=wifi_reply;}
     out="encrypted:"+out;return true;
 }
 '''
@@ -99,7 +101,7 @@ RESET = r'''void reset(){
     group={};group.role=Group::coordinator;group.consortium=ident<model::ConsortiumId>(1);group.authority=ident<model::OctopusId>(2);group.revision=1;
     identity={};identity.id=group.authority;identity.der="controller-leaf";identity.spki=std::string(64,'a');status={};status.initialized=status.credential_ready=status.authority_ready=true;
     admission={};invitation_running=invitation_cancelled=false;hostnames={};links.clear();settings_operations.clear();
-    fail_phase.clear();clock_ms=100;during_wait={};spawn_ok=discover_ok=exchange_ok=true;networked=bad_identity=bad_certificate=false;
+    fail_phase.clear();phases.clear();wifi_reply="{\"phase\":\"networked\",\"ready\":true}";during_wifi={};clock_ms=100;during_wait={};spawn_ok=discover_ok=exchange_ok=true;networked=bad_identity=bad_certificate=false;
     discoveries=reservations=releases=disconnects=wifi_exports=encrypted_exchanges=saves=certificates=0;candidate_snapshots=0;early_candidate_published=false;
     connections=handshakes=0;during_connect={};during_save={};
     platform::recorded_setup_timings.clear();

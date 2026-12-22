@@ -218,7 +218,7 @@ std::atomic_bool initialized{false};
 std::atomic_bool invitation_running{false};
 std::atomic_bool invitation_cancelled{false};
 uint64_t candidate_generation=0,candidate_deadline=0,pending_radio_release=0;
-bool candidate_passive=false;
+bool candidate_passive=false,candidate_network_staged=false;
 int listener=-1;
 void error(std::string value){std::lock_guard<std::mutex> guard(lock);status.last_error=std::move(value);}
 template<class T>T random_id(){auto value=T::parse(random_hex(16));return value?*value:T{};}
@@ -1241,6 +1241,9 @@ void network_loop(void*){
         }
         uint64_t generation=0;{std::lock_guard<std::mutex> guard(lock);if(candidate_deadline&&now_ms()>=candidate_deadline)generation=candidate_generation;}
         if(generation)runtime_close_enrollment();
+        // A network that setup joined but did not keep ends with its setup
+        // connection. If the driver refuses, the next pass tries again.
+        if(gatt_candidate_transport_idle()){RuntimeNetworkHooks hooks;bool abandoned=false;{std::lock_guard<std::mutex> guard(lock);abandoned=candidate_network_staged;hooks=network;}if(abandoned&&hooks.rollback()==ESP_OK){std::lock_guard<std::mutex> guard(lock);candidate_network_staged=false;}}
         if(gatt_quiescent()){RuntimeRadioHooks hooks;uint64_t release=0;{std::lock_guard<std::mutex> guard(lock);release=pending_radio_release;pending_radio_release=0;hooks=radio;}if(release&&hooks.release)hooks.release(release);}
         vTaskDelay(pdMS_TO_TICKS(100));
     }
@@ -1259,22 +1262,19 @@ esp_err_t bootstrap_request(std::string_view request,std::string &response){
     std::unique_lock<std::mutex> guard(lock);if(!candidate_deadline||now_ms()>=candidate_deadline)return ESP_ERR_INVALID_STATE;
     if(p.get("phase")->string=="identify"){if(!closed(p,{"phase"}))return ESP_ERR_INVALID_ARG;if(!network.set_hostname||!network.get_hostname)return ESP_ERR_NOT_SUPPORTED;response="{\"phase\":\"identity\",\"octopus_id\":\""+identity.id.str()+"\",\"leaf\":\""+hex(identity.der)+"\",\"networked\":"+(host_ip().empty()?"false":"true")+"}";return ESP_OK;}
     if(p.get("phase")->string=="wifi"){
-        model::JoinId join;std::string digest,ssid,password;
-        if(!closed(p,{"phase","join_id","digest","ssid","password"})||!id(p.get("join_id"),join)||!json_string(p.get("digest"),digest,64,64)||group.role!=Group::prepared||join!=group.join_id||digest!=group.join_digest||p.get("ssid")->type!=Json::Type::string||p.get("password")->type!=Json::Type::string||!unhex(p.get("ssid")->string,ssid,32)||ssid.empty()||!unhex(p.get("password")->string,password,64))return ESP_ERR_INVALID_ARG;
+        std::string ssid,password;
+        if(!closed(p,{"phase","ssid","password"})||p.get("ssid")->type!=Json::Type::string||p.get("password")->type!=Json::Type::string||!unhex(p.get("ssid")->string,ssid,32)||ssid.empty()||!unhex(p.get("password")->string,password,64))return ESP_ERR_INVALID_ARG;
+        if(group.role!=Group::unclaimed)return ESP_ERR_INVALID_STATE;
         if(!host_ip().empty()){response="{\"phase\":\"networked\",\"ready\":true}";return ESP_OK;}
-        auto hooks=network;if(!hooks.stage_connect||!hooks.commit)return ESP_ERR_NOT_SUPPORTED;
+        auto hooks=network;if(!hooks.stage_connect||!hooks.commit||!hooks.rollback)return ESP_ERR_NOT_SUPPORTED;
         status.phase="connecting_wifi";guard.unlock();persistence.unlock();
-        // Commit as soon as the station has an address. The durable prepared
-        // decision already binds this candidate to the main; there is no
-        // earlier network to return to if the join does not finish.
-        auto result=hooks.stage_connect(ssid,password);
+        // Neither Amity has saved anything yet. A failed join leaves this one
+        // unclaimed, with its setup window open for another attempt.
+        const auto result=hooks.stage_connect(ssid,password);
         std::fill(password.begin(),password.end(),0);password.clear();
-        if(result==ESP_OK&&host_ip().empty())result=ESP_ERR_INVALID_STATE;
-        if(result==ESP_OK)result=hooks.commit();
-        if(result!=ESP_OK&&hooks.rollback)hooks.rollback();
-        guard.lock();status.phase=result==ESP_OK?"finishing_enrollment":"network_failed";
-        if(result!=ESP_OK)return result;
-        response="{\"phase\":\"networked\",\"ready\":true}";return ESP_OK;
+        guard.lock();if(result==ESP_OK)candidate_network_staged=true;
+        if(candidate_deadline)status.phase=result==ESP_OK?"enrollment_open":"network_failed";
+        response=result==ESP_OK?"{\"phase\":\"networked\",\"ready\":true}":"{\"phase\":\"networked\",\"ready\":false}";return ESP_OK;
     }
     if(p.get("phase")->string!="prepare"||!closed(p,{"phase","proposal","digest"})||p.get("proposal")->type!=Json::Type::string||p.get("digest")->type!=Json::Type::string)return ESP_ERR_INVALID_ARG;
     const auto proposal=p.get("proposal")->string;if(sha256(proposal)!=p.get("digest")->string)return ESP_ERR_INVALID_ARG;
@@ -1282,6 +1282,19 @@ esp_err_t bootstrap_request(std::string_view request,std::string &response){
     Group next;Peer authority;next.join_id=decoded.join_id;next.join_hostname=decoded.candidate_hostname;next.consortium=decoded.consortium_id;next.authority=decoded.coordinator_id;next.revision=decoded.revision;next.authority_host=decoded.host;authority.id=next.authority;authority.der=decoded.coordinator_leaf;
     if(!certificate(authority.der,authority.id,authority.pin)||authority.pin!=decoded.coordinator_pin)return ESP_ERR_INVALID_ARG;
     next.role=Group::prepared;next.join_digest=p.get("digest")->string;next.join_revision=next.revision;next.joining_id=identity.id;next.peers.push_back(authority);
+    if(group.role==Group::unclaimed){
+        // Enrollment finishes over the LAN, so keep the network before saving
+        // the membership. A power cut between the two leaves an unclaimed
+        // Amity on Wi-Fi, never a prepared one that cannot reach its main.
+        if(host_ip().empty())return ESP_ERR_INVALID_STATE;
+        if(candidate_network_staged){
+            const auto hooks=network;guard.unlock();persistence.unlock();
+            const auto kept=hooks.commit();
+            persistence.lock();guard.lock();
+            if(kept!=ESP_OK)return kept;
+            candidate_network_staged=false;
+        }
+    }
     if(group.role!=Group::unclaimed&&!(group.role==Group::prepared&&group.join_id==next.join_id&&group.join_digest==next.join_digest))return ESP_ERR_INVALID_STATE;
     if(!network.set_hostname||!network.get_hostname)return ESP_ERR_NOT_SUPPORTED;
     const auto network_hooks=network;
@@ -1350,13 +1363,34 @@ void invite_worker_work(void *arg){
         good=parse_json(response,identity_json,err)&&closed(identity_json,{"phase","octopus_id","leaf","networked"})&&id(identity_json.get("octopus_id"),peer.id)&&peer.id.str()==client.peer_id()&&identity_json.get("leaf")->type==Json::Type::string&&unhex(identity_json.get("leaf")->string,peer.der,1024)&&certificate(peer.der,peer.id,peer.pin)&&json_bool(identity_json.get("networked"),networked);
         timing.peer=peer.id;timing.finish(validation,good);
     }
-    Group current_group;Identity local;
-    {std::lock_guard<std::mutex> guard(lock);current_group=group;local=identity;if(good&&admission.view.scan_id==scan){admission.view.candidate_id=peer.id;if(hostnames.lookup(peer.id).empty()&&hostnames.entries().size()>=HostnameRegistry::capacity)good=false;}}
+    std::string failure="Adding this Amity was interrupted. Check its setup window, firmware and connection, then try again.";
+    Group current_group;Identity local;std::string host;
+    // Each step reads the membership again: it can change while the new Amity
+    // joins the network.
+    const auto admissible=[&]{
+        {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id!=scan)return false;admission.view.candidate_id=peer.id;current_group=group;local=identity;if(hostnames.lookup(peer.id).empty()&&hostnames.entries().size()>=HostnameRegistry::capacity)return false;}
+        host=host_ip();
+        return current()&&!host.empty()&&current_group.role==Group::coordinator&&!current_group.join_id&&current_group.peers.size()<maximum_roster_peers&&current_group.revision<UINT64_MAX&&
+            std::none_of(current_group.peers.begin(),current_group.peers.end(),[&](const auto& old){return old.id==peer.id||old.pin==peer.pin;});
+    };
+    good=good&&admissible();
+    if(good&&!networked){
+        // Only the LAN can finish an enrollment. Join the network before
+        // either Amity saves one, so that a failed join leaves nothing behind.
+        const auto wifi=timing.begin("wifi_rpc");
+        RuntimeNetworkHooks network_hooks;{std::lock_guard<std::mutex> guard(lock);network_hooks=network;status.phase="connecting_wifi";}
+        std::string ssid,password;good=network_hooks.export_credentials&&network_hooks.export_credentials(ssid,password)&&!ssid.empty()&&ssid.size()<=32&&password.size()<=64;
+        if(good)good=secure("{\"phase\":\"wifi\",\"ssid\":\""+hex(ssid)+"\",\"password\":\""+hex(password)+"\"}",response);
+        mbedtls_platform_zeroize(password.data(),password.size());
+        Json joined;bool ready=false;
+        good=good&&parse_json(response,joined,err)&&closed(joined,{"phase","ready"})&&joined.get("phase")->type==Json::Type::string&&joined.get("phase")->string=="networked"&&json_bool(joined.get("ready"),ready);
+        if(good&&!ready){good=false;failure="The new Amity could not join your Wi-Fi network. Make sure that your Wi-Fi reaches it, then try again.";}
+        timing.finish(wifi,good);
+    }
     const auto join=random_id<model::JoinId>();std::string proposal,digest;
     if(good){
         const auto proposal_stage=timing.begin("proposal_store");
-        const auto host=host_ip();good=current()&&!host.empty()&&current_group.role==Group::coordinator&&current_group.peers.size()<maximum_roster_peers&&current_group.revision<UINT64_MAX;
-        for(const auto& old:current_group.peers)if(old.id==peer.id||old.pin==peer.pin)good=false;
+        good=admissible();
         if(good){
             proposal=proposal_json(join,current_group.consortium,local,peer,current_group.revision+1,host,hostname);digest=sha256(proposal);
             current_group.join_id=join;current_group.joining_id=peer.id;current_group.join_digest=digest;current_group.join_hostname=hostname;current_group.join_revision=current_group.revision+1;current_group.peers.push_back(peer);
@@ -1373,14 +1407,7 @@ void invite_worker_work(void *arg){
         if(good){std::lock_guard<std::mutex> persistence(persistence_lock);std::unique_lock<std::mutex> guard(lock);good=group.join_id==join&&group.join_digest==digest&&group.joining_id==peer.id&&remember_hostname(peer.id,hostname,guard)==Error::none;}
         timing.finish(acknowledged,good);
     }
-    if(good&&!networked){
-        const auto wifi=timing.begin("wifi_rpc");
-        RuntimeNetworkHooks network_hooks;{std::lock_guard<std::mutex> guard(lock);network_hooks=network;status.phase="connecting_wifi";}
-        std::string ssid,password;good=network_hooks.export_credentials&&network_hooks.export_credentials(ssid,password)&&!ssid.empty()&&ssid.size()<=32&&password.size()<=64;
-        if(good)good=secure("{\"phase\":\"wifi\",\"join_id\":\""+current_group.join_id.str()+"\",\"digest\":\""+digest+"\",\"ssid\":\""+hex(ssid)+"\",\"password\":\""+hex(password)+"\"}",response);
-        mbedtls_platform_zeroize(password.data(),password.size());timing.finish(wifi,good);
-    }
-    if(!good){admission_failed(scan,"Adding this Amity was interrupted. Check its setup window, firmware and connection, then try again.");return;}
+    if(!good){admission_failed(scan,failure);return;}
     {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id==scan){admission.view.phase="finishing";admission.deadline=0;}status.phase="finishing_enrollment";}
     const auto finishing=timing.begin("finishing");timing.finish(finishing,true);timing.done(true);
 }
