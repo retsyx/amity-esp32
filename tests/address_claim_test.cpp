@@ -154,12 +154,55 @@ static void every_adapter_knows_the_display(){
 // ask it from. The scan then asks for all that is still missing, and asks once.
 static void introduced_before_the_scan(){
     for(const bool typed:{false,true})for(const bool located:{false,true}){ // Whether the soundbar and the TV told their HDMI addresses.
-        Theater t(wiring(1));t.add_main({{1,2}});configure(t);t.run_ms(500);CHECK(address_of(1)==15);
+        Theater t(wiring(1));t.add_main({{1,2}});configure(t);
         lines[0].from_devices={frame({0x0f,0x87,0,0,0x10}),typed?physical_report(lines[0].device("Soundbar")):frame({0x5f,0x87,0,0,0x10})};
         if(located)lines[0].from_devices.push_back(physical_report(lines[0].device(tv_name)));
-        t.boot();
+        while(!lines[0].from_devices.empty()||std::any_of(lines[0].devices.begin(),lines[0].devices.end(),[](const auto& d){return !d.port->queue.empty()||d.port->active;}))t.run_ms(1);
+        CHECK(address_of(1)==15);t.boot();
         CHECK(count(1,{0x45,0x46},0)==1&&count(1,{0x45,0x83},0)==(typed?0:1)&&count(1,{0x40,0x46},0)==1&&count(1,{0x40,0x83},0)==(located?0:1));
         t.select(0);CHECK(lines[0].device(tv_name).on);
+    }
+}
+// An adapter has its address on the display's line before it knows its HDMI
+// address. Asked for that one, it says nothing until then, and never a wrong
+// one. To all else it answers, so another Amity does not take it for equipment.
+static void asked_before_the_address(){
+    for(const int other:{-1,0,300,600}){ // When another Amity starts, in ms.
+        auto wired=wiring(2);wired[1].devices[0].physical=0x2000;wired[2].devices[0].physical=0x3000;
+        Theater t(std::move(wired));t.add_main({{1,2}});configure(t);
+        while(address_of(1)==15)t.run_ms(1);
+        if(other>=0){t.run_ms(other);t.add_other({{3,4}},2);}
+        const auto own=address_of(1);
+        const auto said=[&](uint8_t to,std::initializer_list<uint8_t> bytes){return std::count_if(passed.begin(),passed.end(),[&](const Passed& sent){
+            return sent.gpio==1&&sent.frame.data[0]==(own<<4|to)&&sent.frame.size>bytes.size()&&std::equal(bytes.begin(),bytes.end(),sent.frame.data+1);});};
+        for(const uint8_t question:{0x83,0x8c,0x46,0x8f,0xa5})say(lines[0].device(tv_name),frame({own,question}));
+        const auto answered=[&]{return said(15,{0x87})&&said(0,{0x47,'a','m','i','t','y'})&&said(0,{0x90,1})&&said(15,{0xa6});};
+        const auto start=fixture_time;while(!answered()){t.run_ms(10);CHECK(fixture_time<start+2000000);}
+        CHECK(count(0,{0x04,0x83},0)==1&&said(15,{0x84})==0);
+        t.run_ms(30000);
+        CHECK(said(15,{0x84})>=1&&said(15,{0x84})==said(15,{0x84,0x20,0,4}));
+        if(other<0)continue;
+        for(const auto* amity:{t.main.get(),t.others[0].get()})for(const auto& report:amity->hub.owned_snapshots())if(report.owner==amity->id&&!report.adapter){
+            CHECK(std::count_if(report.neighbors.begin(),report.neighbors.end(),[](const auto& one){return one.side==m::Side::front&&one.amity;})==1);
+            CHECK(std::count_if(report.devices.begin(),report.devices.end(),[](const auto& one){return one.side==m::Side::front&&one.resolved&&!m::is_amity_vendor_id(one.vendor_id);})==2);
+        }
+    }
+}
+// The Source side tells the HDMI address. How much is said on the display's line
+// meanwhile makes no difference to when the adapter knows it.
+static void display_line_in_use(){
+    for(const auto vendor:{VendorId::tells,VendorId::ignores}){
+        int64_t undisturbed=0;
+        for(const bool in_use:{false,true}){
+            auto wired=wiring(1);wired[1].devices[0].physical=0x2000;wired[1].devices[0].answers_vendor=vendor;
+            Theater t(std::move(wired));t.add_main({{1,2}});configure(t);const auto start=fixture_time;
+            while(!count(1,{0x4f,0x84,0x20,0,4},0)){
+                if(in_use)say(lines[0].device(tv_name),frame({0x0f,0x87,0,0,0x10}));
+                t.run_ms(250);CHECK(fixture_time<start+15000000);
+            }
+            if(!in_use)undisturbed=fixture_time-start;
+            CHECK(fixture_time-start<=undisturbed+500000);
+        }
     }
 }
 // A TV may really be called "TV". Only a scan asks it again.
@@ -248,12 +291,10 @@ static bool found(const Theater& t,const char* name){
 // Work at boot can hold up the timer that times every poll for a moment. An
 // adapter that polls just then still gets the first free address on each side.
 static void timer_held_up_in_a_claim(){
-    for(const bool second:{false,true}){
+    for(const bool second:{false,true})for(const auto& [gpio,header]:{std::pair<int,uint8_t>{2,0x00},{1,0x44}}){
         Theater t(wiring(1));t.add_main({{1,2}});configure(t);
-        for(const auto& [gpio,header]:{std::pair<int,uint8_t>{2,0x00},{1,0x44}}){
-            if(second)finish_poll(t,gpio,header);
-            cut_poll(t,gpio,header);
-        }
+        if(second)finish_poll(t,gpio,header);
+        cut_poll(t,gpio,header);
         t.boot();CHECK(address_of(2)==0&&address_of(1)==4);
     }
 }
@@ -265,9 +306,11 @@ static void timer_held_up_in_a_scan(){
 }
 // Several Amities that ask one display at the same time leave a poll no room.
 static void line_busy_in_a_claim(){
-    Theater t(wiring(1));t.add_main({{1,2}});configure(t);
-    for(const auto& [line,gpio,header]:{std::tuple<size_t,int,uint8_t>{1,2,0x00},{0,1,0x44}}){finish_poll(t,gpio,header);block_poll(t,line,gpio,header);}
-    t.boot();CHECK(address_of(2)==0&&address_of(1)==4&&found(t,tv_name));t.select(0);CHECK(lines[0].device(tv_name).on);
+    for(const auto& [line,gpio,header]:{std::tuple<size_t,int,uint8_t>{1,2,0x00},{0,1,0x44}}){
+        Theater t(wiring(1));t.add_main({{1,2}});configure(t);
+        finish_poll(t,gpio,header);block_poll(t,line,gpio,header);
+        t.boot();CHECK(address_of(2)==0&&address_of(1)==4&&found(t,tv_name));t.select(0);CHECK(lines[0].device(tv_name).on);
+    }
 }
 static void line_busy_in_a_scan(){
     Theater t(wiring(1));t.add_main({{1,2}});configure(t);
@@ -286,17 +329,22 @@ static void line_busy_between_two_polls(){
 // each scan of a side has its own five repeats. An unused side takes no longer
 // than one second for each address.
 static void polls_repeated_with_an_end(){
-    {Theater t(wiring(1));t.add_main({{1,2}});configure(t);
-    for(unsigned n=0;n<6;++n)cut_poll(t,2,0x00);
-    for(const auto& [gpio,header]:{std::pair<int,uint8_t>{2,0xe4},{1,0x44},{1,0x40}})for(unsigned n=0;n<5;++n)cut_poll(t,gpio,header);
-    t.boot();CHECK(address_of(2)==14&&address_of(1)==4&&found(t,"Player")&&found(t,tv_name));}
+    // The timer times both sides, so what cuts one claim short can cut the other.
+    for(const bool front:{false,true}){
+        Theater t(wiring(1));t.add_main({{1,2}});configure(t);
+        for(unsigned n=0;n<(front?5:6);++n)cut_poll(t,front?1:2,front?0x44:0x00);
+        while(address_of(1)==15||address_of(2)==15)t.run_ms(10);
+        CHECK(front?address_of(1)==4:address_of(2)==14);
+        for(const int gpio:{2,1}){const auto header=static_cast<uint8_t>(address_of(gpio)<<4|(gpio==2?4:0));for(unsigned n=0;n<5;++n)cut_poll(t,gpio,header);}
+        t.boot();CHECK(found(t,"Player")&&found(t,tv_name));
+    }
     Theater t(wiring(1));t.add_main({{1,2}});lines[1].dead=true;configure(t);
     CHECK(claim_ms(t,{1})<20000);CHECK(address_of(2)==15);
 }
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"one-display",one_display},{"display-gets-power",display_gets_power},{"nothing-attached",nothing_attached},
         {"plugged-in-later",plugged_in_later},{"used-while-claiming",used_while_claiming},{"displays-on-one-receiver",displays_on_one_receiver},
-        {"every-adapter-knows-the-display",every_adapter_knows_the_display},{"introduced-before-the-scan",introduced_before_the_scan},{"tv-called-tv",tv_called_tv},{"separate-displays",separate_displays},
+        {"every-adapter-knows-the-display",every_adapter_knows_the_display},{"introduced-before-the-scan",introduced_before_the_scan},{"asked-before-the-address",asked_before_the_address},{"display-line-in-use",display_line_in_use},{"tv-called-tv",tv_called_tv},{"separate-displays",separate_displays},
         {"falls-quiet",falls_quiet},{"isolating-adapters-fall-quiet",isolating_adapters_fall_quiet},
         {"timer-held-up-in-a-claim",timer_held_up_in_a_claim},{"timer-held-up-in-a-scan",timer_held_up_in_a_scan},{"line-busy-in-a-claim",line_busy_in_a_claim},{"line-busy-in-a-scan",line_busy_in_a_scan},
         {"line-busy-between-two-polls",line_busy_between_two_polls},{"polls-repeated-with-an-end",polls_repeated_with_an_end}});

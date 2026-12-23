@@ -64,7 +64,7 @@ struct HubService::Adapter : Transport {
     std::atomic<uint32_t>& owned_wire_generation=guards->owned;
     std::atomic<uint32_t> (&binding_wire_generation)[2][15]=guards->bindings;
     struct Flight {cec::TxCompletion completion;bool used=false,activity=false,received=false,cleanup=false;int key=-1;uint32_t instance=0;};
-    std::array<Flight,32> flights{};cec::TxCompletion discovery_completion;
+    std::array<Flight,32> flights{};
     cec::Bus front,back;
     Hub hub{*this};
     uint8_t front_address=15,back_address=15;uint16_t fallback_physical=0x1000;
@@ -72,10 +72,11 @@ struct HubService::Adapter : Transport {
     std::array<int64_t,2> last_scan{{-120000000,-120000000}};int64_t last_claim=-5000000;
     uint32_t dropped_tx=0,discovery_generation=0;Flight* sending_key=nullptr;
     bool setting_activity=false,pacing_receive=false,emitting_key_cleanup=false;
-    enum class DiscoveryPhase {Idle,ClaimBack,ScanBack,BackReplies,ClaimFront,ScanFront,FinalReplies};
-    struct DiscoveryState {DiscoveryPhase phase=DiscoveryPhase::Idle;bool waiting=false,claim_only=false,claimed=false;uint8_t candidate=0,nacks=0,repeats=0,address=0,sides=0;int64_t deadline=0,quiet_since=0;}discovery;
-    // By scan side: the last poll got onto its wire, or is sent again because an earlier one did.
-    std::array<bool,2> reached{};
+    enum class DiscoveryPhase {Idle,Claim,ScanBack,BackReplies,ScanFront,FinalReplies};
+    struct DiscoveryState {DiscoveryPhase phase=DiscoveryPhase::Idle;uint8_t address=0,sides=0;int64_t deadline=0,quiet_since=0;}discovery;
+    // One side's polls. The last one reached its wire, or is sent again because an earlier one did.
+    struct Polls {cec::TxCompletion completion;bool waiting=false,reached=false,claiming=false;uint8_t candidate=0,nacks=0,repeats=0;};
+    std::array<Polls,2> polls;
     const system::OwnedAuthorization* executing_auth=nullptr;
     bool executing_activity_step=false;uint32_t executing_activity_instance=0;
     uint64_t received_generation=0;
@@ -93,7 +94,6 @@ struct HubService::Adapter : Transport {
     uint8_t pending_scan_sides() const;
     bool request_lookup_scan(BusSide side);
     bool request_scan(BusSide side) override;
-    bool awaits_address(BusSide side) const override;
     void path_stolen() override;
     bool decides_activity() const override;
     bool follows_main() const override;
@@ -101,17 +101,17 @@ struct HubService::Adapter : Transport {
     bool hears(system::EquipmentRole role, BusSide side) const override;
     bool knows_source_at(uint16_t physical) const override;
     uint16_t reported_at(const system::QualifiedDeviceName& equipment) const override;
-    bool receive();
+    uint8_t receive();
     bool discovery_pending() const;
-    void begin_claim(BusSide side);
+    void begin_claims();
+    bool first_claims() const;
     void start_discovery();
-    void finish_claim(BusSide side);
     bool poll_again(BusSide side, cec::TxResult result);
     void claim_tick(BusSide side);
     bool claim_waits(BusSide side) const;
     void begin_reply_window(bool back_side, int64_t now);
     void scan_tick(BusSide side, int64_t now);
-    void discovery_tick(bool received);
+    void discovery_tick(uint8_t received);
     void finish_discovery();
     bool local_activity_authorized(const system::OwnedAuthorization& auth,uint32_t instance)const;
     bool owner_authorized(const system::OwnedAuthorization& auth,bool arrival=true) const;
@@ -1255,6 +1255,13 @@ struct HubService::Impl : Adapter {
         return changed;
     }
 
+    // Without an address nothing can be sent. A started activity is current all
+    // the same, but its steps wait until the adapters have theirs. The main sends
+    // an added Amity nothing before its bind is over, so that waits as well.
+    bool claiming()const{
+        for(uint8_t id=0;id<amity::max_tentacles;++id)if(const auto* engine=owner.adapter(id);engine&&connector_configured(id)&&engine->first_claims())return true;
+        return false;
+    }
     // The main this owner follows restarted: same controller, another boot.
     bool controller_restarted(const ManagementCommand& bind)const{
         return bind.controller==owned_controller&&accepted_controller_boot&&bind.controller_boot!=accepted_controller_boot;
@@ -1263,6 +1270,7 @@ struct HubService::Impl : Adapter {
     // the current activity, so, like a selection, its bind waits until the old
     // activity's key releases have resolved their recipients.
     bool bind_waits(const Command& command)const{
+        if(claiming())return true;
         const auto& bind=command.management();
         if(bind.controller!=owned_controller)return false;
         return owner_activity_pending()||owner_activity_commands.load()||(controller_restarted(bind)&&key_cleanup_roles);
@@ -1616,7 +1624,7 @@ struct HubService::Impl : Adapter {
                 changed=p.resume_discovered()||changed;
                 p.refresh_audio_hold();
                 for(uint8_t id=0;id<amity::max_tentacles;++id)if(auto* engine=p.adapter(id))if(p.connector_configured(id)){
-                    engine->hub.tick(esp_timer_get_time());const bool received=engine->receive();
+                    engine->hub.tick(esp_timer_get_time());const auto received=engine->receive();
                     const auto phase=engine->discovery.phase;const auto generation=engine->discovery_generation;
                     engine->discovery_tick(received);
                     changed=received||phase!=engine->discovery.phase||generation!=engine->discovery_generation||changed;
@@ -1642,9 +1650,9 @@ struct HubService::Impl : Adapter {
                             ESP_LOGI(TAG,"Key transfer stage=dequeue key=%u generation=%u phase=%s edge_count=%u elapsed_us=%lld",static_cast<unsigned>(command->value),static_cast<unsigned>(p.activity_hub.activity_generation()),command->repeat?"down":"tap",command->repeat?1u:2u,elapsed);
                     }
                 }
-                const bool initial_configuration=command->kind==Kind::ScopedConfigure;
-                if((p.execution_enabled||initial_configuration)&&!p.maintenance_started&&!p.retiring.load()){
-                    if(initial_configuration)p.execution_enabled=true;
+                const bool starts=command->kind==Kind::ScopedConfigure||command->kind==Kind::OwnedBind;
+                if((p.execution_enabled||starts)&&!p.maintenance_started&&!p.retiring.load()){
+                    if(starts)p.execution_enabled=true;
                     p.accept(command);
                 }
                 else{p.free_reservation(*command);p.owned_command(*command);delete command;}
@@ -1694,7 +1702,7 @@ bool HubService::Adapter::transmissions_pending() const {
         return false;
     }
 bool HubService::Adapter::activity_step_pending() const {
-        if(adapter_id==0&&owner.step_pending)return true;
+        if(owner.claiming()||(adapter_id==0&&owner.step_pending))return true;
         return std::any_of(flights.begin(),flights.end(),[&](const auto& flight){
             return owner.holds_activity(flight)&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending;
         });
@@ -1765,9 +1773,6 @@ bool HubService::Adapter::request_lookup_scan(BusSide side) {
         return true;
     }
 bool HubService::Adapter::request_scan(BusSide side) { return request_lookup_scan(side); }
-bool HubService::Adapter::awaits_address(BusSide side) const {
-        return (side == BusSide::Front ? front_address : back_address) == 15 && (pending_scan_sides() & scan_side(side));
-    }
 void HubService::Adapter::path_stolen() { owner.activity_hub.path_stolen(); }
 std::string HubService::Adapter::osd_name() const { return owner.osd_name ? owner.osd_name() : Transport::osd_name(); }
 bool HubService::Adapter::decides_activity() const { return owner.local_coordinator.load(); }
@@ -1806,8 +1811,9 @@ bool HubService::Adapter::hears(system::EquipmentRole role, BusSide side) const 
         xSemaphoreGive(root.lock);
         return heard;
     }
-bool HubService::Adapter::receive() {
-        bool received = false;
+// Returns the sides that something came in on.
+uint8_t HubService::Adapter::receive() {
+        uint8_t received = 0;
         cec::Frame frame;
         for (const auto side : {BusSide::Front, BusSide::Back}) {
             auto &bus = side == BusSide::Front ? front : back;
@@ -1827,7 +1833,7 @@ bool HubService::Adapter::receive() {
                     auto& root=owner;
                     if (xSemaphoreTake(root.command_slots,0)==pdTRUE) {
                         auto command=std::unique_ptr<Impl::Command>(new(std::nothrow)Impl::ReceivedCommand(Impl::Kind::Received));
-                        if(!command){xSemaphoreGive(root.command_slots);ESP_LOGW(TAG,"Received HDMI-CEC lookup dropped because owner allocation failed");received=true;continue;}
+                        if(!command){xSemaphoreGive(root.command_slots);ESP_LOGW(TAG,"Received HDMI-CEC lookup dropped because owner allocation failed");received|=scan_side(side);continue;}
                         command->received().received_frame=frame;command->received().received_side=side;command->received().received_adapter=adapter_id;
                         command->received().received_step=hub.receive_step();
                         command->received().received_generation=received_generation;command->received().received_activity=hub.activity_generation();
@@ -1839,7 +1845,7 @@ bool HubService::Adapter::receive() {
                         command->discovery_sides=pending;root.deferred.push_back(std::move(command));
                     } else ESP_LOGW(TAG,"Received HDMI-CEC lookup dropped because owner IPC is full");
                 }
-                received = true;
+                received |= scan_side(side);
             }
         }
         return received;
@@ -1847,36 +1853,34 @@ bool HubService::Adapter::receive() {
 bool HubService::Adapter::discovery_pending() const {
         return requested_scan_sides || discovery.phase != DiscoveryPhase::Idle;
     }
-void HubService::Adapter::begin_claim(BusSide side) {
-        discovery.phase = side == BusSide::Back ? DiscoveryPhase::ClaimBack : DiscoveryPhase::ClaimFront;
-        discovery.candidate = 0;
-        discovery.nacks = discovery.repeats = 0;
+// Both sides claim at once, before anything is scanned, as commands wait for it.
+// Without sides to scan, both try again for an address that is missing.
+void HubService::Adapter::begin_claims() {
+        last_claim = esp_timer_get_time();
+        for (const auto side : {BusSide::Front, BusSide::Back}) {
+            auto &poll = polls[side == BusSide::Front ? 0 : 1];
+            poll.claiming = (side == BusSide::Front ? front_address : back_address) == 15 && (!discovery.sides || (discovery.sides & scan_side(side)));
+            poll.candidate = poll.nacks = poll.repeats = 0;
+        }
+        discovery.phase = DiscoveryPhase::Claim;
+    }
+// Whether the first claims can still give an address. A poll that cannot get
+// onto its wire within its second probably has nothing attached there.
+bool HubService::Adapter::first_claims() const {
+        return !discovery_generation && (discovery.phase == DiscoveryPhase::Idle || std::any_of(polls.begin(), polls.end(),
+            [](const auto &poll) { return poll.claiming && (poll.reached || !poll.candidate); }));
     }
 void HubService::Adapter::start_discovery() {
         if (discovery.phase != DiscoveryPhase::Idle) return;
         discovery.sides = requested_scan_sides;
         requested_scan_sides = 0;
         scan_running = true;
-        last_claim = esp_timer_get_time();
+        begin_claims();
         for (const auto side : {BusSide::Front, BusSide::Back}) if (discovery.sides & scan_side(side))
             last_scan[side == BusSide::Front ? 0 : 1] = last_claim;
-        discovery.claim_only = false;
-        discovery.claimed = false;
         hub.begin_discovery(discovery.sides); // Existing cache remains usable until finish.
-        begin_claim(discovery.sides & 2 ? BusSide::Back : BusSide::Front);
         ESP_LOGI(TAG, "Discovering devices on HDMI-CEC %s", discovery.sides == 3 ? "both buses" : discovery.sides == 1 ? "front bus" : "back bus");
         owner.publish();
-    }
-void HubService::Adapter::finish_claim(BusSide side) {
-        if (side == BusSide::Back) {
-            if (discovery.claim_only) begin_claim(BusSide::Front);
-            else { discovery.phase = DiscoveryPhase::ScanBack; discovery.address = discovery.repeats = 0; }
-        } else if (discovery.claim_only) {
-            discovery.phase = DiscoveryPhase::Idle;
-        } else {
-            discovery.phase = DiscoveryPhase::ScanFront;
-            discovery.address = discovery.repeats = 0;
-        }
     }
 // Several local adapters can share a CEC wire, that of a display ahead of them
 // or that of a receiver behind them whose outputs lead to several displays. One
@@ -1889,10 +1893,8 @@ void HubService::Adapter::finish_claim(BusSide side) {
 // An adapter whose last poll never got onto its wire may have nothing attached.
 // It does not hold up the others, since a single poll proves nothing.
 bool HubService::Adapter::claim_waits(BusSide side) const {
-        const auto claiming = side == BusSide::Front ? DiscoveryPhase::ClaimFront : DiscoveryPhase::ClaimBack;
-        for (uint8_t id = 0; id < amity::max_tentacles; ++id)
-            if (const auto *other = owner.adapter(id); other && other != this && other->reached[side == BusSide::Front ? 0 : 1] &&
-                other->discovery.phase == claiming && other->discovery.waiting) return true;
+        for (uint8_t id = 0; id < amity::max_tentacles; ++id) if (const auto *other = owner.adapter(id); other && other != this)
+            if (const auto &poll = other->polls[side == BusSide::Front ? 0 : 1]; poll.reached && poll.claiming && poll.waiting) return true;
         return false;
     }
 // A poll that was neither acknowledged nor left unanswered tells nothing about
@@ -1901,13 +1903,13 @@ bool HubService::Adapter::claim_waits(BusSide side) const {
 // that no poll got onto before has nothing attached, and one timeout is enough.
 bool HubService::Adapter::poll_again(BusSide side, cec::TxResult result) {
         static constexpr uint8_t max_repeats = 5;
-        bool &on_wire = reached[side == BusSide::Front ? 0 : 1];
+        auto &poll = polls[side == BusSide::Front ? 0 : 1];
         const bool again = result != cec::TxResult::Success && result != cec::TxResult::Nack &&
-            (result != cec::TxResult::Timeout || on_wire) && discovery.repeats < max_repeats;
-        if (again) ++discovery.repeats;
+            (result != cec::TxResult::Timeout || poll.reached) && poll.repeats < max_repeats;
+        if (again) ++poll.repeats;
         // Others keep waiting for a claim poll that is sent again. It may be the
         // second of its two, and must still be alone.
-        on_wire = again || result != cec::TxResult::Timeout;
+        poll.reached = again || result != cec::TxResult::Timeout;
         return again;
     }
 void HubService::Adapter::claim_tick(BusSide side) {
@@ -1917,86 +1919,91 @@ void HubService::Adapter::claim_tick(BusSide side) {
         const unsigned count = side == BusSide::Back ? sizeof(back_candidates) : sizeof(front_candidates);
         auto &address = side == BusSide::Back ? back_address : front_address;
         auto &bus = side == BusSide::Back ? back : front;
-        if (address != 15) { finish_claim(side); return; }
-        if (discovery.waiting) {
-            const auto result = discovery_completion.result.load(std::memory_order_acquire);
+        auto &poll = polls[side == BusSide::Front ? 0 : 1];
+        if (!poll.claiming) return;
+        if (poll.waiting) {
+            const auto result = poll.completion.result.load(std::memory_order_acquire);
             if (result == cec::TxResult::Pending) return;
-            discovery.waiting = false;
+            poll.waiting = false;
             const bool again = poll_again(side, result);
             // Only two unacknowledged polls of this candidate prove vacancy.
-            if (result == cec::TxResult::Nack && ++discovery.nacks == 2) {
-                address = candidates[discovery.candidate];
+            if (result == cec::TxResult::Nack && ++poll.nacks == 2) {
+                address = candidates[poll.candidate];
                 bus.set_address(address);
                 hub.vacant(side, address);
                 hub.set_addresses(front_address, back_address, hub.front_physical_address());
                 hub.announce(side);
-                discovery.claimed = true;
-                finish_claim(side);
+                poll.claiming = false;
                 owner.publish();
                 return;
             }
             if (!again && result != cec::TxResult::Nack) {
-                ++discovery.candidate;
-                discovery.nacks = 0;
+                ++poll.candidate;
+                poll.nacks = 0;
             }
+            if (poll.candidate == count) { poll.claiming = false; return; }
         }
-        if (discovery.candidate == count) { finish_claim(side); return; }
         if (claim_waits(side)) return;
-        const auto candidate = candidates[discovery.candidate];
-        cec::Frame poll; poll.size = 1; poll.data[0] = (candidate << 4) | candidate;
-        discovery.waiting = bus.send_async_guarded(poll, {}, discovery_completion, 1);
+        const auto candidate = candidates[poll.candidate];
+        cec::Frame frame; frame.size = 1; frame.data[0] = (candidate << 4) | candidate;
+        poll.waiting = bus.send_async_guarded(frame, {}, poll.completion, 1);
     }
 void HubService::Adapter::begin_reply_window(bool back_side, int64_t now) {
         discovery.phase = back_side ? DiscoveryPhase::BackReplies : DiscoveryPhase::FinalReplies;
+        discovery.address = 0;
         discovery.deadline = now + 5000000;
         discovery.quiet_since = now;
     }
 void HubService::Adapter::scan_tick(BusSide side, int64_t now) {
         auto &bus = side == BusSide::Back ? back : front;
         const auto own = side == BusSide::Back ? back_address : front_address;
+        auto &poll = polls[side == BusSide::Front ? 0 : 1];
         const bool determining = side == BusSide::Back && hub.front_physical_address() == 0xffff;
         if (own == 15 && !determining) { begin_reply_window(side == BusSide::Back, now); return; }
-        if (discovery.waiting) {
-            const auto result = discovery_completion.result.load(std::memory_order_acquire);
+        if (poll.waiting) {
+            const auto result = poll.completion.result.load(std::memory_order_acquire);
             if (result == cec::TxResult::Pending) return;
-            discovery.waiting = false;
+            poll.waiting = false;
             if (result == cec::TxResult::Success) hub.discovered(side, discovery.address);
             else if (result == cec::TxResult::Nack) hub.vacant(side, discovery.address);
             if (!poll_again(side, result)) ++discovery.address;
         }
         if (discovery.address == own) ++discovery.address;
         if (discovery.address >= 15) { begin_reply_window(side == BusSide::Back, now); return; }
-        cec::Frame poll; poll.size = 1; poll.data[0] = (own << 4) | discovery.address;
+        cec::Frame frame; frame.size = 1; frame.data[0] = (own << 4) | discovery.address;
         // Full FIFOs postpone this probe; they never delay command handling.
-        discovery.waiting = bus.send_async_guarded(poll, {}, discovery_completion, 1);
+        poll.waiting = bus.send_async_guarded(frame, {}, poll.completion, 1);
     }
-void HubService::Adapter::discovery_tick(bool received) {
+void HubService::Adapter::discovery_tick(uint8_t received) {
         const auto now = esp_timer_get_time();
         if (discovery.phase == DiscoveryPhase::Idle) {
             if (requested_scan_sides) start_discovery();
             else if ((front_address == 15 || back_address == 15) && now - last_claim >= 5000000) {
-                last_claim = now;
-                discovery.claim_only = true;
-                discovery.claimed = false;
-                begin_claim(BusSide::Back);
+                discovery.sides = 0;
+                begin_claims();
             } else return;
         }
         switch (discovery.phase) {
-        case DiscoveryPhase::ClaimBack: claim_tick(BusSide::Back); break;
-        case DiscoveryPhase::ClaimFront: claim_tick(BusSide::Front); break;
+        case DiscoveryPhase::Claim:
+            for (const auto side : {BusSide::Back, BusSide::Front}) claim_tick(side);
+            if (polls[0].claiming || polls[1].claiming) break;
+            polls[0].repeats = polls[1].repeats = 0;
+            discovery.phase = discovery.sides & 2 ? DiscoveryPhase::ScanBack : discovery.sides ? DiscoveryPhase::ScanFront : DiscoveryPhase::Idle;
+            break;
         case DiscoveryPhase::ScanBack: scan_tick(BusSide::Back, now); break;
         case DiscoveryPhase::ScanFront: scan_tick(BusSide::Front, now); break;
         case DiscoveryPhase::BackReplies:
         case DiscoveryPhase::FinalReplies:
             // Metadata requests and replies drain between owner iterations.
             // Keep the response window bounded even during other CEC traffic.
-            if (received || !front.idle() || !back.idle()) discovery.quiet_since = now;
+            // The Display side has an address by now, and what others ask there
+            // does not hold up the HDMI address that the Source side tells.
+            if ((received & 2) || !back.idle() || (discovery.phase == DiscoveryPhase::FinalReplies && (received || !front.idle()))) discovery.quiet_since = now;
             if (now < discovery.deadline && now - discovery.quiet_since < 1100000) break;
             if (now - discovery.quiet_since >= 1100000) hub.answers_over(discovery.phase == DiscoveryPhase::BackReplies ? BusSide::Back : BusSide::Front);
             if (discovery.phase == DiscoveryPhase::BackReplies) {
                 hub.determine_front_physical_address(fallback_physical);
-                hub.set_addresses(front_address, back_address, hub.front_physical_address());
-                if (discovery.sides & 1) begin_claim(BusSide::Front);
+                if (discovery.sides & 1) discovery.phase = DiscoveryPhase::ScanFront;
                 else finish_discovery();
             } else {
                 finish_discovery();

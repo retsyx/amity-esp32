@@ -202,20 +202,23 @@ static void not_known_yet(){
 }
 // Whoever did not answer in a whole scan is equipment from then on. A display in
 // Standby often answers nothing, and the user must be able to choose it.
-static void silent_in_a_whole_scan(bool noisy){
+static void silent_in_a_whole_scan(int noisy){ // The line that something else keeps busy, or -1.
     std::vector<Line> wired(2);wired[0].gpios={1};wired[0].devices={{"TV",0,0,0}};wired[1].gpios={2};wired[1].devices={{"Player",4,0x2000,4}};
     wired[0].devices[0].answers_name=false;for(auto& line:wired)line.devices[0].answers_vendor=VendorId::ignores;
     step_us=25;Theater t(std::move(wired));t.add_main({{1,2}});t.configure({{"Play","tv","","","",0}},{{"tv",t.main->name(0,m::Side::front,"TV")}});
-    const auto offered=[&]{unsigned out=0;for(const auto& report:t.main->hub.owned_snapshots())for(const auto& device:report.devices)out+=device.resolved;return out;};
-    // Something else keeps the display's wire busy. An answer could have had to wait.
-    for(unsigned n=0;!t.main->hub.snapshot().discovery_generation;++n){if(noisy&&n%50==0)say(lines[0].devices[0],frame({0x0f,0xa0,0,0,1,2}));t.run_ms(10);}
-    if(noisy){CHECK(offered()==0);t.run_ms(12000);CHECK(offered()==2);return;}
-    CHECK(offered()==2);CHECK(t.main->hub.adapter_runtime_snapshot().at(0).effective_front_physical==0x2000&&!count(1,{0x84,0x10,0x00,4}));
+    const auto offered=[&](const char* name){for(const auto& report:t.main->hub.owned_snapshots())for(const auto& device:report.devices)if(device.resolved&&device.osd_name==name)return true;return false;};
+    // An answer on a busy wire could have had to wait.
+    for(unsigned n=0;!t.main->hub.snapshot().discovery_generation;++n){
+        if(noisy>=0&&n%50==0){const auto& device=lines[static_cast<size_t>(noisy)].devices[0];say(device,frame({static_cast<uint8_t>(device.address<<4|15),0xa0,0,0,1,2}));}
+        t.run_ms(10);
+    }
+    if(noisy>=0){CHECK(!offered(noisy?"Player":"TV")&&(noisy||offered("Player")));t.run_ms(12000);CHECK(offered("TV")&&offered("Player"));return;}
+    CHECK(offered("TV")&&offered("Player"));CHECK(t.main->hub.adapter_runtime_snapshot().at(0).effective_front_physical==0x2000&&!count(1,{0x84,0x10,0x00,4}));
     // The answer can have been lost, so the question is asked once more.
     passed.clear();t.run_ms(30000);CHECK(count(1,{0x8c})==1&&count(2,{0x8c})==1&&passed.size()==2);
 }
 static void silent_in_a_scan(){
-    silent_in_a_whole_scan(false);silent_in_a_whole_scan(true);
+    for(const int noisy:{-1,0,1})silent_in_a_whole_scan(noisy);
     // Nothing could be asked when it introduced itself, and the scan finds it later, or not.
     {Alone one;one.hub.begin_discovery();one.wire.full=true;one.input(B,8,0x2000);one.wire.full=false;one.hub.discovered(B,8);CHECK(one.count(B,8,0x8c)==1);}
     Alone one;one.hub.begin_discovery();one.wire.full=true;one.input(B,8,0x2000);one.wire.full=false;one.name(B,8,"Player");

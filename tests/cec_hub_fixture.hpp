@@ -107,6 +107,7 @@ static std::vector<unsigned> idle_waits;
 static std::function<void(int, const cec::Frame&)> fixture_before_start;
 static bool fixture_late_reply = false;
 static std::function<void()> fixture_delay;
+static unsigned fixture_reply_passes = 128; // Of the owner's task, while a caller waits for its reply.
 static std::vector<cec::Frame> fixture_completed;
 struct SentFrame { int gpio; cec::Frame frame; unsigned attempts = 3; uint32_t timeout_ms = 0; };
 static std::vector<SentFrame> fixture_sent;
@@ -162,7 +163,7 @@ int xSemaphoreTake(SemaphoreHandle_t s, unsigned wait) {
     const bool waiting_for_reply = !s->count && wait && s->pump_owner;
     if (!s->count && wait && s->pump_owner && latest_task) {
         const auto previous = worker_receives, previous_idle = idle_passes;
-        for (unsigned pass = 0; pass < 128 && !s->count; ++pass) {
+        for (unsigned pass = 0; pass < fixture_reply_passes && !s->count; ++pass) {
             worker_receives = 1; idle_passes = 1;
             try { latest_task->entry(latest_task->context); assert(false); } catch (const StopWorker&) {}
         }

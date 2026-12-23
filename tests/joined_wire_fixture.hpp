@@ -7,10 +7,12 @@
 #define CEC_HUB_FIXTURE_OWN_BUS
 #include "cec_hub_fixture.hpp"
 #include "cec/engine.hpp"
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
 #include <string>
+#include <utility>
 
 namespace joined {
 inline std::mt19937 random_source;
@@ -239,15 +241,27 @@ struct Theater {
     void add_member(std::vector<std::pair<int,int>> adapters){
         member=std::make_unique<Amity>(member_id,member_boot,adapters,2);
         member->hub.set_owned_observer([this](const auto& report){if(linked&&main)reports.push_back({fixture_time+link_delay_us,report});});
-        assert(member->hub.bind_owned_controller(main_id,revision,main_boot)==ESP_OK);
+        bind(*member);
     }
     Amity& add_other(std::vector<std::pair<int,int>> adapters,unsigned number,bool follows=false){
         const auto digit=static_cast<char>('a'+others.size());
         others.push_back(std::make_unique<Amity>(identity<m::OctopusId>(digit),identity<m::BootId>(digit),adapters,number));
         auto& other=*others.back();other.follows=follows;
         if(follows)other.hub.set_owned_observer([this,&other](const auto& report){if(other.reached&&main)queue(reports,{fixture_time+delay_of(&other),report});});
-        assert(other.hub.bind_owned_controller(main_id,revision,main_boot)==ESP_OK);
+        bind(other);
         return other;
+    }
+    // The connection's task waits for the reply. The wires and the other Amities go on.
+    void bind(Amity& amity){
+        bool going_on=false;
+        fixture_delay=[&]{
+            if(std::exchange(going_on,true))return;
+            const auto passes=std::exchange(idle_passes,-1),receives=std::exchange(worker_receives,-1);amity.next_pass=std::numeric_limits<int64_t>::max();
+            run_ms(10);amity.next_pass=fixture_time+10000;idle_passes=passes;worker_receives=receives;latest_task=amity.task;going_on=false;
+        };
+        latest_task=amity.task;const auto passes=std::exchange(fixture_reply_passes,500); // It waits for five seconds.
+        const auto bound=amity.hub.bind_owned_controller(main_id,revision,main_boot);
+        fixture_delay={};fixture_reply_passes=passes;assert(bound==ESP_OK);
     }
     Amity* follower(m::OctopusId id){for(auto& other:others)if(other->follows&&other->id==id)return other.get();return nullptr;}
     void report_member(){for(const auto& report:member->hub.owned_snapshots())if(report.owner==member_id)reports.push_back({fixture_time+link_delay_us,report});}

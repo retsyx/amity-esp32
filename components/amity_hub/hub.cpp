@@ -103,8 +103,6 @@ bool Hub::execute_owned(const system::OwnedIntent& intent) {
     }
     if (intent.kind == system::OwnedIntentKind::announce_active_source) { active_source(); return true; }
     if (intent.kind == system::OwnedIntentKind::standby_wire) {
-        // Off for the whole wire has no recipient to look up, but waits the same way.
-        if (transport_.awaits_address(side)) { pending_resolution_ |= side == BusSide::Front ? 1 : 2; return false; }
         return send(side,15,{0x36});
     }
     auto* device = find_device(intent.target.osd_name,side); if (!device) return false;
@@ -213,12 +211,7 @@ Device *Hub::find_device(const std::string &name, std::optional<BusSide> side) {
     if (!side && owner_source_side_ && name == current().source) side = owner_source_side_;
     if (!side && owner_audio_side_ && name == current().audio) side = owner_audio_side_;
     // Another Amity can have the name of a device.
-    for (auto& device : devices_) if (device.name == name && (!side || device.bus == *side) && !is_amity(device)) {
-        // It can have said something before this adapter can talk to it.
-        if (!transport_.awaits_address(device.bus)) return &device;
-        pending_resolution_ |= device.bus == BusSide::Front ? 1 : 2;
-        return nullptr;
-    }
+    for (auto& device : devices_) if (device.name == name && (!side || device.bus == *side) && !is_amity(device)) return &device;
     const auto requested_side = side.value_or(lookup_side(name));
     if (transport_.request_scan(requested_side)) pending_resolution_ |= requested_side == BusSide::Front ? 1 : 2;
     return nullptr;
@@ -427,7 +420,9 @@ void Hub::determine_front_physical_address(uint16_t fallback) {
     // new fallback.
     // finish_discovery() applies the fallback, after the Display side's scan.
     choose_address(fallback);
-    if (detected_physical_) physical_ = *detected_physical_;
+    if (!detected_physical_) return;
+    physical_ = *detected_physical_;
+    address_changed();
 }
 
 // A device ahead of the one that told the address can still be unknown. If it
@@ -1240,7 +1235,7 @@ void ActivityHub::request_audio_status() {
 bool ActivityHub::standby(ActionReady ready) {
     if(activity_execution_&&activity_execution_->target!=-1)return false;
     if (selected_ < 0 && !activity_execution_) {
-        ActivityExecution execution;execution.target=-1;execution.step=ActivityExecution::Step::ForceOwned;
+        ActivityExecution execution;execution.target=-1;execution.step=ActivityExecution::Step::ForceOwned;execution.waiting_tx=true;
         for(const auto& selector:scoped_selectors_)if(selector.target.port.octopus_id==scoped_owner_)for(const auto side:{system::Side::front,system::Side::back}){auto port=selector.target.port;port.side=side;if(std::find(execution.force_ports.begin(),execution.force_ports.end(),port)==execution.force_ports.end())execution.force_ports.push_back(port);}
         for(auto port:scoped_owner_ports_)for(const auto side:{system::Side::front,system::Side::back}){port.side=side;if(std::find(execution.force_ports.begin(),execution.force_ports.end(),port)==execution.force_ports.end())execution.force_ports.push_back(port);}
         if(next_owned_generation_){owned_generation_=*next_owned_generation_;next_owned_generation_.reset();}

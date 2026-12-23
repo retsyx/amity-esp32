@@ -193,10 +193,10 @@ static void service_boot(uint16_t reported, bool ack_only = false, bool delayed_
     bool back_report_requested = false, delayed_queued = false, saw_front_announcement = false;
     uint16_t announced_address = ack_only || !reported ? 0x5000 : reported;
     fixture_transmit = [&](int gpio, const cec::Frame &frame) {
-        // This assertion also covers allocation polls on the front: even
-        // claiming its logical address waits until after the back scan.
-        if (gpio == 1 && !ack_only && reported) assert(back_report_requested);
         if (frame.source() == frame.destination()) return cec::TxResult::Nack;
+        // The front claims its logical address at once, but asks and tells
+        // nothing there until after the back scan.
+        if (gpio == 1 && !ack_only && reported) assert(back_report_requested);
         const bool present = gpio == 2 && (reported || ack_only) &&
                              (frame.destination() == 4 || (delayed_avr && frame.destination() == 5));
         return present ? cec::TxResult::Success : cec::TxResult::Nack;
@@ -223,7 +223,7 @@ static void service_boot(uint16_t reported, bool ack_only = false, bool delayed_
             });
         if (!back_polling_finished) return;
         assert(!saw_front_announcement);
-        for (const auto &poll : fixture_transmitted) assert(poll.gpio != 1);
+        for (const auto &poll : fixture_transmitted) assert(poll.gpio != 1 || poll.frame.source() == poll.frame.destination());
         // The AVR reply arrives after all back polling, during the response
         // drain. Choosing before this drain would incorrectly pick 2.3.0.0.
         fixture_incoming.push_back({2, physical_report(5, reported, 5)});
@@ -330,7 +330,7 @@ static void service_without_back_logical_address() {
     bool requested = false, announced = false;
     fixture_transmit = [&](int gpio, const cec::Frame &frame) {
         if (gpio == 1) {
-            assert(requested);
+            assert(requested || frame.source() == frame.destination());
             return cec::TxResult::Nack;
         }
         if (frame.source() == frame.destination()) {

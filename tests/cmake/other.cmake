@@ -93,7 +93,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/scan_command_test.cpp"
         INCLUDES ${hub_includes}
         LIBS amity_model
-        SCENARIOS start off before-the-first-scan-ends off-at-boot no-address-left held-volume another-tv volume-at-boot)
+        SCENARIOS start off before-the-first-scan-ends off-at-boot no-address-left held-volume another-tv volume-at-boot
+            unused-ports settings-after-off activity-after-off off-replaced)
     target_compile_options(scan_command_test PRIVATE -O2) # Minutes of modelled wire time.
     amity_test(source_theft_wire_test
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/source_theft_wire_test.cpp"
@@ -130,7 +131,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES ${hub_includes}
         LIBS amity_model
         SCENARIOS one-display display-gets-power nothing-attached plugged-in-later used-while-claiming displays-on-one-receiver
-            every-adapter-knows-the-display introduced-before-the-scan tv-called-tv separate-displays falls-quiet isolating-adapters-fall-quiet
+            every-adapter-knows-the-display introduced-before-the-scan asked-before-the-address display-line-in-use tv-called-tv separate-displays falls-quiet isolating-adapters-fall-quiet
             timer-held-up-in-a-claim timer-held-up-in-a-scan line-busy-in-a-claim line-busy-in-a-scan line-busy-between-two-polls
             polls-repeated-with-an-end)
     target_compile_options(address_claim_test PRIVATE -O2) # Hours of modelled wire time.

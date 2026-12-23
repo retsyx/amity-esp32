@@ -67,9 +67,6 @@ public:
     virtual std::string osd_name() const { return "amity"; }
     // A failed recipient lookup must not enumerate the other isolated wire.
     virtual bool request_scan(BusSide) { return false; }
-    // A scan still has to find an address for this adapter on that side. Until
-    // then nothing can be sent there.
-    virtual bool awaits_address(BusSide) const { return false; }
     virtual bool activity_step_pending() const { return false; }
     // Fence queued wire work before an endpoint can identify another appliance.
     virtual void invalidate_binding(BusSide, uint8_t) {}
