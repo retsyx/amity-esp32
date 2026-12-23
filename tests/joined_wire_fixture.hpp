@@ -259,7 +259,9 @@ struct Theater {
             const auto intent=deliveries.front().intent;deliveries.pop_front();
             auto* other=follower(intent.target.port.octopus_id);auto& to=other?*other:*member;
             const m::OwnedAuthorization auth{main_id,main_boot,to.boot,link,revision,0};
-            latest_task=to.task;assert(to.hub.submit_owned(intent,auth,0));
+            latest_task=to.task;
+            if(intent.kind==m::OwnedIntentKind::key_edges)assert(to.hub.submit_key_edges(intent.edges,intent.edge_count,intent.generation,link,0));
+            else assert(to.hub.submit_owned(intent,auth,0));
         }
         while(!reports.empty()&&reports.front().due<=fixture_time){assert(main->hub.update_owned_snapshot(reports.front().report));reports.pop_front();}
         const auto pass=[](Amity* amity){if(amity&&amity->next_pass<=fixture_time){latest_task=amity->task;run_idle(1);amity->next_pass=fixture_time+10000;}};

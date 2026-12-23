@@ -93,7 +93,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/scan_command_test.cpp"
         INCLUDES ${hub_includes}
         LIBS amity_model
-        SCENARIOS start off before-the-first-scan-ends off-at-boot no-address-left held-volume another-tv)
+        SCENARIOS start off before-the-first-scan-ends off-at-boot no-address-left held-volume another-tv volume-at-boot)
     target_compile_options(scan_command_test PRIVATE -O2) # Minutes of modelled wire time.
     amity_test(source_theft_wire_test
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/source_theft_wire_test.cpp"

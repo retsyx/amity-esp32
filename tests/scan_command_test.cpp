@@ -122,7 +122,39 @@ static void another_tv(){
         CHECK(count(1,{0x44,0x41})==0);
     }
 }
+// The TV is also the sound device, on an added Amity that restarts during the
+// activity. That Amity sets the activity up again, which waits for its first
+// scan. Volume Up is swallowed until then, for as long as the user holds it.
+static void volume_at_boot(){
+    int delay=0;bool scanning=true;
+    for(;scanning;delay+=500){
+        std::vector<Line> wired(3);
+        wired[0].gpios={3};wired[0].devices={{"TV",0,0,0}};
+        wired[1].gpios={2};wired[1].devices={{"Player",4,0x2000,4}};
+        wired[2].gpios={4};wired[2].devices={{"Recorder",1,0x3000,1}};
+        Theater t(std::move(wired));t.add_main({{1,2}});t.add_member({{3,4}});tv().answers_name=false;
+        t.configure({{"Watch","tv","player","","",0}},{{"tv",t.member->name(0,m::Side::front,"TV")},{"player",t.main->name(0,m::Side::back,"Player")}});
+        t.boot();t.run_ms(3000);t.select(watch);CHECK(tv().on);
+        t.lose_link();t.member.reset();t.run_ms(1000);
+        t.member=std::make_unique<Amity>(t.member_id,identity<m::BootId>('9'),std::vector<std::pair<int,int>>{{3,4}},2);
+        t.member->hub.set_owned_observer([&t](const auto& report){t.reports.push_back({fixture_time+t.link_delay_us,report});});
+        tv_speaks();t.run_ms(300);passed.clear();
+        t.link=identity<m::LinkId>('7');t.linked=true;
+        latest_task=t.member->task;CHECK(t.member->hub.bind_owned_controller(t.main_id,t.revision,t.main_boot)==ESP_OK);
+        latest_task=t.main->task;CHECK(t.main->hub.refresh_owned_context(t.member_id,t.revision,{}));t.report_member();
+        t.run_ms(100+delay);scanning=t.member->hub.snapshot().discovering;
+        const auto hold=[&](int64_t ms){
+            latest_task=t.main->task;CHECK(t.main->hub.press_key(0x41,true));t.run_ms(ms);const auto presses=count(3,{0x44,0x41});
+            latest_task=t.main->task;CHECK(t.main->hub.release_key(0x41));t.run_ms(500);return presses;
+        };
+        if(scanning){CHECK(hold(12000)==0&&count(3,{0x45})==0);CHECK(!t.member->hub.snapshot().discovering);}
+        CHECK(count(3,{0x04})==1);
+        CHECK(hold(1000)>=8&&count(3,{0x45})==1);
+        passed.clear();t.run_ms(1000);CHECK(count(3,{0x44,0x41})==0);
+    }
+    CHECK(delay>=5000);
+}
 
 int main(int argc,char** argv){
-    return amity_test::run(argc,argv,{{"start",start},{"off",standby},{"before-the-first-scan-ends",before_the_first_scan_ends},{"off-at-boot",off_at_boot},{"no-address-left",no_address_left},{"held-volume",held_volume},{"another-tv",another_tv}});
+    return amity_test::run(argc,argv,{{"start",start},{"off",standby},{"before-the-first-scan-ends",before_the_first_scan_ends},{"off-at-boot",off_at_boot},{"no-address-left",no_address_left},{"held-volume",held_volume},{"another-tv",another_tv},{"volume-at-boot",volume_at_boot}});
 }
