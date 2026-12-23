@@ -15,7 +15,7 @@ QUIET_SECONDS = 5
 KEY_HOLD_MS = 600
 # Seconds between two quick choices. 0 is as soon as the web page allows, about
 # 200 ms on the bench.
-QUICK_CHOICES = (0, 0.35, 0.6)
+QUICK_CHOICES = (0, 0.3, 0.6)
 
 
 def _forget_addresses(main, *players):
@@ -273,7 +273,9 @@ def test_shared_wire_quick_choice():
 
     The sources belong to different Amities, and both reach the TV and the
     receiver. Whatever the first choice still sends, the TV and the receiver
-    end on the second one's inputs and only its equipment stays on.
+    end on the second one's inputs and only its equipment stays on. From Off,
+    the players do not announce themselves when their input is requested. An
+    announcement is one more chance to notice a late request.
     """
     failures = []
     with _theater(remote=True) as room:
@@ -305,17 +307,19 @@ def test_shared_wire_quick_choice():
             act(step, lambda: choose(first, second, after), second, replaced=(tv, avr, first))
             act(f"{step}: nothing follows", lambda: None, second, hold=3, quiet=True)
 
+        plain.answers_requests = nested.answers_requests = False
         for after in QUICK_CHOICES:
             for first, second in ((plain, nested), (nested, plain)):
                 quick(first, second, after)
                 act("Turn everything off", activities[second].standby, None, hold=0)
+        plain.answers_requests = nested.answers_requests = True
 
         act("Start the console", activities[console].start, console, hold=0)
         running = console
-        for first, second, after in ((plain, nested, 0), (plain, console, 0.35), (nested, plain, 0.35), (nested, None, 0)):
+        for first, second, after in ((plain, nested, 0), (plain, console, 0.3), (nested, plain, 0.3), (nested, None, 0)):
             quick(first, second, after, running=running.name)
             running = second
-        quick(plain, None, 0.35)
+        quick(plain, None, 0.3)
 
     if failures:
         raise TheaterFailure("; ".join(failures))

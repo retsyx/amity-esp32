@@ -220,6 +220,23 @@ class FrameworkComponentTests(unittest.TestCase):
             self.assertFalse(playback.active)
             self.assertEqual(playback.power, PowerState.STANDBY)
 
+    def test_a_player_can_stay_silent_when_its_input_is_requested(self):
+        tv, avr, player = topology()
+        with CecSession([tv, avr, player], backend_factory=FakeBackend) as session:
+            player.answers_requests = False
+            sent = session._backends[player.gpio].messages
+            count, request = len(sent), Frame(0, 15, 0x86, b"\x12\x00")
+            for component in (avr, player):
+                component.receive(request)
+            self.assertEqual((avr.active_input, player.active, player.power, len(sent)),
+                             (0x1200, False, PowerState.STANDBY, count))
+            player.receive(Frame(0, player.address.logical, 0x44, b"\x6d"))
+            self.assertEqual(player.power, PowerState.ON)
+            player.answers_requests = True
+            player.receive(request)
+            self.assertTrue(player.active)
+            self.assertEqual((sent[count:][-1].opcode, sent[count:][-1].operands), (0x82, b"\x12\x00"))
+
     def test_tv_volume_mute_and_release_follow_directed_cec_keys_without_an_avr(self):
         dut = DUT("amity-dut")
         tv = TvComponent(dut.tentacle(0, tv_input=3).front, "TV audio")

@@ -1114,6 +1114,8 @@ class PlaybackComponent(Component):
         super().__init__(*args, **kwargs)
         self.active = False
         self.playing = False
+        # Not every player announces itself when its input is requested.
+        self.answers_requests = True
 
     def set_power(self, power):
         super().set_power(power)
@@ -1140,7 +1142,8 @@ class PlaybackComponent(Component):
         elif opcode == 0x86 and frame.destination == 15 and len(operands) == 2:
             if int.from_bytes(operands, "big") == self.address.physical:
                 self.active_input = self.address.physical
-                self.activate()
+                if self.answers_requests:
+                    self.activate()
         elif opcode == 0x82 and frame.destination == 15 and len(operands) == 2:
             if int.from_bytes(operands, "big") != self.address.physical:
                 self.active = False
