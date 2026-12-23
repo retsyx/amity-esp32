@@ -41,6 +41,12 @@ CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
 # unique local addresses for fabrics(MAX_FABRIC), a link local address(1)
 CONFIG_LWIP_IPV6_NUM_ADDRESSES=6
 
+# lwIP keeps up to three announcing routers in its neighbor table for good, and
+# smart home hubs announce themselves as routers. With the default of 5 entries a
+# home with several hubs leaves too few for the peers of an open conversation:
+# each one pushed out needs a new multicast lookup, which Wi-Fi may drop.
+CONFIG_LWIP_IPV6_ND6_NUM_NEIGHBORS=10
+
 # Exclude unused clusters to optimize flash and memory usage
 CONFIG_SUPPORT_ACCOUNT_LOGIN_CLUSTER=n
 CONFIG_SUPPORT_ACTIONS_CLUSTER=n
