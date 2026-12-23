@@ -17,11 +17,10 @@ struct Wire:Transport {
     struct Item{BusSide side;uint8_t destination;std::vector<uint8_t> data;};
     std::vector<Item> sent;unsigned stolen=0;bool decides=true,follows=false;
     uint16_t selected=0xffff; // By another adapter, for the source.
-    bool hears=false,hears_the_switch=false;
+    std::optional<m::EquipmentRole> heard;
     void path_stolen()override{++stolen;}
     bool knows_source_at(uint16_t physical)const override{return physical==selected;}
-    bool hears_source(BusSide side)const override{return hears&&side==BusSide::Back;}
-    bool hears_switch(BusSide side)const override{return hears_the_switch&&side==BusSide::Back;}
+    bool hears(m::EquipmentRole role,BusSide side)const override{return role==heard&&side==BusSide::Back;}
     bool decides_activity()const override{return decides;}
     bool follows_main()const override{return follows;}
     bool send(BusSide side,uint8_t destination,const uint8_t* data,size_t size)override{sent.push_back({side,destination,{data,data+size}});return true;}
@@ -111,7 +110,7 @@ static void source_input_comparison(){
     quiet({{0xef,0x86,0x60,0},4});stolen(at(9,0x60));
     // This wire is known to be the source's as well. Once it has told its name
     // here, its input is known as on its own.
-    wire.hears=true;device(hub,BusSide::Back,4,"Source");quiet(at(9,0x30));quiet(at(4,0x10));stolen(at(9,0x30));quiet(at(3,0x10));wire.hears=false;
+    wire.heard=m::EquipmentRole::source;device(hub,BusSide::Back,4,"Source");quiet(at(9,0x30));quiet(at(4,0x10));stolen(at(9,0x30));quiet(at(3,0x10));wire.heard.reset();
     // The next activity knows nothing about it any more.
     context.generation=3;assert(hub.execute_owned(context));stolen(at(3,0x50));
 }
@@ -123,29 +122,63 @@ static void what_the_activity_goes_through(){
     device(hub,BusSide::Back,14,"amity2");device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,5,"Receiver");
     m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.selected=true;
     const auto start=[&]{++context.generation;assert(hub.execute_owned(context));};
-    const auto thief=[&](uint16_t physical){wire.sent.clear();hub.receive(BusSide::Back,{{0x5f,0x82,static_cast<uint8_t>(physical>>8),static_cast<uint8_t>(physical)},4});
-        const bool standby=std::any_of(wire.sent.begin(),wire.sent.end(),[](const auto& sent){return sent.data[0]==0x36;});assert(standby==(std::exchange(wire.stolen,0)==1));return standby;};
+    enum class Answer{none,repair,standby};
+    const auto answer=[&](uint16_t physical){wire.sent.clear();hub.receive(BusSide::Back,{{0x5f,0x82,static_cast<uint8_t>(physical>>8),static_cast<uint8_t>(physical)},4});
+        const bool standby=std::any_of(wire.sent.begin(),wire.sent.end(),[](const auto& sent){return sent.data[0]==0x36;}),stolen=std::exchange(wire.stolen,0)==1;
+        assert(stolen||!standby);return standby?Answer::standby:stolen?Answer::repair:Answer::none;};
+    const auto thief=[&](uint16_t physical){return answer(physical)==Answer::standby;};
     const auto asks=[&](uint8_t from,uint16_t physical){hub.receive(BusSide::Back,{{static_cast<uint8_t>(from<<4|15),0x86,static_cast<uint8_t>(physical>>8),static_cast<uint8_t>(physical)},4});};
     // The switch of an activity without a source, or only the sound.
-    for(auto* role:{&context.switch_device,&context.audio}){
-        *role=name(member,m::Side::back,"Receiver");start();assert(!thief(0x1000));
-        *role=name(member,m::Side::front,"Receiver");start();assert(thief(0x1000));
-        *role=name(member,m::Side::front,"Receiver",1);start();assert(thief(0x1000));
-        wire.hears_the_switch=true;assert(!thief(0x1000));wire.hears_the_switch=false;role->reset();
+    for(const auto kind:{m::EquipmentRole::switch_device,m::EquipmentRole::audio}){
+        auto& role=kind==m::EquipmentRole::audio?context.audio:context.switch_device;
+        role=name(member,m::Side::back,"Receiver");start();assert(answer(0x1000)==Answer::none);
+        // A scan asks for its name again.
+        device(hub,BusSide::Front,5,"Other");hub.begin_discovery(2);assert(answer(0x1000)==Answer::none);assert(thief(0x2000));
+        // Another device at its place, or its name at another place.
+        device(hub,BusSide::Back,5,"Other");assert(thief(0x1000));hub.finish_discovery();
+        device(hub,BusSide::Front,5,"Receiver");hub.begin_discovery(3);assert(thief(0x3000));hub.finish_discovery();
+        device(hub,BusSide::Back,6,"Receiver");hub.begin_discovery(2);assert(thief(0x3000));hub.finish_discovery();device(hub,BusSide::Back,5,"Receiver");
+        role=name(member,m::Side::front,"Receiver");start();assert(thief(0x1000));
+        role=name(member,m::Side::front,"Receiver",1);start();assert(thief(0x1000));
+        wire.heard=kind;assert(answer(0x1000)==Answer::none);wire.heard.reset();role.reset();
+    }
+    // Just switched on by the activity, it is not turned off again before an
+    // input is selected on its wire. Another device is.
+    device(hub,BusSide::Back,14,"amity2");device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,5,"Receiver");
+    context.source=name(member,m::Side::back,"Source");
+    for(const auto kind:{m::EquipmentRole::audio,m::EquipmentRole::display}){
+        auto& role=kind==m::EquipmentRole::audio?context.audio:context.display;
+        start();assert(thief(0x3000));
+        role=name(member,m::Side::back,"Receiver");start();assert(answer(0x3000)==Answer::repair&&answer(0x3000)==Answer::repair);
+        role=name(member,m::Side::front,"Receiver");start();assert(thief(0x3000));
+        role=name(member,m::Side::front,"Receiver",1);start();assert(thief(0x3000));
+        wire.heard=kind;assert(answer(0x3000)==Answer::repair);wire.heard.reset();role.reset();
     }
     // On the way to the source, wherever that is known from. The sound can come
     // from a device beside it.
-    device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,5,"Receiver");
-    context.audio=name(member,m::Side::back,"Receiver");context.source=name(member,m::Side::back,"Source");start();
+    context.audio=name(member,m::Side::back,"Receiver");start();
     auto route=context;route.kind=m::OwnedIntentKind::source_input;route.target=*context.source;assert(hub.execute_owned(route));
     assert(thief(0x2000));
     hub.receive(BusSide::Back,{{0x4f,0x82,0x12,0x30},4});
-    assert(!thief(0x1000)&&!thief(0x1200)&&thief(0x1100)&&thief(0x1210)&&thief(0x2000));
-    context.source=name(member,m::Side::back,"Source",1);start();assert(thief(0x1000)); // Known for the last activity only.
+    assert(answer(0x1000)==Answer::none&&answer(0x1200)==Answer::none&&thief(0x1100)&&thief(0x1210)&&thief(0x2000));
+    // Another Amity still has the last activity.
+    for(const uint16_t physical:{0x2100,0x1230,0x2100}){asks(14,physical);assert(answer(0x1000)==Answer::none&&thief(0x2000));}
+    // Asked for again, the display answers again.
+    hub.tick(10000000);assert(answer(0)!=Answer::none);asks(14,0x2100);assert(answer(0)!=Answer::none);asks(14,0x1230);assert(answer(0)==Answer::none);
+    // Beside a switch, the sound device does not pass the picture on.
+    context.source.reset();context.switch_device=name(member,m::Side::back,"Other");start();assert(answer(0x1000)==Answer::repair);
+    context.switch_device.reset();context.audio.reset();
+    // Another Amity has the source.
+    context.source=name(controller,m::Side::back,"Source");start();assert(thief(0x1000)); // Known for the last activity only.
     asks(0,0x1100);assert(thief(0x1000)); // The display's user chose something else.
-    asks(14,0x1100);assert(!thief(0x1000)&&thief(0x1200));
-    // This Amity's own adapter counts before it has told its name here.
-    start();asks(9,0x1100);assert(thief(0x1000));wire.selected=0x1100;asks(9,0x1100);assert(!thief(0x1000));
+    asks(14,0x2100);asks(14,0x1100);assert(answer(0x1000)==Answer::none&&thief(0x1200)); // The last activity's comes first.
+    device(hub,BusSide::Back,4,"Source");wire.heard=m::EquipmentRole::source;hub.receive(BusSide::Back,{{0x4f,0x82,0x12,0x30},4});
+    asks(14,0x2100);assert(answer(0x1200)==Answer::none&&thief(0x2000));wire.heard.reset(); // The source told its input here.
+    // Another adapter of this Amity has it, and has not told its name here yet.
+    context.source=name(member,m::Side::back,"Source",1);start();asks(9,0x1100);assert(thief(0x1000));
+    wire.selected=0x1100;asks(9,0x1100);assert(answer(0x1000)==Answer::none);
+    // Without a source nobody selects an input like that.
+    wire.selected=0xffff;context.source.reset();context.switch_device=name(member,m::Side::back,"Other");start();asks(14,0x1100);asks(9,0x1100);assert(thief(0x1000));
 }
 
 // Another Amity asks for a player that the current activity does not use, or

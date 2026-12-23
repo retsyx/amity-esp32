@@ -78,10 +78,9 @@ public:
     virtual bool follows_main() const { return false; }
     // Another adapter of this Amity has this address and HDMI input.
     virtual bool own_adapter(uint8_t, uint16_t) const { return false; }
-    // Another adapter reaches the current source through this side's wire.
-    virtual bool hears_source(BusSide) const { return false; }
-    // The same for what the activity's picture or sound goes through.
-    virtual bool hears_switch(BusSide) const { return false; }
+    // The activity knows this equipment through another adapter, and it is on
+    // this side's wire as well.
+    virtual bool hears(system::EquipmentRole, BusSide) const { return false; }
     // Another adapter of this Amity knows the current source at this HDMI input.
     virtual bool knows_source_at(uint16_t) const { return false; }
 };
@@ -105,10 +104,9 @@ public:
     static const Recipient& audio_recipient(const Recipient& audio,const Recipient& display){
         return audio?audio:display;
     }
-    // What passes the picture or sound on. Without a source or switch, the
-    // activity is what its audio device plays.
-    static const Recipient& switch_of(const system::OwnedIntent& intent){
-        return intent.switch_device||intent.source?intent.switch_device:intent.audio;
+    // By EquipmentRole.
+    static std::array<const Recipient*,system::equipment_roles> equipment(const system::OwnedIntent& intent){
+        return {&intent.source,&intent.audio,&intent.display,&intent.switch_device};
     }
     uint8_t translated_key(uint8_t key) const;
     bool transmit_key(const Device&,uint8_t mapped,bool audio);
@@ -156,7 +154,9 @@ private:
     bool from_source(BusSide side, const std::string& name, uint16_t physical);
     bool passes_on(BusSide side, const std::string& name, uint16_t physical) const;
     void source_is_at(BusSide side, uint16_t physical);
-    void input_selected(BusSide side, uint16_t physical);
+    void input_selected(BusSide side, uint16_t physical, bool own = false);
+    bool uses(system::EquipmentRole role, BusSide side, const std::string& name) const;
+    std::string told_name(const Device& device) const;
     void source_thief(BusSide side, uint8_t address);
     void address_reported(uint8_t from, bool scanned = false);
     uint8_t nearest_told() const;
@@ -185,11 +185,14 @@ private:
     // Whoever is asked to change its input answers within this time.
     static constexpr uint64_t answer_time_us = 5000000;
     // The HDMI input that an adapter last selected for the activity on each side.
-    struct SelectedInput { uint16_t physical = 0xffff; uint64_t at = 0; };
+    // One that this adapter selected or announced, or that the source told it, is
+    // its own. A request from elsewhere can still be for the last activity.
+    struct SelectedInput { uint16_t physical = 0xffff; uint64_t at = 0; bool own = false; };
     std::array<SelectedInput, 2> selected_input_;
-    // See switch_of(). Its side, if the activity knows it through this adapter.
-    std::string switch_name_;
-    std::optional<BusSide> switch_side_;
+    // The current activity's equipment by EquipmentRole, and its side if the
+    // activity knows it through this adapter.
+    struct Equipment { std::string name; std::optional<BusSide> side; };
+    std::array<Equipment, system::equipment_roles> equipment_;
     Activity context_;
     std::vector<Device> devices_;
     std::vector<Device> discovery_;

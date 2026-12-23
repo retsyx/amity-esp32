@@ -96,9 +96,7 @@ struct HubService::Adapter : Transport {
     bool decides_activity() const override;
     bool follows_main() const override;
     bool own_adapter(uint8_t address, uint16_t physical) const override;
-    bool hears(const std::optional<system::QualifiedDeviceName>& device, BusSide side) const;
-    bool hears_source(BusSide side) const override;
-    bool hears_switch(BusSide side) const override;
+    bool hears(system::EquipmentRole role, BusSide side) const override;
     bool knows_source_at(uint16_t physical) const override;
     bool receive();
     bool discovery_pending() const;
@@ -1006,13 +1004,9 @@ struct HubService::Impl : Adapter {
         // The device at address 0 is "TV" to an adapter it has not named itself to.
         return a.osd_name==b.osd_name||(here&&there&&!here->address&&!there->address&&(a.osd_name=="TV"||b.osd_name=="TV"));
     }
-    // By EquipmentRole.
-    static std::array<const std::optional<system::QualifiedDeviceName>*,system::equipment_roles> selected_equipment(const system::OwnedIntent& intent){
-        return {&intent.source,&intent.audio,&intent.display,&intent.switch_device};
-    }
     std::vector<system::EquipmentAlias> selected_aliases(const system::OwnedIntent& intent)const{
         std::vector<system::EquipmentAlias> out;
-        const auto roles=selected_equipment(intent);
+        const auto roles=Hub::equipment(intent);
         xSemaphoreTake(lock,portMAX_DELAY);
         for(const auto& saved:active_selectors){
             if(out.size()==system::max_equipment_aliases)break;
@@ -1020,13 +1014,13 @@ struct HubService::Impl : Adapter {
             const auto role=std::find_if(roles.begin(),roles.end(),[&](const auto* item){return *item&&same_equipment_locked(**item,saved.target);});
             if(role!=roles.end())out.push_back({saved.target,static_cast<system::EquipmentRole>(role-roles.begin())});
         }
-        // Saved or not, every adapter that hears the source or its switch needs
-        // to know them from a source that takes over.
-        for(size_t role=0;role<roles.size();++role)if(const auto& device=*roles[role];device&&(&device==&intent.source||&device==&Hub::switch_of(intent)))
-            for(const auto& report:owned_reports)for(const auto side:{system::Side::front,system::Side::back}){
+        // Saved or not, every adapter that hears the source, the switch or the
+        // audio device needs to know them from a source that takes over.
+        for(const auto role:{system::EquipmentRole::source,system::EquipmentRole::switch_device,system::EquipmentRole::audio})
+            if(const auto& device=*roles[static_cast<size_t>(role)])for(const auto& report:owned_reports)for(const auto side:{system::Side::front,system::Side::back}){
                 const system::QualifiedDeviceName heard{{consortium,report.owner,report.adapter,side},device->osd_name};
                 if(out.size()==system::max_equipment_aliases||heard==*device||std::any_of(out.begin(),out.end(),[&](const auto& alias){return alias.name==heard;}))continue;
-                if(same_equipment_locked(*device,heard))out.push_back({heard,static_cast<system::EquipmentRole>(role)});
+                if(same_equipment_locked(*device,heard))out.push_back({heard,role});
             }
         xSemaphoreGive(lock);
         return out;
@@ -1783,9 +1777,10 @@ bool HubService::Adapter::knows_source_at(uint16_t physical) const {
     }
 // The main and the source's own Amity compare what both adapters hear now. Any
 // other Amity relies on what the main told it with the activity.
-bool HubService::Adapter::hears(const std::optional<system::QualifiedDeviceName>& device, BusSide side) const {
-        if(!device)return false;
-        const auto& root=owner;const auto& context=*root.owner_context;const auto roles=Impl::selected_equipment(context);
+bool HubService::Adapter::hears(system::EquipmentRole role, BusSide side) const {
+        const auto& root=owner;if(!root.owner_context)return false;
+        const auto& context=*root.owner_context;const auto roles=Hub::equipment(context);
+        const auto& device=*roles[static_cast<size_t>(role)];if(!device)return false;
         const system::CecPortRef here{root.consortium,root.octopus,adapter_id,side==BusSide::Front?system::Side::front:system::Side::back};
         if(std::any_of(context.aliases.begin(),context.aliases.end(),[&](const auto& alias){return *roles[static_cast<size_t>(alias.role)]==device&&alias.name.port==here;}))return true;
         xSemaphoreTake(root.lock,portMAX_DELAY);
@@ -1795,8 +1790,6 @@ bool HubService::Adapter::hears(const std::optional<system::QualifiedDeviceName>
         xSemaphoreGive(root.lock);
         return heard;
     }
-bool HubService::Adapter::hears_source(BusSide side) const { return owner.owner_context&&hears(owner.owner_context->source,side); }
-bool HubService::Adapter::hears_switch(BusSide side) const { return owner.owner_context&&hears(Hub::switch_of(*owner.owner_context),side); }
 bool HubService::Adapter::receive() {
         bool received = false;
         cec::Frame frame;

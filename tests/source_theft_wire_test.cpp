@@ -443,6 +443,78 @@ static void player_with_something_behind_it(){
     }
 }
 
+// A receiver announces itself as soon as the activity switches it on, before an
+// input is selected on it. The activity must not turn it off again.
+static void receiver_announces_its_power_on(){
+    for(const auto owners:any_owners)for(const bool known_through_b:{false,true})for(const bool as_switch:{false,true})for(const unsigned after:{0u+switched_on,0u+(switched_on|set_stream_path|input_command|active_source_heard)}){
+        Theater t(theater(false));add_amities(t,owners);
+        t.configure({{"Game","tv","console","receiver","",0},{"Stream","tv","streamer","receiver","",0},{"Vinyl","tv","","receiver",as_switch?"receiver":"",static_cast<uint8_t>(as_switch?5:0)}},{{"tv",on_a(t,owners,m::Side::front,"TV")},
+            {"receiver",known_through_b?on_b(t,owners,m::Side::front,"Receiver"):on_a(t,owners,m::Side::back,"Receiver")},{"streamer",on_a(t,owners,m::Side::back,"Streamer")},{"console",on_b(t,owners,m::Side::back,"Console")}});
+        t.boot();t.scan();auto& receiver=device("Receiver");receiver.speaks_after=after;
+        for(const int activity:{console,streamer,turntable})for(const int phase:{0,3,7}){
+            t.select(off);receiver.on=false;t.run_ms(phase);const auto asleep=receiver.standbys;passed.clear();t.select(activity);t.run_ms(5000);
+            EXPECT(receiver.on&&receiver.standbys==asleep&&routing()<=8&&(!as_switch||in_place(activity)),"owners=%d through_b=%d switch=%d after=%u activity=%d: on=%d standbys=%u routing=%u",
+                static_cast<int>(owners),known_through_b,as_switch,after,activity,receiver.on,receiver.standbys-asleep,routing());
+            require_silence(t,"receiver announces its power-on");
+        }
+    }
+    // The same for a display that is straight on the receiver's other output.
+    for(const auto owners:any_owners)for(int phase=0;phase<10;phase+=3){
+        auto wired=theater(false);wired[receiver_line].devices.push_back({"Bedroom",0,0,0});
+        Theater t(std::move(wired));add_amities(t,owners);
+        t.configure({{"Stream","bedroom","streamer","receiver","",0}},{{"bedroom",on_a(t,owners,m::Side::back,"Bedroom")},{"receiver",on_a(t,owners,m::Side::back,"Receiver")},{"streamer",on_a(t,owners,m::Side::back,"Streamer")}});
+        t.boot();auto& display=device("Bedroom");display.speaks_after=switched_on;t.select(off);display.on=false;t.run_ms(phase);const auto asleep=display.standbys;t.select(0);t.run_ms(5000);
+        EXPECT(display.on&&display.standbys==asleep&&lines[receiver_line].route==0x1100,"owners=%d phase=%d: a display",static_cast<int>(owners),phase);
+    }
+}
+// The user scans while the receiver announces itself. The scan has cleared its
+// name, by which it is known as the activity's switch or audio device.
+static void receiver_announces_itself_in_a_scan(){
+    for(const auto owners:any_owners){
+        Theater t(theater(false));add_amities(t,owners);
+        t.configure({{"Radio","","","receiver","",0},{"Vinyl","tv","","receiver","receiver",5}},{{"tv",on_a(t,owners,m::Side::front,"TV")},{"receiver",on_a(t,owners,m::Side::back,"Receiver")}});
+        t.boot();auto& receiver=device("Receiver");
+        for(const int activity:{0,1}){
+            t.select(activity);const auto asleep=receiver.standbys;
+            for(int ms=0;ms<=6000;ms+=250){
+                passed.clear();for(auto* amity:{t.main.get(),t.member.get()})if(amity){latest_task=amity->task;CHECK(amity->hub.discover());}
+                latest_task=t.main->task;t.run_ms(ms);announce(receiver);t.boot();
+                EXPECT(receiver.on&&receiver.standbys==asleep&&!routing(),"owners=%d activity=%d ms=%d",static_cast<int>(owners),activity,ms);
+            }
+        }
+    }
+}
+// A console on receiver input 3 has an HDMI input of its own, with a cable box on
+// it. The user starts the cable box and changes their mind. The last request for
+// it can arrive after the new activity's input. The console then takes over.
+static void request_from_the_last_activity(){
+    for(const int split:{1,2,3})for(const int64_t delay_ms:{150,400})for(const int through:{0,1,2}){
+        // The main has adapter A, adapters A and B, or there are three Amities.
+        if(split==3&&delay_ms!=150)continue;
+        auto wired=theater(true);auto& on_receiver=wired[receiver_line].devices;on_receiver.push_back({"Cable",3,0x1310,3});on_receiver.back().answers_route=false;
+        Theater t(std::move(wired));t.link_delay_us=delay_ms*1000;Amity* third=nullptr;
+        if(split==1){t.add_main({{1,2}});t.add_member({{5,6},{7,8}});}
+        else if(split==2){t.add_main({{1,2},{5,6}});t.add_member({{7,8}});}
+        else{t.add_main({{1,2}});t.add_member({{5,6}});third=&t.add_other({{7,8}},3,true);}
+        const auto through_a=[&](m::Side side,const char* name){return t.main->name(0,side,name);};
+        const auto through_b=[&](m::Side side,const char* name){return split==2?t.main->name(1,side,name):t.member->name(0,side,name);};
+        const auto through_c=[&](m::Side side,const char* name){return split==1?t.member->name(1,side,name):split==2?t.member->name(0,side,name):third->name(0,side,name);};
+        t.configure({{"Game","tv","console","receiver","",0},{"Stream","tv","streamer","receiver","",0},{"Vinyl","tv","","receiver","receiver",5},{"Cable","tv","cable","receiver","",0}},
+            {{"tv",through_a(m::Side::front,"TV")},{"receiver",through_a(m::Side::back,"Receiver")},{"streamer",through_a(m::Side::back,"Streamer")},{"console",through_b(m::Side::back,"Console")},
+             {"cable",through==0?through_a(m::Side::back,"Cable"):through==1?through_b(m::Side::front,"Cable"):through_c(m::Side::front,"Cable")}});
+        t.boot();t.scan();
+        for(const int next:{console,streamer,turntable})for(const int apart:{100,250,450}){
+            t.select(off);
+            for(const int activity:{3,next}){latest_task=t.main->task;CHECK(t.main->hub.request_activity(activity)==ESP_OK);t.run_ms(apart);}
+            t.run_ms(4000);
+            for(int n=0;n<2;++n){
+                passed.clear();announce(device("Disc"));t.run_ms(3000);
+                EXPECT(!device("Disc").on&&lines[receiver_line].route==input_of(next),"split=%d delay=%lld through=%d next=%d apart=%d theft %d",split,static_cast<long long>(delay_ms),through,next,apart,n+1);
+            }
+        }
+    }
+}
+
 // A theft at every moment of an activity's start.
 static void during_a_start(){
     for(const auto owners:any_owners)for(const int activity:{console,streamer,turntable}){
@@ -597,6 +669,8 @@ int main(int argc,char** argv){
         {"same-name-on-another-wire",same_name_on_another_wire},{"display-shows-something-else",display_shows_something_else},
         {"displays-on-one-receiver",displays_on_one_receiver},{"adapter-takes-over-an-address",adapter_takes_over_an_address},{"two-players-on-one-input",two_players_on_one_input},
         {"receiver-announces-itself",receiver_announces_itself},{"switch-box-announces-itself",switch_box_announces_itself},
+        {"receiver-announces-its-power-on",receiver_announces_its_power_on},{"receiver-announces-itself-in-a-scan",receiver_announces_itself_in_a_scan},
+        {"request-from-the-last-activity",request_from_the_last_activity},
         {"display-on-the-receivers-line",display_on_the_receivers_line},{"player-with-something-behind-it",player_with_something_behind_it},
         {"during-a-start",during_a_start},{"quick-second-choice",quick_second_choice},{"during-a-scan",during_a_scan},{"while-off",while_off},
         {"selection-arrives-late",selection_arrives_late},{"member-is-out-of-reach",member_is_out_of_reach},{"one-of-two-members-is-lost",one_of_two_members_is_lost},

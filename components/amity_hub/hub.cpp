@@ -75,9 +75,12 @@ bool Hub::execute_owned(const system::OwnedIntent& intent) {
         // side, or this adapter's own input when its source is behind it.
         selects_upstream_=(owner_source_side_&&(*owner_source_side_==BusSide::Front||intent.display))||
             (!context.switch_device.empty()&&intent.switch_device->port.side==system::Side::front);
-        const auto& through=switch_of(intent);switch_name_=through?through->osd_name:std::string{};switch_side_.reset();
-        if(through&&through->port.octopus_id==intent.target.port.octopus_id&&through->port.tentacle_id==intent.target.port.tentacle_id)
-            switch_side_=through->port.side==system::Side::front?BusSide::Front:BusSide::Back;
+        equipment_={};
+        for(size_t role=0;role<equipment_.size();++role)if(const auto& device=*equipment(intent)[role]){
+            equipment_[role].name=device->osd_name;
+            if(device->port.octopus_id==intent.target.port.octopus_id&&device->port.tentacle_id==intent.target.port.tentacle_id)
+                equipment_[role].side=device->port.side==system::Side::front?BusSide::Front:BusSide::Back;
+        }
         context_ = context; selected_ = intent.selected ? 0 : -1;
         if(owned_generation_!=intent.generation||previously_selected!=intent.selected||previous.source!=context.source||
            previous.audio!=context.audio||previous.display!=context.display||previous.switch_device!=context.switch_device||
@@ -131,6 +134,7 @@ bool Hub::source_input_announcement_here(const system::OwnedIntent& intent) cons
 
 bool Hub::announce_owned_input() {
     if(physical_==0xffff)return false;
+    input_selected(BusSide::Front,physical_,true);
     return send(BusSide::Front,15,{0x82,static_cast<uint8_t>(physical_>>8),static_cast<uint8_t>(physical_)});
 }
 
@@ -211,11 +215,13 @@ bool Hub::send(BusSide side, uint8_t dest, std::initializer_list<uint8_t> data) 
 }
 
 void Hub::source_is_at(BusSide side, uint16_t physical) {
-    source_at_ = {side, physical}; input_selected(side, physical);
+    source_at_ = {side, physical}; input_selected(side, physical, true);
 }
 
-void Hub::input_selected(BusSide side, uint16_t physical) {
-    selected_input_[side == BusSide::Front ? 0 : 1] = {physical, now_us_};
+void Hub::input_selected(BusSide side, uint16_t physical, bool own) {
+    auto &input = selected_input_[side == BusSide::Front ? 0 : 1];
+    if (!own && input.own && input.physical != physical) return;
+    input = {physical, now_us_, own || input.own};
 }
 
 bool Hub::select_source(const Device &source) {
@@ -430,6 +436,14 @@ Device *Hub::discovery_device(BusSide side, uint8_t address) {
     return nullptr;
 }
 
+// A scan asks every device for its name again. Until this one answers, it is the
+// one that told its name at the same place before.
+std::string Hub::told_name(const Device &device) const {
+    if (device.name.empty() && discovering_) for (const auto &before : devices_)
+        if (before.bus == device.bus && before.address == device.address && before.physical_address == device.physical_address) return before.name;
+    return device.name;
+}
+
 void Hub::resolve_device(BusSide side, uint8_t address, bool restore_route) {
     auto *found = discovery_device(side, address);
     if (!found) return;
@@ -497,7 +511,7 @@ bool Hub::from_source(BusSide side, const std::string &name, uint16_t physical) 
     if (physical != 0xffff && ((here && physical == source_at_.physical) ||
         (physical == asked_for_[side == BusSide::Front ? 0 : 1].physical && transport_.knows_source_at(physical)))) return true;
     auto source = current().source;
-    if (source.empty() || !(owner_source_side_ ? *owner_source_side_ == side : transport_.hears_source(side))) return false;
+    if (source.empty() || !(owner_source_side_ ? *owner_source_side_ == side : transport_.hears(system::EquipmentRole::source, side))) return false;
     if (!owner_source_side_) source.erase(0, 42); // Its owner, see execute_owned().
     // One without a name yet is another source if it is at another input.
     if (name.empty()) return !here || physical == 0xffff;
@@ -506,16 +520,25 @@ bool Hub::from_source(BusSide side, const std::string &name, uint16_t physical) 
     return true;
 }
 
+// Whether the current activity uses the device of this name on this wire.
+bool Hub::uses(system::EquipmentRole role, BusSide side, const std::string &name) const {
+    const auto &device = equipment_[static_cast<size_t>(role)];
+    return !name.empty() && name == device.name && (device.side ? *device.side == side : transport_.hears(role, side));
+}
+
 // Whether this device passes the current activity's picture on. A receiver or
 // switch can announce itself whenever an input is selected on it, and selecting
 // that input again would never end. It is ahead of the input that the activity
-// selected on this wire, or it is the activity's own switch. What else seems to
-// be connected through a device can be outdated. A display is ahead of
-// everything, so only what it says right after a selection is an answer to it.
+// selected on this wire, or it is the activity's own switch. With neither source
+// nor switch, the activity is what its audio device plays. What else seems to be
+// connected through a device can be outdated. A display is ahead of everything,
+// so only what it says right after a selection is an answer to it.
 bool Hub::passes_on(BusSide side, const std::string &name, uint16_t physical) const {
     const auto &input = selected_input_[side == BusSide::Front ? 0 : 1];
     if (input.physical != 0xffff && (physical ? behind(input.physical, physical) : now_us_ - input.at < answer_time_us)) return true;
-    return !name.empty() && name == switch_name_ && (switch_side_ ? *switch_side_ == side : transport_.hears_switch(side));
+    using Role = system::EquipmentRole;
+    const bool sound_only = current().source.empty() && equipment_[static_cast<size_t>(Role::switch_device)].name.empty();
+    return uses(Role::switch_device, side, name) || (sound_only && uses(Role::audio, side, name));
 }
 
 // A source puts itself on the display. Any other than the current one goes to
@@ -538,7 +561,8 @@ void Hub::source_thief(BusSide side, uint8_t address) {
     // not its concern, and the switch may say so whenever its input is selected.
     if (!behind && !(selects_upstream_ && same_switch(physical_, physical))) return;
     // The activity's own lookup did not find the source, so this may be it.
-    if (source_missing_ || from_source(side, sender ? sender->name : std::string{}, physical)) return;
+    const auto told = sender ? told_name(*sender) : std::string{};
+    if (source_missing_ || from_source(side, told, physical)) return;
     // An adapter announces an input that its activity needs. This Amity's own
     // are part of the path, and so is another Amity's when it has the source.
     const auto name = neighbors_[behind ? 1 : 0][address].name;
@@ -550,7 +574,7 @@ void Hub::source_thief(BusSide side, uint8_t address) {
     }
     const bool amity = name == Neighbor::Name::Amity;
     if (amity && source_elsewhere_) { input_selected(side, physical); return; }
-    if (!amity && passes_on(side, sender ? sender->name : std::string{}, physical)) return;
+    if (!amity && passes_on(side, told, physical)) return;
     // Otherwise that Amity's activity is not this one's, and the one that
     // decides is right. The same goes for one that asks for this source again
     // after its input was taken back once: if both insisted, they would take
@@ -572,7 +596,12 @@ void Hub::source_thief(BusSide side, uint8_t address) {
     ESP_LOGI("amity_hub", "Source policy side=%s sender=%u current=%d source=%s amity=%d action=restore",
         behind?"back":"front",address,selected_,current().source.c_str(),amity);
 #endif
-    if (behind && !amity) send(side, address, {0x36});
+    // The activity has just switched its own equipment on, and that can announce
+    // itself. As long as no input is selected on its wire, it only loses the
+    // display. Turning it off would leave the activity without it.
+    const bool own = selected_input_[behind ? 1 : 0].physical == 0xffff &&
+        (uses(system::EquipmentRole::audio, side, told) || uses(system::EquipmentRole::display, side, told));
+    if (behind && !amity && !own) send(side, address, {0x36});
     transport_.path_stolen();
 }
 
@@ -699,7 +728,7 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
         if (asked.physical != physical) asked = {};
         const auto& told = neighbors_[side == BusSide::Front ? 0 : 1][frame.source()];
         asked.physical = physical; asked.at = now_us_; ++asked.times; asked.added = told.added;
-        if (told.name == Neighbor::Name::Amity || transport_.knows_source_at(physical)) input_selected(side, physical);
+        if ((told.name == Neighbor::Name::Amity && !current().source.empty()) || transport_.knows_source_at(physical)) input_selected(side, physical);
     } else if (op == 0x7a && frame.size >= 3 && frame.destination() != 15) {
         auto* d = find_device(key_name(0x41),owner_audio_side_);
         if (d && d->bus == side && d->address == frame.source()) {

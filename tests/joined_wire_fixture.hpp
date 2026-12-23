@@ -87,7 +87,7 @@ struct Device {
     std::string name;uint8_t address;uint16_t physical;uint8_t type;uint32_t vendor=0x10;
     bool on=false,answers_name=true;
     bool answers_route=false; // Wakes and announces itself when Set Stream Path selects it.
-    unsigned speaks_after=0;  // A switch or display that announces itself after these, for an input of its own.
+    unsigned speaks_after=0;  // A switch or display that announces itself after these.
     unsigned standbys=0,power_ons=0;
     std::shared_ptr<Port> port=std::make_shared<Port>();
 };
@@ -112,7 +112,7 @@ inline cec::Frame frame(std::initializer_list<uint8_t> bytes){cec::Frame out;for
 inline cec::Frame physical_report(const Device& d){return frame({static_cast<uint8_t>(d.address<<4|15),0x84,static_cast<uint8_t>(d.physical>>8),static_cast<uint8_t>(d.physical),d.type});}
 inline cec::Frame active_source(uint8_t address,uint16_t physical){return frame({static_cast<uint8_t>(address<<4|15),0x82,static_cast<uint8_t>(physical>>8),static_cast<uint8_t>(physical)});}
 
-enum {set_stream_path=1,input_command=2,active_source_heard=4};
+enum {set_stream_path=1,input_command=2,active_source_heard=4,switched_on=8};
 inline bool input_of_device(const Device& device,uint16_t physical){
     if(!device.physical)return physical!=0;
     uint16_t own=0xffff;while(!(device.physical&~static_cast<uint16_t>(own<<4)&own))own=static_cast<uint16_t>(own<<4);
@@ -124,7 +124,10 @@ inline void hear(Line& line,Device& device,const cec::Frame& heard){
     if(heard.size<2)return;
     const auto op=heard.data[1];
     if(op==0x36){device.on=false;++device.standbys;}
-    if(op==0x04||(op==0x44&&heard.data[2]==0x6d)){device.on=true;++device.power_ons;}
+    if(op==0x04||(op==0x44&&heard.data[2]==0x6d)){
+        if(!device.on&&(device.speaks_after&switched_on))say(device,active_source(device.address,device.physical));
+        device.on=true;++device.power_ons;
+    }
     if(op==0x44&&heard.data[2]==0x69)line.route=static_cast<uint16_t>(device.physical|heard.data[3]<<8);
     if(op==0x86&&device.answers_route&&heard.data[2]==device.physical>>8&&heard.data[3]==(device.physical&255)){device.on=true;say(device,active_source(device.address,device.physical));}
     const auto input=heard.size>=4?static_cast<uint16_t>(heard.data[2]<<8|heard.data[3]):device.physical;
