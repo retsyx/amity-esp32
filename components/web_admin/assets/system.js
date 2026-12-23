@@ -58,7 +58,7 @@ window.amityInterface=(()=>{
  function projectStatus(value){
   updateChoices(value);
   value.state_revision=value.expected_state_revision;value.boot_id=value.expected_boot_id;
-  value.devices=(value.devices||[]).map(d=>{const c=choices.find(c=>c.value===d.name),title=d.title||c?.title||d.name,location=d.location||c?.location||'';return {...d,title,location,name:c?attachment(c):[title,location].filter(Boolean).join(' · ')};});
+  value.devices=(value.devices||[]).map(d=>{const c=choices.find(c=>c.value===d.name),title=d.title||c?.title||d.name,location=d.location||c?.location||'';return {...d,title,location,port:c?.qualified_name,name:c?attachment(c):[title,location].filter(Boolean).join(' · ')};});
   return value;
  }
  // A completed save makes its submitted selectors the reference for later edits.

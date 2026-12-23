@@ -224,6 +224,7 @@ function openActivityEditor(target=null,recommendation=null){
 function updateActivityEditor(){
  if(!editingActivity)return;
  const {target,activity}=editingActivity,needsSave=!matchesSaved(activity,target),active=activityActive(target);
+ setText($('activityHint'),adapterHint(activity));
  setText($('editorStart'),needsSave?(active?'Save and repair':'Save and start'):(active?'Repair':'Start'));
  $('activityEditor').querySelectorAll('button').forEach(b=>b.disabled=activityLocked());
  $('activityForm').querySelector('button[type=submit]').disabled=activityLocked()||active;
@@ -374,9 +375,40 @@ function renderRecommendations(){
  const edit=button('Edit',()=>openActivityEditor(null,index));
  const add=button('Add',()=>addRecommendation(a));add.dataset.addRecommendation='';add.disabled=config.activities.length>=16;row.append(name,edit,add);$('recommendationList').append(row);});$('recommendations').hidden=!$('recommendationList').childElementCount;updateActivityButtons();
 }
+// Equipment on several adapters is listed once for each.
+function sameAmity(a,b){return a.port?.octopus_id===b.port?.octopus_id;}
+function sameAdapter(a,b){return sameAmity(a,b)&&a.port?.tentacle_id===b.port?.tentacle_id;}
+function sameEquipment(a,b){return a.type===b.type&&a.title===b.title&&a.vendor_id===b.vendor_id;}
+// Every physical address behind a TV input starts with that input. Zero when
+// the devices give none or disagree.
+function tvInput(devices){const inputs=new Set(devices.map(d=>d.physical_address>>12).filter(input=>input>0&&input<15));return inputs.size===1?[...inputs][0]:0;}
+// How close an entry is to a source: 4 on its adapter, 3 on an adapter of the
+// same Amity that leads to it through other equipment, 2 on the same Amity,
+// 1 on an adapter of another Amity that leads to it.
+function closeness(entry,source,devices){
+ if(sameAdapter(entry,source))return 4;
+ const input=tvInput(devices.filter(d=>sameAdapter(d,source))),leads=!!input&&input===tvInput(devices.filter(d=>d.bus==='back'&&sameAdapter(d,entry)));
+ return sameAmity(entry,source)?(leads?3:2):leads?1:0;
+}
+function nearest(entries,source,devices){
+ return entries.reduce((best,entry)=>best&&closeness(best,source,devices)>=closeness(entry,source,devices)?best:entry,undefined);
+}
+// The adapter of the display entry selects the TV input, so it must lead to the source.
+function adapterHint(activity){
+ const devices=state.devices||[],source=devices.find(d=>d.name===activity.source),display=devices.find(d=>d.type===0&&d.name===activity.display);
+ if(source&&display){
+  const right=nearest(devices.filter(d=>sameEquipment(d,display)),source,devices),rank=closeness(right,source,devices);
+  if(rank&&rank!==2&&rank>closeness(display,source,devices))return `${display.title} is listed more than once. For this source, choose ${right.name}.`;
+ }
+ return devices.some(d=>[0,5].includes(d.type)&&devices.some(other=>!sameAdapter(d,other)&&sameEquipment(d,other)))?'A TV or receiver can be listed more than once. Choose the entry that the source is connected through.':'';
+}
 function recommendActivities(devices){
- const display=devices.find(d=>d.bus==='front'&&d.address===0),audio=devices.find(d=>d.address===5)||display;
- recommendations=devices.filter(d=>[1,2,3,4,6,7,8,9,10,11].includes(d.address)).map(d=>({name:((/playstation|nintendo/i.test(d.title||d.name)?'Play ':'Watch ')+(d.title||d.name||'Unknown')).slice(0,63),display:display?.name||'',source:d.name||'',audio:audio?.name||''}));
+ const displays=devices.filter(d=>d.bus==='front'&&d.address===0),receivers=devices.filter(d=>d.address===5);
+ const receiverNear=device=>nearest(receivers.filter(d=>sameAmity(d,device)),device,devices);
+ recommendations=devices.filter(d=>[1,2,3,4,6,7,8,9,10,11].includes(d.address)).map(d=>{
+  const display=nearest(displays,d,devices),audio=receiverNear(d)||(display&&receiverNear(display))||display;
+  return {name:((/playstation|nintendo/i.test(d.title||d.name)?'Play ':'Watch ')+(d.title||d.name||'Unknown')).slice(0,63),display:display?.name||'',source:d.name||'',audio:audio?.name||''};
+ });
  renderRecommendations();
 }
 function deviceIcon(device){

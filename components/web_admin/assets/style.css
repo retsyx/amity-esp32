@@ -127,6 +127,8 @@ input::file-selector-button {
 input::file-selector-button:hover { background: #dfeade; }
 .fields { display: grid; grid-template-columns: 1fr; gap: 16px; }
 .fields label { margin: 0; }
+#activityHint { margin: 16px 0 0; font-size: .9rem; color: var(--muted); }
+#activityHint:empty { margin: 0; }
 .section-title, .actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .section-title { justify-content: flex-end; }
 .setting-actions { justify-content: flex-start; gap: 8px; }
