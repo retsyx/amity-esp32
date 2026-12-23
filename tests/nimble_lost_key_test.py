@@ -31,6 +31,7 @@ PREFIX = r'''
 #define NIMBLE_BLE_SM 1
 #define BLE_HS_DBG_ASSERT(value) CHECK(value)
 #define STATS_INC(...) ((void)0)
+#undef le16toh // glibc's stdlib.h defines it.
 #define le16toh(value) (value)
 #define BLE_HS_EALREADY 2
 #define BLE_HS_ENOTCONN 7
