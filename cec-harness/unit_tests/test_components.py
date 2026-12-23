@@ -62,6 +62,32 @@ class FrameworkComponentTests(unittest.TestCase):
                         component.receive(Frame(initiator, component.address.logical, 0x45))
                         self.assertEqual(component.muted, muted)
 
+    def test_a_held_mute_button_toggles_once(self):
+        tv, avr, player = topology()
+        with CecSession([tv, avr, player], backend_factory=FakeBackend):
+            for component, initiator in ((tv, 4), (avr, 0)):
+                with self.subTest(component=component.name):
+                    press = Frame(initiator, component.address.logical, 0x44, b"\x43")
+                    release = Frame(initiator, component.address.logical, 0x45)
+                    volume = component.volume
+                    for muted in (True, False):
+                        for _ in range(8):  # Longer than the timeout between two presses
+                            component.receive(press)
+                            self.assertEqual(component.muted, muted)
+                            self.clock.advance(.092)
+                        component.receive(release)
+                    # The release was lost, so the next press is a new one.
+                    component.receive(press)
+                    self.clock.advance(.6)
+                    component.receive(press)
+                    self.assertFalse(component.muted)
+                    component.receive(release)
+                    # A held volume button keeps changing the volume.
+                    for _ in range(3):
+                        component.receive(Frame(initiator, component.address.logical, 0x44, b"\x41"))
+                    self.assertEqual(component.volume, volume + 3)
+                    component.receive(release)
+
     def test_linux_abi_sizes_and_requests(self):
         self.assertEqual(ctypes.sizeof(_Caps), 76)
         self.assertEqual(ctypes.sizeof(_LogAddrs), 92)

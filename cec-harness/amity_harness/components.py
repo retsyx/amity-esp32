@@ -24,6 +24,9 @@ class PowerState(str, Enum):
 
 _POWER_COMMANDS = frozenset(("standby", "image_view_on", "text_view_on",
                              "power_on_function", "power_off_function", "power_toggle"))
+# CEC's Follower Safety Timeout. A press repeated within it holds the button
+# down; a later one is a new press, because the release was lost.
+KEY_HOLD_SECONDS = 0.55
 # Feature Abort and the replies to fixture queries are never Feature Aborted.
 _NO_FEATURE_ABORT = frozenset((0x00, 0x47, 0x7a, 0x7e, 0x90, 0x9e))
 
@@ -241,6 +244,9 @@ class Component:
         self.cec_version = 6
         self._active_since_ns = 0
         self.pressed_key = None
+        # The last press repeated one that was not released: a held button.
+        self.key_repeated = False
+        self._pressed_at = 0.0
         self._power_revision = 0
         self._power_calls = 0
         self._power_condition = threading.Condition()
@@ -981,7 +987,9 @@ class Component:
             self.pressed_key = operands[0]
             self.selected_input = operands[1]
         elif opcode == 0x44 and frame.destination != 15 and len(operands) == 1:
-            self.pressed_key = operands[0]
+            pressed = time.monotonic()
+            self.key_repeated = self.pressed_key == operands[0] and pressed - self._pressed_at < KEY_HOLD_SECONDS
+            self.pressed_key, self._pressed_at = operands[0], pressed
             self.on_key(operands[0])
         elif opcode == 0x45 and frame.destination != 15 and not operands:
             self.pressed_key = None
@@ -1043,7 +1051,7 @@ class TvComponent(Component):
             self.volume = min(100, self.volume + 1)
         elif key == 0x42:
             self.volume = max(0, self.volume - 1)
-        elif key == 0x43:
+        elif key == 0x43 and not self.key_repeated:
             self.muted = not self.muted
         elif key in (0x65, 0x66):
             self.muted = key == 0x65
@@ -1086,7 +1094,7 @@ class AvrComponent(Component):
             self.volume = min(100, self.volume + 1)
         elif key == 0x42:
             self.volume = max(0, self.volume - 1)
-        elif key == 0x43:
+        elif key == 0x43 and not self.key_repeated:
             self.muted = not self.muted
         elif key in (0x65, 0x66):
             self.muted = key == 0x65
