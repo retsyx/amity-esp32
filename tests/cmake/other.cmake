@@ -107,6 +107,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             display-behind-the-adapter-opens-its-menu
             switch-box-announces-itself display-on-the-receivers-line player-with-something-behind-it during-a-start
             quick-second-choice second-choice-for-another-amity second-choice-of-three-amities during-a-scan while-off
+            source-answers-before-the-news off-before-the-source-answers
             selection-arrives-late member-is-out-of-reach one-of-two-members-is-lost thief-after-a-request main-restarts-before-a-choice)
     target_compile_options(source_theft_wire_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(main_reboot_member_test

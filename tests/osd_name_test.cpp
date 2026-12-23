@@ -455,6 +455,29 @@ static void answer_before_the_vendor_id(){
         // The next request does not judge it again. It is a thief like any other later.
         passes(one,100000);begins(one,Begins::source_here);one.asks(B,14,0x2000);CHECK(!one.count(B,8,0x36));passes(one,6000000);one.active(B,8,0x2000);CHECK(one.count(B,8,0x36)==1);
     }
+    // An added Amity that is still off turns nothing off, or everything.
+    for(const auto role:{Role::connected,Role::lost})for(const auto unknown:{Unknown::asker,Unknown::source,Unknown::both})for(const bool asker_first:{true,false})for(const auto id:{maker,main_id,added_id})for(const auto late:{100000,5900000}){
+        Alone one;as(one,role);passes(one,1000000);
+        if(unknown==Unknown::asker){one.input(B,8,0x2000);one.vendor(B,8,maker);}
+        if(unknown==Unknown::source){one.input(B,14,0x3000);one.vendor(B,14,id);}
+        one.asks(B,14,0x2000);one.active(B,8,0x2000);
+        if(late>2000000){one.wait(2000000);one.wait(static_cast<uint64_t>(late)-2000000);}else one.wait(static_cast<uint64_t>(late));
+        CHECK(!one.count(B,15,0x36)&&!one.count(F,15,0x36));
+        const auto tell=[&](bool asker){if(asker&&unknown!=Unknown::source)one.vendor(B,14,id);if(!asker&&unknown!=Unknown::asker)one.vendor(B,8,maker);};
+        tell(asker_first);tell(!asker_first);
+        CHECK(one.count(B,15,0x36)==(id==maker)&&one.count(F,15,0x36)==(id==maker)&&!one.wire.stolen);
+    }
+    for(const auto next:{Begins::off,Begins::source_here}){ // Off or an activity comes before it is known who asked.
+        for(const auto id:{maker,main_id,added_id}){
+            Alone one;as(one,Role::connected);one.input(B,4,0x1000);one.vendor(B,4,maker);one.name(B,4,"Source");one.input(B,8,0x2000);one.vendor(B,8,maker);
+            one.asks(B,14,0x2000);one.active(B,8,0x2000);passes(one,100000);begins(one,next);one.vendor(B,14,id);
+            CHECK(one.count(B,15,0x36)==(id==maker&&next==Begins::off)&&one.count(B,8,0x36)==(id==maker&&next!=Begins::off)&&!one.wire.stolen);
+        }
+    }
+    {   // One from before Off is over, whoever sent it. Nothing has to wait.
+        Alone one;as(one,Role::connected);one.input(B,8,0x2000);one.vendor(B,8,maker);one.asks(B,14,0x2000);passes(one,100000);begins(one,Begins::off);one.active(B,8,0x2000);
+        CHECK(one.count(B,15,0x36)==1&&one.count(F,15,0x36)==1);one.vendor(B,14,maker);CHECK(one.count(B,15,0x36)==1);
+    }
     const auto waiting=[](Alone& one){as(one,Role::connected);playing(one);one.input(B,8,0x2000);one.vendor(B,8,maker);one.asks(B,14,0x2000);one.active(B,8,0x2000);CHECK(!one.count(B,8,0x36)&&!one.wire.stolen);};
     {Alone one;waiting(one);one.hub.vacant(B,14);CHECK(one.count(B,8,0x36)==1&&one.wire.stolen==1);one.vendor(B,14,maker);CHECK(one.count(B,8,0x36)==1&&one.wire.stolen==1);} // Whoever asked is gone.
     {Alone one;waiting(one);one.hub.vacant(B,8);one.vendor(B,14,maker);one.vendor(B,8,maker);CHECK(!one.count(B,8,0x36)&&!one.wire.stolen);} // The source is, and something else has its address.

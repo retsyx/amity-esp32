@@ -746,10 +746,19 @@ void Hub::source_thief(BusSide side, uint8_t address, uint64_t at) {
     const bool requested = !transport_.decides_activity() && !amity && asked.physical == physical && at < asked.at + answer_time_us;
     // Another Amity's input, or a source that it asked for, has made way since.
     if ((amity || (requested && asked.amity)) && replaced(side, at)) return;
+    // asked_by() goes on once it is known who asked.
+    const auto wait_for_asker = [&] {
+        if (!requested || asked.unknown == 15) return false;
+        asked.answered = address; asked.answered_at = at;
+        return true;
+    };
     if (selected_ < 0) {
         if (!behind) return;
         // Another Amity can have heard of an activity's start before this one.
         if (!transport_.decides_activity() && (amity || (own_adapter && !neighbor.answered) || wait())) return;
+        // It can have asked for this source. A request from before this Amity heard
+        // of Off was for an activity that is over, and its source is to be off.
+        if (requested && asked.at >= activity_began_ && (wait_for_asker() || asked.amity)) return;
 #ifdef ESP_PLATFORM
         ESP_LOGI("amity_hub", "Source policy sender=%u current=standby action=force_standby",address);
 #endif
@@ -784,8 +793,7 @@ void Hub::source_thief(BusSide side, uint8_t address, uint64_t at) {
     // against it, but not for ever, as a loss takes a while to be noticed.
     // The answer to a request that it insisted against already does not count.
     const bool added = amity ? neighbor.added : asked.added;
-    // asked_by() goes on once it is known who asked.
-    if (requested && asked.unknown < 15) { asked.answered = address; asked.answered_at = at; return; }
+    if (wait_for_asker()) return;
     if (!amity && !requested) asked.taken_back = 0;
     else if (!(requested && std::exchange(asked.insisted, false)) && !insists(side, added) && (amity || asked.times > 1)) return;
 #ifdef ESP_PLATFORM

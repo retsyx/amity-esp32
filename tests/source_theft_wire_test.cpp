@@ -656,6 +656,37 @@ static void while_off(){
         }
     }
 }
+// The member has the display and the receiver, and is off. The main starts an
+// activity with a source on the receiver that is saved as its own. The member
+// hears the main ask for it, and hears it answer, before the news arrives.
+static bool asked_for_streamer(){return std::any_of(passed.begin(),passed.end(),[](const Passed& sent){return sent.gpio&&sent.frame.size==4&&sent.frame.data[1]==0x86&&sent.frame.data[2]==0x11;});}
+static void main_has_the_streamer(Theater& t,int64_t delay_ms){
+    t.link_delay_us=delay_ms*1000;t.add_main({{5,6}});t.add_member({{1,2}});
+    t.configure({{"Stream","tv","streamer","receiver","",0}},{{"tv",t.member->name(0,m::Side::front,"TV")},{"receiver",t.member->name(0,m::Side::back,"Receiver")},{"streamer",t.main->name(0,m::Side::front,"Streamer")}});
+    t.boot();
+}
+static void source_answers_before_the_news(){
+    for(const int64_t delay_ms:{10,60,150,400,1500})for(const bool lost:{false,true}){
+        Theater t(theater(false));main_has_the_streamer(t,delay_ms);if(lost)t.lose_link();
+        for(int again=0;again<3;++again){
+            latest_task=t.main->task;passed.clear();CHECK(t.main->hub.request_activity(0)==ESP_OK);t.run_ms(4000+2*delay_ms);
+            EXPECT(device("Streamer").on&&!standbys()&&lines[receiver_line].route==0x1100&&(lost||(device("TV").on&&device("Receiver").on)),"delay=%lld lost=%d",static_cast<long long>(delay_ms),lost);
+            t.select(off);t.run_ms(2*delay_ms);CHECK(!device("Streamer").on);
+        }
+        t.run_ms(5000);announce(device("Disc"));t.run_ms(3000);CHECK(!device("Disc").on); // Nobody asked for this one.
+    }
+}
+// The user turns it off right after the start. The source was still starting,
+// missed that, and answers later.
+static void off_before_the_source_answers(){
+    for(const int64_t delay_ms:{10,150,400})for(const int off_after:{0,100,300})for(const int answers_after:{50,500,900,2000,4000}){
+        Theater t(theater(false));main_has_the_streamer(t,delay_ms);device("Streamer").answers_route=false;
+        latest_task=t.main->task;passed.clear();CHECK(t.main->hub.request_activity(0)==ESP_OK);while(!asked_for_streamer())t.run_ms(1);
+        t.run_ms(off_after);latest_task=t.main->task;CHECK(t.main->hub.request_activity(off)==ESP_OK);
+        t.run_ms(answers_after);announce(device("Streamer"));t.run_ms(3000);
+        EXPECT(!device("Streamer").on&&!device("TV").on&&!device("Receiver").on,"delay=%lld off_after=%d answers_after=%d",static_cast<long long>(delay_ms),off_after,answers_after);
+    }
+}
 // The member learns of a selection only after the equipment reacts to it. Until
 // then the two Amities have different activities, and each other's sources are
 // thieves to them. They must not take the input from each other in the
@@ -765,6 +796,7 @@ int main(int argc,char** argv){
         {"display-behind-the-adapter-opens-its-menu",display_behind_the_adapter_opens_its_menu},
         {"display-on-the-receivers-line",display_on_the_receivers_line},{"player-with-something-behind-it",player_with_something_behind_it},
         {"during-a-start",during_a_start},{"quick-second-choice",quick_second_choice},{"second-choice-for-another-amity",[]{second_choice_for_another_amity(false);}},{"second-choice-of-three-amities",[]{second_choice_for_another_amity(true);}},{"during-a-scan",during_a_scan},{"while-off",while_off},
+        {"source-answers-before-the-news",source_answers_before_the_news},{"off-before-the-source-answers",off_before_the_source_answers},
         {"selection-arrives-late",selection_arrives_late},{"member-is-out-of-reach",member_is_out_of_reach},{"one-of-two-members-is-lost",one_of_two_members_is_lost},
         {"thief-after-a-request",thief_after_a_request},{"main-restarts-before-a-choice",main_restarts_before_a_choice}});
 }

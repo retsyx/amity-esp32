@@ -320,6 +320,26 @@ static void news_of_a_choice_is_on_its_way(){
     }
 }
 
+// An added Amity is still off when an activity begins elsewhere, and hears its
+// source answer the request for its input before the news of the activity.
+static void source_answers_before_the_news(){
+    for(const bool follows:{true,false})for(const auto id:{m::main_amity_vendor_id,m::added_amity_vendor_id}){
+        Wire wire;Hub hub(wire);hub.set_addresses(4,0);wire.decides=false;wire.follows=follows;uint64_t now=10000000;hub.tick(now);
+        device(hub,BusSide::Back,14,"den",id);device(hub,BusSide::Back,8,"Other");device(hub,BusSide::Back,9,"Third");
+        m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};
+        const auto turned_off=[&]{hub.tick(now+=100000);++context.generation;assert(hub.execute_owned(context));};
+        const auto asks=[&](uint8_t from){hub.receive(BusSide::Back,{{static_cast<uint8_t>(from<<4|15),0x86,0x20,0},4});};
+        const auto all_off=[&](uint8_t from){wire.sent.clear();hub.receive(BusSide::Back,active(from));
+            const auto count=std::count_if(wire.sent.begin(),wire.sent.end(),[](const auto& sent){return sent.destination==15&&sent.data[0]==0x36;});assert(!wire.stolen&&(!count||count==2));return count==2;};
+        turned_off();assert(all_off(8)); // Nobody asked for it.
+        asks(14);hub.tick(now+=4999999);for(unsigned n=0;n<2;++n)assert(!all_off(8));
+        assert(all_off(9));hub.tick(++now);assert(all_off(8)); // Another source, and one that was asked for long ago.
+        asks(14);asks(9);assert(all_off(8)); // Another device asked for it since.
+        asks(14);assert(!all_off(8));turned_off();assert(all_off(8)); // That activity is over.
+        asks(14);assert(!all_off(8));wire.decides=true;assert(all_off(8)); // The main knows of every activity.
+    }
+}
+
 // The main offers a selection again when it learned more names of its source.
 // The member takes them over. Nothing it has started is started again, and a
 // held button stays held.
@@ -503,4 +523,4 @@ static void three_owner_standby_cycles(){
     }
     fixture_peer_address={};
 }
-int main(){context_source_comparison();source_input_comparison();what_the_activity_goes_through();another_amity_disagrees();news_of_a_choice_is_on_its_way();names_added_to_a_selection();distributed_source_comparison();three_owner_standby_cycles();std::puts("PASS assigned-source comparison: same-name/LA cross-owner/adapter/side suppression, no foreign route repair, local absence/fallback and original global standby");}
+int main(){context_source_comparison();source_input_comparison();what_the_activity_goes_through();another_amity_disagrees();news_of_a_choice_is_on_its_way();source_answers_before_the_news();names_added_to_a_selection();distributed_source_comparison();three_owner_standby_cycles();std::puts("PASS assigned-source comparison: same-name/LA cross-owner/adapter/side suppression, no foreign route repair, local absence/fallback and original global standby");}
