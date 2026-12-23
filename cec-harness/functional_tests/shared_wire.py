@@ -15,6 +15,13 @@ QUIET_SECONDS = 5
 KEY_HOLD_MS = 600
 
 
+def _forget_addresses(main, *players):
+    """Leave no found address to select when the adapter defaults are restored."""
+    for player in players:
+        player.power_off()
+    main.scan_hdmi()
+
+
 @contextmanager
 def _theater(*, remote):
     """TV input 1 leads to the receiver, TV input 2 to a console.
@@ -58,6 +65,7 @@ def _theater(*, remote):
             for connection, address in ((nested, "1.2.0.0"), (second, "2.0.0.0")):
                 setting = main.front_physical_address(connection.index, address)
                 setting.assert_address(detected=address, selected=address)
+            bed.add_cleanup(lambda: _forget_addresses(main, nested_player, console))
         else:
             wires = SharedWires(bed, SharedWire(outer.front, second.front, [(tv, tv_input)]),
                                 SharedWire(outer.back, nested.front, [(avr, avr_input), (plain, plain_input)]))
