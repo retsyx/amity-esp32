@@ -83,6 +83,7 @@ bool add_component(const cs::Configuration& previous,const ComponentSubmission& 
     if(submission.expected!=previous.revisions()||!cs::validate_configuration(previous,error))return fail("The saved equipment changed. Reload before adding a component");
     const auto& name=submission.name;
     if(!name.valid()||name.port.consortium_id!=previous.consortium_id)return fail("Use a valid OSD name and connection");
+    if(m::is_amity_osd_name(name.osd_name))return fail("This is Amity's own name. Enter the name of your equipment");
     const auto owner=std::find_if(owners.begin(),owners.end(),[&](const auto& item){return item.id==name.port.octopus_id;});
     if(owner==owners.end()||!owner->supported_tentacles||owner->supported_tentacles>amity::max_tentacles||name.port.tentacle_id>=owner->supported_tentacles)return fail("Choose an added Amity and one of its supported adapters");
     const std::string kind=submission.role=="display"?"display":submission.role=="source"?"source":submission.role=="audio"?"receiver":submission.role=="switch"?"switch":"";
@@ -126,15 +127,21 @@ bool parse_submission(const std::string& body,const cs::Configuration& config,Su
     }
     out=std::move(value);error.clear();return true;
 }
+// Adapters that share a CEC wire discover each other. They are not equipment,
+// and only their name tells them apart: a player behind one adapter usually has
+// the same addresses as another adapter's Display side, and every TV those of a
+// Source side. One saved as equipment before is offered only in the fields that
+// an activity still uses it for.
 std::vector<Choice> choices(const cs::Configuration& config,const std::vector<m::CecObservation>& observations,const OwnerHostnames& names,bool has_added_amities) {
     std::vector<Choice> out;
     for(const auto& c:config.components){
         Choice choice;choice.value=component_value(c.record.component_id);choice.component_id=c.record.component_id;
         choice.title=!c.record.label.empty()?c.record.label:(c.record.qualified_name?c.record.qualified_name->osd_name:"Not identified yet");
-        choice.roles=roles(c.kind);
+        const bool own=c.record.qualified_name&&m::is_amity_osd_name(c.record.qualified_name->osd_name);
+        if(!own)choice.roles=roles(c.kind);
         if(c.record.qualified_name){
             choice.native_name=c.record.qualified_name;
-            if(const auto* o=observed(observations,*choice.native_name))choice.observation=*o;
+            if(const auto* o=own?nullptr:observed(observations,*choice.native_name))choice.observation=*o;
         }else choice.location="Connection needs assignment";
         // Existing unresolved fields remain editable without silently removing
         // their logical identity, even when their former type is unavailable.
@@ -146,7 +153,7 @@ std::vector<Choice> choices(const cs::Configuration& config,const std::vector<m:
     }
     std::set<std::string> seen;
     for(const auto& o:observations){
-        if(o.stale||!o.osd_name)continue;
+        if(o.stale||!o.osd_name||m::is_amity_osd_name(*o.osd_name))continue;
         m::QualifiedDeviceName name{o.endpoint.port,*o.osd_name};if(!name.valid()||!observed(observations,name))continue;
         const auto key=m::name_json(name);
         if(!seen.insert(key).second||std::any_of(config.components.begin(),config.components.end(),[&](const auto& c){return c.record.qualified_name==name;}))continue;
@@ -155,9 +162,10 @@ std::vector<Choice> choices(const cs::Configuration& config,const std::vector<m:
         if(!choice.roles.empty())out.push_back(std::move(choice));
     }
     // Labels leave the adapter out while all of an Amity's equipment is on its
-    // first one, and name it on every label otherwise.
+    // first one, and name it on every label otherwise. Another Amity is not
+    // equipment here either.
     std::set<m::OctopusId> several;
-    for(const auto& choice:out)if(choice.native_name&&choice.native_name->port.tentacle_id)several.insert(choice.native_name->port.octopus_id);
+    for(const auto& choice:out)if(choice.native_name&&choice.native_name->port.tentacle_id&&!m::is_amity_osd_name(choice.native_name->osd_name))several.insert(choice.native_name->port.octopus_id);
     for(auto& choice:out)if(choice.native_name)choice.location=location(config,names,*choice.native_name,has_added_amities,several.count(choice.native_name->port.octopus_id));
     return out;
 }

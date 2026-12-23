@@ -145,8 +145,69 @@ void test_new_activities_get_slots(){
     assert(ae::edit(active->configuration,rows,ae::choices(active->configuration,{}),random_source(),edited,unresolved,error));commit(store,edited,active->configuration.revisions(),active);
     assert(external_inputs(active->configuration).size()==1&&!activity_for_slot(active->configuration,before[1].slot));
 }
+// Adapters that share a CEC wire discover each other. Amity's own are never
+// offered as equipment, while real equipment always is, whatever its addresses.
+void test_own_adapters_are_not_equipment(){
+    auto config=empty_configuration();const auto main=*config.controller_octopus_id,member=id<model::OctopusId>(70);
+    config.octopuses[0].supported_tentacles=2;config.octopuses.push_back({member,4});
+    const auto heard=[&](const model::OctopusId& owner,unsigned adapter,model::Side side,unsigned address,const std::string& name){
+        model::CecObservation o;o.endpoint={{config.consortium_id,owner,uint8_t(adapter),side},uint8_t(address)};o.osd_name=name;
+        o.device_type=address==0?0:address==5?5:4;o.physical_address=address?0x1000:0;return o;
+    };
+    std::vector<model::CecObservation> found;
+    // Each Amity on both sides of another's adapter: as its source and as its TV.
+    for(const auto& name:{"amity","amity2","amity3","amity4"}){
+        found.push_back(heard(main,1,model::Side::front,4,name));
+        found.push_back(heard(member,0,model::Side::back,0,name));
+    }
+    // Equipment at the addresses adapters have, or with a similar name.
+    std::set<std::string> equipment;
+    for(const auto& name:{"Player","Amity","AMITY2","amity1","amity5","amity 2","amity TV","my amity"}){
+        found.push_back(heard(main,1,model::Side::front,4,name));equipment.insert(name);
+    }
+    found.push_back(heard(member,0,model::Side::back,0,"TV"));equipment.insert("TV");
+    const auto offered=ae::choices(config,found,{},true);
+    std::set<std::string> names;
+    for(const auto& choice:offered){assert(choice.observation&&!choice.roles.empty());names.insert(choice.title);}
+    assert(offered.size()==equipment.size()&&names==equipment);
+
+    // One saved as equipment earlier is offered only in the field that an
+    // activity still uses it for, and is not shown as equipment that was found.
+    auto saved=direct_configuration();auto& activity=saved.activities[0];
+    const auto own=fixture_equipment(saved,"amity2","source",model::Side::back),unused=fixture_equipment(saved,"amity3","display",model::Side::front);
+    activity.source=own;
+    auto observation=heard(*saved.controller_octopus_id,0,model::Side::back,4,"amity2");observation.endpoint.port.consortium_id=saved.consortium_id;
+    const auto retained=ae::choices(saved,{observation},{});
+    const auto choice=[&](const model::ComponentId& id){return std::find_if(retained.begin(),retained.end(),[&](const auto& c){return c.component_id==id;});};
+    assert(retained.size()==saved.components.size());
+    assert(choice(own)->roles==std::vector<std::string>{"source"}&&!choice(own)->observation&&choice(own)->title=="amity2");
+    assert(choice(unused)->roles.empty());
+    std::vector<ae::Row> rows;for(const auto& a:saved.activities)rows.push_back(row(a));
+    Configuration edited;std::vector<std::string> unresolved;std::string error;
+    assert(ae::edit(saved,rows,retained,random_source(),edited,unresolved,error)&&edited.activities[0].source==own);
+
+    // Found or saved on another adapter, one makes no label name the adapter.
+    for(const auto used:{false,true}){
+        auto labelled=direct_configuration();labelled.octopuses[0].supported_tentacles=4;
+        const auto other=fixture_equipment(labelled,"amity2","source",model::Side::back);
+        for(auto& component:labelled.components)if(component.record.component_id==other)component.record.qualified_name->port.tentacle_id=2;
+        if(used)labelled.activities[0].source=other;
+        auto near=heard(*labelled.controller_octopus_id,1,model::Side::front,4,"amity3");near.endpoint.port.consortium_id=labelled.consortium_id;
+        const auto labels=ae::choices(labelled,{near},{{*labelled.controller_octopus_id,"amity-main"}},true);
+        assert(labels.size()==labelled.components.size());
+        for(const auto& each:labels)assert(each.location=="amity-main");
+        near.osd_name="Console";
+        for(const auto& each:ae::choices(labelled,{near},{},false))assert(each.location.rfind("Adapter ",0)==0);
+    }
+
+    // Nor can one be entered by hand.
+    ae::ComponentSubmission manual;manual.expected=config.revisions();manual.name={{config.consortium_id,main,0,model::Side::back},"amity2"};manual.role="source";
+    const auto owners=ae::component_owners(config,{},{member});model::ComponentId added;
+    assert(!ae::add_component(config,manual,owners,random_source(),edited,added,error)&&error=="This is Amity's own name. Enter the name of your equipment");
+    manual.name.osd_name="Amity 2";assert(ae::add_component(config,manual,owners,random_source(),edited,added,error));
+}
 int main(){
-    test_new_activities_get_slots();test_current_activity_retention();test_restore_rejection_text();test_untransportable_main_local_name();
+    test_new_activities_get_slots();test_current_activity_retention();test_restore_rejection_text();test_untransportable_main_local_name();test_own_adapters_are_not_equipment();
     auto c=direct_configuration();auto avr=switch_configuration(c,"Play Wii");std::vector<std::string> unresolved;std::string error;
     // No equipment observations or path approval are required to retain or save
     // local and remote selections, including AVR volume and switching.

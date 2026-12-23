@@ -55,6 +55,17 @@ inline bool valid_osd_name(std::string_view name) {
     return !name.empty() && name.size() <= 14 && valid_utf8(name) &&
            std::none_of(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == 127; });
 }
+// The OSD name each Amity has on its CEC wires, the same for all its adapters.
+// The main is "amity" and names the Amities added to it "amity2" to "amity4".
+inline constexpr unsigned max_amities = 4;
+inline std::string amity_osd_name(unsigned number = 1) {
+    return number == 1 ? "amity" : "amity" + std::to_string(number);
+}
+inline bool added_amity_osd_name(std::string_view name) {
+    for (unsigned number = 2; number <= max_amities; ++number) if (name == amity_osd_name(number)) return true;
+    return false;
+}
+inline bool is_amity_osd_name(std::string_view name) { return name == amity_osd_name() || added_amity_osd_name(name); }
 
 // Only edge codecs handle text. Different tags cannot be accidentally assigned.
 template <class Tag> class Id {
