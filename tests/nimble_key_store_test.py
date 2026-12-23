@@ -3,8 +3,8 @@
 
 The SDK's store, configuration and security files are compiled whole, with
 the firmware's NimBLE options and the component's own sources. The test ends
-pairings, sends pairing requests and fills the store. It checks which keys
-stay. tests/ble_transport_test.cpp models the same store for whole pairings.
+pairings, sends pairing requests, fills the store and restarts the host. It
+checks which keys stay. tests/ble_transport_test.cpp models the same for whole pairings.
 """
 import os
 from pathlib import Path
@@ -32,13 +32,13 @@ KCONFIG.update(SM_LVL=0, SM_SC_ONLY=0, EATT_CHAN_NUM=0, L2CAP_COC_MAX_NUM=0, WHI
 
 # Nothing here may reach these.
 UNUSED = '''
-ble_att_set_preferred_mtu ble_gap_conn_active ble_gap_conn_cancel ble_gap_conn_rssi ble_gap_connect ble_gap_disc
-ble_gap_disc_cancel ble_gap_security_initiate ble_gap_terminate ble_gap_wl_set ble_gattc_disc_all_chrs
+ble_att_set_preferred_mtu ble_gap_conn_active ble_gap_connect ble_gap_disc
+ble_gap_disc_cancel ble_gap_wl_set ble_gattc_disc_all_chrs
 ble_gattc_disc_all_dscs ble_gattc_disc_all_svcs ble_gattc_exchange_mtu ble_gattc_read_long ble_gattc_write_flat
 ble_gattc_write_no_rsp_flat ble_hs_adv_parse_fields ble_hs_id_copy_addr ble_uuid_u16
 ble_gap_passkey_event ble_gap_repeat_pairing_event ble_hs_conn_exists ble_hs_hci_cmd_tx ble_hs_hci_util_rand
 ble_hs_pvcy_our_irk ble_hs_timer_resched ble_l2cap_chan_alloc ble_l2cap_get_conn_handle
-ble_npl_time_get ble_npl_time_ms_to_ticks32 ble_sm_cmd_get ble_sm_lgcy_confirm_exec ble_sm_lgcy_io_action
+ble_npl_time_get ble_sm_cmd_get ble_sm_lgcy_confirm_exec ble_sm_lgcy_io_action
 ble_sm_lgcy_random_exec ble_sm_lgcy_random_rx ble_sm_sc_confirm_exec ble_sm_sc_deinit ble_sm_sc_dhkey_check_exec
 ble_sm_sc_dhkey_check_rx ble_sm_sc_oob_confirm ble_sm_sc_oob_data_check ble_sm_sc_public_key_exec
 ble_sm_sc_public_key_rx ble_sm_sc_random_exec ble_sm_sc_random_rx ble_sm_tx ble_transport_to_hs_acl_impl
@@ -59,9 +59,11 @@ INTERFACE = r'''
 extern "C" {
 #endif
 void ble_store_config_init(void);
-extern int host_locked,resolver_adds,resolver_removals;
+extern int host_locked,resolver_adds;
+// The host starts again, as after a fault. This writes the keys that are in flash.
+void restart_host(void (*keys_in_flash)(void));
 void start_security(void);
-// A link to a device. Its address is static, and the callback gets the link's events.
+// A link to a device that uses this private address. The callback gets the link's events.
 void open_link_to(uint16_t handle,const ble_addr_t *address,int central,ble_gap_event_fn *callback,void *argument);
 // The device asks to pair. Returns the answer: zero, or why NimBLE refuses.
 int pairing_request(uint16_t handle);
@@ -82,7 +84,7 @@ HOST_SIDE = r'''
 #endif
 #include "ble_sm.c"
 #include "test.h"
-int host_locked,resolver_adds,resolver_removals;
+int host_locked,resolver_adds;
 static struct ble_hs_conn links[4];
 static struct ble_sm_proc procedure;
 void ble_hs_lock(void) {CHECK(!host_locked);host_locked=1;}
@@ -108,7 +110,7 @@ void ble_hs_conn_addrs(const struct ble_hs_conn *conn,struct ble_hs_conn_addrs *
 }
 uint8_t ble_hs_misc_peer_addr_type_to_id(uint8_t type) {return type&1;}
 int ble_hs_pvcy_add_entry(const uint8_t *address,uint8_t type,const uint8_t *irk) {(void)address;(void)type;(void)irk;++resolver_adds;return 0;}
-int ble_hs_pvcy_remove_entry(uint8_t type,const uint8_t *address) {(void)type;(void)address;++resolver_removals;return 0;}
+int ble_hs_pvcy_remove_entry(uint8_t type,const uint8_t *address) {(void)type;(void)address;return 0;}
 int ble_gap_terminate_with_conn(struct ble_hs_conn *conn,uint8_t reason) {(void)conn;(void)reason;CHECK(!"no link is closed");return 0;}
 int ble_gap_adv_active(void) {return 0;}
 int ble_gap_disc_active(void) {return 0;}
@@ -119,7 +121,17 @@ int ble_gap_conn_find(uint16_t handle,struct ble_gap_conn_desc *out) {
     out->conn_handle=handle;out->peer_id_addr=out->peer_ota_addr=conn->bhc_peer_addr;out->sec_state=conn->bhc_sec_state;
     return 0;
 }
-void ble_store_config_conf_init(void) {}
+static void (*read_flash)(void);
+void ble_store_config_conf_init(void) {if(read_flash)read_flash();}
+static ble_hs_state_ctx_t host_state;
+ble_hs_state_ctx_t *ble_hs_state_ctx=&host_state;
+#define BLE_HS_SYNC_RETRY_TIMEOUT_MS 100
+uint32_t ble_npl_time_ms_to_ticks32(uint32_t ms) {return ms;}
+static void ble_hs_timer_sched(int32_t ticks) {(void)ticks;}
+int ble_hs_misc_restore_irks(void) {return 0;}
+int ble_hs_startup_go(void) {ble_store_config_init();return 0;} // main() below checks this.
+static int ble_hs_sync(void);
+void restart_host(void (*keys_in_flash)(void)) {read_flash=keys_in_flash;CHECK(!ble_hs_sync());read_flash=NULL;}
 int ble_store_config_persist_cccds(void) {return 0;}
 int ble_store_config_persist_csfcs(void) {return 0;}
 int ble_store_config_persist_local_irk(void) {return 0;}
@@ -145,7 +157,7 @@ void ble_gap_enc_event(uint16_t handle,int status,int restored,int bonded) {
 void start_security(void) {CHECK(!ble_sm_init());}
 void open_link_to(uint16_t handle,const ble_addr_t *address,int central,ble_gap_event_fn *callback,void *argument) {
     CHECK(handle&&handle<4);links[handle]=(struct ble_hs_conn){0};
-    links[handle].bhc_handle=handle;links[handle].bhc_peer_addr=*address;
+    links[handle].bhc_handle=handle;links[handle].bhc_peer_addr=links[handle].bhc_peer_rpa_addr=*address;
     links[handle].bhc_flags=central?BLE_HS_CONN_F_MASTER:0;links[handle].bhc_cb=callback;links[handle].bhc_cb_arg=argument;
 }
 int pairing_request(uint16_t handle) {
@@ -186,8 +198,8 @@ BaseType_t xSemaphoreTakeRecursive(SemaphoreHandle_t semaphore,TickType_t) {CHEC
 BaseType_t xSemaphoreGiveRecursive(SemaphoreHandle_t semaphore) {--semaphore->depth;return pdTRUE;}
 SemaphoreHandle_t xSemaphoreCreateRecursiveMutex() {static TestSemaphore semaphore;return &semaphore;}
 SemaphoreHandle_t xSemaphoreCreateBinary() {static TestSemaphore semaphore;return &semaphore;}
-BaseType_t xSemaphoreTake(SemaphoreHandle_t,TickType_t) {return pdFALSE;}
-BaseType_t xSemaphoreGive(SemaphoreHandle_t) {return pdTRUE;}
+BaseType_t xSemaphoreTake(SemaphoreHandle_t semaphore,TickType_t) {return semaphore->depth&&semaphore->depth--?pdTRUE:pdFALSE;}
+BaseType_t xSemaphoreGive(SemaphoreHandle_t semaphore) {semaphore->depth=1;return pdTRUE;}
 QueueHandle_t xQueueCreate(unsigned,unsigned) {static TestQueue queue;return &queue;}
 BaseType_t xQueueSend(QueueHandle_t,const void *,TickType_t) {return pdTRUE;}
 BaseType_t xQueueReceive(QueueHandle_t,void *,TickType_t) {return pdFALSE;}
@@ -218,6 +230,12 @@ static int key_of(const ble_addr_t &identity) {
     return peer.ltk[0];
 }
 static int records(int type) {int count=0;CHECK(!ble_store_util_count(type,&count));return count;}
+// Whether NimBLE keeps an identity for the private address of the device that pairs below.
+static bool address_kept() {
+    ble_store_key_rpa_rec key{};ble_store_value_rpa_rec value{};
+    key.peer_rpa_addr=address(0x77);
+    return !ble_store_read_rpa_rec(&key,&value);
+}
 static void store_key(const ble_addr_t &identity,uint8_t key) {
     ble_store_value_sec value{};
     value.peer_addr=identity;value.ltk_present=1;memset(value.ltk,key,sizeof value.ltk);
@@ -236,7 +254,48 @@ static int write_subscription(const ble_addr_t &peer,uint16_t handle) {
 static void fill_subscriptions() {
     for(uint16_t i=1;i<=MYNEWT_VAL(BLE_STORE_MAX_CCCDS);++i)CHECK(!write_subscription(address(2),i));
 }
+// Matter setup and Add Amity have links of their own.
 static int other_events(ble_gap_event *,void *) {return 0;}
+// Another device pairs on such a link.
+static void pairs_elsewhere(const ble_addr_t &identity,uint8_t key) {
+    const ble_addr_t device=address(0x77);
+    open_link_to(1,&device,1,other_events,nullptr);
+    pairing_succeeds(1,&identity,key);
+}
+// A device pairs on a link of the component: the one that the user is pairing, or a saved remote's own.
+static void pairs_with_component(Remote *remote,const ble_addr_t &identity,uint8_t key) {
+    const ble_addr_t device=remote?remote->address:address(0x77);
+    open_link_to(2,&device,1,on_gap_event,nullptr);
+    const int index=open_slot();
+    open_link(index,2);
+    if(remote)remote->link=index;
+    links[index].setup=state.connecting=!remote;
+    pairing_succeeds(2,&identity,key);
+    // Whatever was stored, the link now has the identity that the device sent.
+    ble_gap_conn_desc description{};
+    CHECK(!ble_gap_conn_find(2,&description)&&same_address(description.peer_id_addr,identity)&&links[index].encrypted);
+    if(remote)remote->link=-1;
+    state.connecting=false;
+    reset_link(index);
+}
+
+// The user pairs a device that sends this identity, and its setup then fails.
+static ble_addr_t sent;
+int ble_gap_security_initiate(uint16_t handle) {pairing_succeeds(handle,&sent,0xb5);return 0;}
+int ble_gap_conn_rssi(uint16_t,int8_t *) {return BLE_HS_ENOTCONN;}
+int ble_gap_conn_cancel() {return BLE_HS_EALREADY;}
+int ble_gap_terminate(uint16_t,uint8_t) {return 0;}
+static void setup_fails(const ble_addr_t &identity) {
+    const ble_addr_t device=address(0x77);
+    open_link_to(2,&device,1,on_gap_event,nullptr);
+    const int index=open_slot();
+    open_link(index,2);
+    links[index].setup=state.connecting=true;
+    sent=identity;
+    finish_setup(0,ble::SiriGeneration::Unsupported);
+    CHECK(state.last_error==BLE_HS_ENOTSUP&&!attempt_cleanup_failed);
+    reset_link(index);
+}
 
 static void incoming_pairing() {
     // Before the component starts, as during Matter setup right after a boot.
@@ -252,6 +311,9 @@ static void incoming_pairing() {
 static void full_store() {
     // With the handler that Matter sets, one more key or subscription removes the saved remote's key.
     CHECK(ble_hs_cfg.store_status_cb==ble_store_util_status_rr);
+    ble_store_config_init();store_key(saved,0xa1);
+    pairs_elsewhere(saved,0xb0);
+    CHECK(key_of(saved)==0xb0); // NimBLE alone lets any pairing replace it.
     fill_store();store_key(address(9),9);
     CHECK(!key_of(saved)&&key_of(address(9))==9);
     fill_store();fill_subscriptions();
@@ -263,24 +325,84 @@ static void full_store() {
     fill_subscriptions();
     CHECK(write_subscription(address(3),1)&&key_of(saved)==0xa1&&records(BLE_STORE_OBJ_TYPE_PEER_SEC)==4);
     const ble_addr_t added=address(9);
-    open_link_to(1,&added,1,other_events,nullptr);
-    pairing_succeeds(1,&added,9);
+    pairs_with_component(nullptr,added,9);
     CHECK(!key_of(added)&&key_of(saved)==0xa1&&key_of(address(2))==2&&records(BLE_STORE_OBJ_TYPE_OUR_SEC)==4);
     // Pair makes room first, with the oldest key that no saved remote needs.
     CHECK(!retry_bond_cleanup()&&key_of(saved)==0xa1&&!key_of(address(2))&&key_of(address(3))==3);
     CHECK(records(BLE_STORE_OBJ_TYPE_OUR_SEC)==3&&records(BLE_STORE_OBJ_TYPE_PEER_SEC)==3);
     CHECK(!retry_bond_cleanup()&&records(BLE_STORE_OBJ_TYPE_PEER_SEC)==3);
+    pairs_with_component(nullptr,added,9);
+    CHECK(key_of(added)==9&&key_of(saved)==0xa1&&address_kept());
+    CHECK(!remove_peer(added)&&!key_of(added)&&!address_kept());
+}
+static bool three_keys() {return records(BLE_STORE_OBJ_TYPE_OUR_SEC)==3&&records(BLE_STORE_OBJ_TYPE_PEER_SEC)==3;}
+static void claimed_identity() {
+    const auto unchanged=[added=resolver_adds]() {
+        return key_of(saved)==0xa1&&three_keys()&&!address_kept()&&resolver_adds==added;
+    };
+    CHECK(unchanged());
+    // The device that the user is pairing sends the saved remote's identity.
+    pairs_with_component(nullptr,saved,0xb1);CHECK(unchanged());
+    // Nothing is stored for a pairing on another link, also while a remote is being paired.
+    for(const bool pairing:{false,true}) {
+        state.connecting=pairing;
+        pairs_elsewhere(saved,0xb2);CHECK(unchanged());
+        pairs_elsewhere(address(9),0xb3);CHECK(unchanged());
+        state.connecting=false;
+    }
+    // Nor once the user stopped the pairing.
+    pairing_stopped.store(true);
+    pairs_with_component(nullptr,address(9),0xb4);CHECK(unchanged());
+    pairing_stopped.store(false);
+    // The saved remote itself may renew its key.
+    pairs_with_component(&remotes[0],saved,0xa2);
+    CHECK(key_of(saved)==0xa2&&three_keys());
+}
+// NimBLE takes any identity that a device sends. These two are not an address of a device.
+static void invalid_identity() {
+    Remote second;
+    second.address=address(3);
+    remotes.push_back(second);
+    const auto unchanged=[] {return key_of(saved)==0xa2&&key_of(address(3))==3&&key_of(address(4))==4&&three_keys();};
+    CHECK(unchanged());
+    // To NimBLE's store, an all-zero address is the first peer, or every peer.
+    for(const uint8_t type:{BLE_ADDR_PUBLIC,BLE_ADDR_RANDOM,BLE_ADDR_PUBLIC_ID,BLE_ADDR_RANDOM_ID}) {
+        setup_fails({type,{}});CHECK(unchanged());
+        CHECK(!has_key({type,{}}));
+    }
+    // A key of a type that no device has could not be removed. In time such keys would fill the store.
+    for(uint8_t i=0;i<=MYNEWT_VAL(BLE_STORE_MAX_BONDS);++i) {
+        ble_addr_t identity=address(0x20+i);
+        identity.type=i&1?BLE_ADDR_RANDOM_ID:0xfe;
+        setup_fails(identity);CHECK(unchanged());
+        CHECK(!retry_bond_cleanup());
+    }
+    CHECK(unchanged());
+    remotes.pop_back();
+}
+static int matter_syncs;
+static void host_restart() {
+    const int syncs=matter_syncs;
+    for(int restart=1;restart<=2;++restart) {
+        restart_host([] {store_key(saved,0xa1);store_key(address(3),3);store_key(address(4),4);});
+        CHECK(matter_syncs==syncs+restart);
+        claimed_identity();
+    }
 }
 int main() {
     ble::SavedRemote remote;
     remote.type=saved.type;memcpy(remote.address.data(),saved.val,sizeof saved.val);
     saved_remotes=ble::encode_saved_remotes({remote});
     ble_hs_cfg.store_status_cb=ble_store_util_status_rr;
+    ble_hs_cfg.sync_cb=[] {++matter_syncs;};
     start_security();
     ble_store_config_init();
     incoming_pairing();
     full_store();
-    puts("PASS NimBLE refuses devices that ask to pair, and a full key store keeps the saved remotes' keys");
+    claimed_identity();
+    invalid_identity();
+    host_restart();
+    puts("PASS NimBLE refuses devices that ask to pair, and only a saved remote replaces its own key");
     return 0;
 }
 '''
@@ -313,6 +435,10 @@ def main():
     gap = (HOST / 'src/ble_gap.c').read_text()
     unpair = ''.join('\nint ' + named_function(gap, name) + '\n' for name in (
         'ble_gap_unpair', 'ble_gap_unpair_oldest_peer', 'ble_gap_unpair_oldest_except'))
+    # Every start of the host initialises the store again, before it calls sync_cb.
+    assert 'ble_store_config_init();' in named_function((HOST / 'src/ble_hs_pvcy.c').read_text(), 'ble_hs_pvcy_set_default_irk')
+    assert 'ble_hs_pvcy_set_default_irk();' in named_function((HOST / 'src/ble_hs_startup.c').read_text(), 'ble_hs_startup_go')
+    sync = '\nstatic int ' + named_function((HOST / 'src/ble_hs.c').read_text(), 'ble_hs_sync') + '\n'
     porting = NIMBLE / 'nimble/porting'
     with tempfile.TemporaryDirectory(prefix='amity-nimble-key-store-') as directory:
         work = Path(directory)
@@ -321,7 +447,7 @@ def main():
         (work / 'c/esp_log.h').write_text('#pragma once\n#define LOG_LOCAL_LEVEL 0\n#define ESP_LOG_LEVEL_LOCAL(...) ((void)0)\n')
         (work / 'sdkconfig.h').write_text('#pragma once\n' + configuration)
         (work / 'test.h').write_text(INTERFACE)
-        (work / 'host.c').write_text(HOST_SIDE + unpair)
+        (work / 'host.c').write_text(HOST_SIDE + unpair + sync)
         (work / 'unused.c').write_text('#include <stdio.h>\n#include <stdlib.h>\n' + ''.join(
             f'void {name}(void) {{fputs("{name} was called\\n",stderr);abort();}}\n' for name in UNUSED))
         (work / 'suite.cpp').write_text(SUITE)
@@ -347,7 +473,7 @@ def main():
         for name in ('hid_keyboard.cpp', 'siri_remote.cpp', 'remote_input.cpp', 'gatt_layout.cpp'):
             build(firmware, REMOTE / name)
         subprocess.run([*cxx, '-fsanitize=address,undefined', *objects, '-o', str(work / 'test')], check=True)
-        sys.exit(subprocess.run([str(work / 'test')]).returncode)
+        sys.exit(subprocess.run([str(work / 'test')], timeout=60).returncode)
 
 
 if __name__ == '__main__':

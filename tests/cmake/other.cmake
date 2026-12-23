@@ -173,6 +173,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             pairing-retry-late-remote pairing-retry-connect-timeout pairing-retry-setup-failure
             pairing-retry-cleanup-failure
             key-refused key-refused-then-other-error key-refused-beside-other key-refused-unpair-pair key-gone
+            pairing-claims-saved-remote pairing-claims-connected-remote pairing-claims-any-remote pair-again-after-reset
+            other-link-pairs remote-renews-key remote-renews-gone-key stop-pairing-late-keys pairing-failure-late-keys
             key-store-full key-store-full-half-keys key-store-full-pair-again key-store-full-error key-store-fills
             key-gone-while-listening key-refused-asks-first key-refused-beside-other-asks-first
             pairing-key-refused-early pairing-key-refused-late pairing-stale-result-late

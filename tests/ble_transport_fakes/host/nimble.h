@@ -37,6 +37,7 @@
 #define BLE_HS_ENOENT 16
 #define BLE_HS_EAUTHEN 23
 #define BLE_HS_ESTORE_CAP 27
+#define BLE_HS_ESTORE_FAIL 28
 #define BLE_HS_EPREEMPTED 29
 #define BLE_HS_ERR_ATT_BASE 0x100
 #define BLE_HS_ATT_ERR(code) (BLE_HS_ERR_ATT_BASE + (code))
@@ -81,6 +82,7 @@
 #define BLE_GAP_EVENT_NOTIFY_RX 5
 #define BLE_GAP_EVENT_PASSKEY_ACTION 6
 #define BLE_GAP_EVENT_REPEAT_PAIRING 7
+#define BLE_GAP_EVENT_PARING_COMPLETE 27
 #define BLE_GAP_REPEAT_PAIRING_IGNORE 0
 #define BLE_HCI_ADV_RPT_EVTYPE_ADV_IND 0
 #define BLE_HCI_ADV_RPT_EVTYPE_DIR_IND 1
@@ -100,10 +102,14 @@ struct ble_store_key_sec { ble_addr_t peer_addr; uint8_t idx; };
 struct ble_store_value_sec { ble_addr_t peer_addr; uint8_t ltk_present; };
 #define BLE_STORE_OBJ_TYPE_OUR_SEC 1
 #define BLE_STORE_OBJ_TYPE_PEER_SEC 2
+#define BLE_STORE_OBJ_TYPE_CCCD 3
+#define BLE_STORE_OBJ_TYPE_PEER_ADDR 6
 #define BLE_STORE_EVENT_OVERFLOW 1
 #define BLE_STORE_EVENT_FULL 2
-union ble_store_value { struct ble_store_value_sec sec; };
+struct ble_store_value_rpa_rec { ble_addr_t peer_rpa_addr, peer_addr; };
+union ble_store_value { struct ble_store_value_sec sec; struct ble_store_value_rpa_rec rpa_rec; };
 struct ble_store_status_event { int event_code; };
+typedef int ble_store_write_fn(int, const union ble_store_value *);
 typedef int ble_store_status_fn(struct ble_store_status_event *, void *);
 typedef int ble_store_iterator_fn(int, union ble_store_value *, void *);
 struct ble_gap_conn_desc {
@@ -120,6 +126,7 @@ struct ble_gap_event {
     uint8_t type;
     struct { int status; uint16_t conn_handle; } connect;
     struct { int status; uint16_t conn_handle; } enc_change;
+    struct { int status; uint16_t conn_handle; } pairing_complete;
     struct { int reason; struct ble_gap_conn_desc conn; } disconnect;
     struct { uint16_t conn_handle, attr_handle; struct os_mbuf *om; } notify_rx;
     struct { uint16_t conn_handle; } passkey;
@@ -141,8 +148,11 @@ struct ble_hs_adv_fields {
     const uint8_t *name;
     uint8_t name_len;
 };
+typedef void ble_hs_sync_fn();
 struct ble_hs_cfg {
+    ble_hs_sync_fn *sync_cb;
     uint8_t sm_io_cap, sm_mitm, sm_bonding, sm_sc, sm_our_key_dist, sm_their_key_dist;
+    ble_store_write_fn *store_write_cb;
     ble_store_status_fn *store_status_cb;
 };
 extern struct ble_hs_cfg ble_hs_cfg;

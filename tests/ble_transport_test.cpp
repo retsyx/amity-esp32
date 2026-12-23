@@ -69,8 +69,14 @@ unsigned stored_keys;
 // NimBLE's own log level, and the calls that logged at it.
 esp_log_level_t host_log_level = ESP_LOG_INFO;
 unsigned host_log_calls;
+// NimBLE writes to its key store under its host lock, which the component
+// takes under its own. These are the records the store took.
+bool host_locked;
+std::vector<std::pair<int, ble_addr_t>> writes;
+// The identity that the next pairing device sends, instead of its own.
+const ble_addr_t *claimed;
 bool synced = true, connecting, scanning, immediate_connect,
-    disconnect_after_connect, disconnect_during_discovery, stop_during_connect, stop_during_security;
+    disconnect_after_connect, disconnect_during_discovery, stop_during_connect, stop_during_security, stop_before_keys;
 int connect_error, cancel_error, discovery_error, bond_delete_error, remotes_error;
 int privacy_remove_error;
 // How the next pairing links end, one per connection attempt; a link without
@@ -148,13 +154,66 @@ int store_status(int code) {
     ble_store_status_event event{code};
     return ble_hs_cfg.store_status_cb(&event, nullptr);
 }
-// A pairing ends and NimBLE stores its key. In a full store it first asks for room.
-void store_key(Device &device) {
-    while (!device.host_bond && store_full()) if (store_status(BLE_STORE_EVENT_OVERFLOW)) return;
-    ++stored_keys;
-    device.host_bond = true;
-    device.controller_irk = MYNEWT_VAL(BLE_HS_PVCY);
-    device.forgot_bond = false;
+// To the SDK's own key store, an all-zero address means the first peer, or every peer.
+bool any_peer(const ble_addr_t &address) { return !address.type && std::all_of(address.val, address.val + 6, [](uint8_t byte) { return !byte; }); }
+// The SDK's own key store. One write replaces what an identity has.
+const Device *pairing_device;
+int nimble_store_write(int type, const ble_store_value *value) {
+    assert(host_locked);
+    const ble_addr_t &identity = type == BLE_STORE_OBJ_TYPE_PEER_ADDR ? value->rpa_rec.peer_addr : value->sec.peer_addr;
+    const int index = device_of(any_peer(identity) && !key_store().empty() ? key_store().front() : identity);
+    if (type == BLE_STORE_OBJ_TYPE_PEER_SEC) {
+        if (store_full() && !(index >= 0 && devices[index].host_bond)) return BLE_HS_ESTORE_CAP;
+        ++stored_keys;
+        if (index >= 0) {
+            devices[index].host_bond = true;
+            devices[index].controller_irk = MYNEWT_VAL(BLE_HS_PVCY);
+            devices[index].forgot_bond = pairing_device != &devices[index];
+        } else leftovers.push_back({identity, true});
+    }
+    writes.emplace_back(type, identity);
+    return 0;
+}
+int store_write(int type, const ble_store_value &value) {
+    for (;;) {
+        host_locked = true;
+        const int err = ble_hs_cfg.store_write_cb(type, &value);
+        host_locked = false;
+        if (err != BLE_HS_ESTORE_CAP) return err;
+        if (const int full = store_status(BLE_STORE_EVENT_OVERFLOW)) return full;
+    }
+}
+// A pairing succeeds. NimBLE reports it to the link's owner, stores the keys
+// under the identity that the device sent, and then reports the encryption.
+// tests/nimble_key_store_test.py runs the SDK's code for this.
+void complete_pairing(Conn &link) {
+    pairing_device = &devices[link.device];
+    ble_addr_t identity = claimed ? *claimed : pairing_device->address;
+    identity.type &= 1;
+    ble_gap_event event{};
+    event.type = BLE_GAP_EVENT_PARING_COMPLETE;
+    event.pairing_complete.conn_handle = link.handle;
+    link.callback(&event, link.token);
+    link.descriptor.peer_id_addr = identity;
+    ble_store_value keys{}, addresses{};
+    keys.sec.peer_addr = addresses.rpa_rec.peer_addr = identity;
+    keys.sec.ltk_present = 1;
+    store_write(BLE_STORE_OBJ_TYPE_OUR_SEC, keys);
+    store_write(BLE_STORE_OBJ_TYPE_PEER_SEC, keys);
+    store_write(BLE_STORE_OBJ_TYPE_PEER_ADDR, addresses);
+}
+void report_encryption(const Conn &link) {
+    ble_gap_event event{};
+    event.type = BLE_GAP_EVENT_ENC_CHANGE;
+    event.enc_change.conn_handle = link.handle;
+    link.callback(&event, link.token);
+}
+// A device pairs on a link that is not a remote's, as during Matter setup or Add Amity.
+int other_link_event(ble_gap_event *, void *) { return 0; }
+void pair_on_other_link(int device) {
+    Conn link{90, device, other_link_event, nullptr, {}};
+    complete_pairing(link);
+    report_encryption(link);
 }
 // Bond removal only ever targets a test remote, or a leftover key in a full store.
 Device &bonded_device(const ble_addr_t &address) {
@@ -190,7 +249,7 @@ void end_encryption(int64_t due) {
     const int failure = refused && !pairs ? BLE_HS_HCI_ERR(BLE_ERR_PINKEY_MISSING) : encryption_fails ? BLE_HS_EAUTHEN : 0;
     if (!failure) {
         link.descriptor.sec_state.encrypted = true;
-        if (pairs) store_key(device);
+        if (pairs) complete_pairing(link);
     }
     if (!ended.reported) return;
     ble_gap_event event{};
@@ -421,7 +480,7 @@ SemaphoreHandle_t xSemaphoreCreateBinary() {
     return fake::semaphores.back().get();
 }
 BaseType_t xSemaphoreTakeRecursive(SemaphoreHandle_t sem, TickType_t) {
-    assert(sem && sem->recursive); ++fake::recursive_depth; return pdTRUE;
+    assert(sem && sem->recursive && !fake::host_locked); ++fake::recursive_depth; return pdTRUE;
 }
 BaseType_t xSemaphoreGiveRecursive(SemaphoreHandle_t sem) {
     assert(sem && sem->recursive && fake::recursive_depth); --fake::recursive_depth; return pdTRUE;
@@ -657,7 +716,11 @@ int ble_gap_security_initiate(uint16_t handle) {
     }
     if (!device.host_bond || device.forgot_bond) {
         if (fake::store_full()) if (const int err = fake::store_status(BLE_STORE_EVENT_FULL)) return err;
-        fake::store_key(device);
+        if (fake::stop_before_keys) {
+            assert(ble_remote_stop_pairing() == ESP_ERR_TIMEOUT); // The pairing is still running.
+            return 0;
+        }
+        fake::complete_pairing(*entry);
     }
     entry->descriptor.sec_state.encrypted = true;
     if (fake::stop_during_security) {
@@ -690,6 +753,10 @@ int ble_hs_pvcy_remove_entry(uint8_t type, const uint8_t *address) {
 }
 int ble_store_util_delete_peer(const ble_addr_t *peer) {
     ++fake::removed_bonds; fake::bond_removals.push_back(*peer);
+    if (fake::any_peer(*peer)) {
+        for (const auto &every : fake::key_store()) fake::forget_key(every);
+        return 0;
+    }
     if (fake::device_of(*peer) < 0) {
         assert(fake::store_full());
         if (!fake::bond_delete_error) fake::forget_key(*peer);
@@ -702,7 +769,8 @@ int ble_store_util_delete_peer(const ble_addr_t *peer) {
 }
 int ble_store_read_peer_sec(const ble_store_key_sec *key, ble_store_value_sec *value) {
     assert(key->peer_addr.type <= 1); // As the SDK asserts.
-    const int device = fake::device_of(key->peer_addr);
+    const bool any = fake::any_peer(key->peer_addr) && !fake::key_store().empty();
+    const int device = fake::device_of(any ? fake::key_store().front() : key->peer_addr);
     if (device < 0 || !fake::devices[device].host_bond) return BLE_HS_ENOENT;
     *value = {};
     value->peer_addr = key->peer_addr;
@@ -800,12 +868,12 @@ int main(int argc, char **argv) {
         scenario == "pairing-resolved-random-error" || scenario == "pairing-cleanup-retry" ||
         scenario.rfind("pairing-retry", 0) == 0 || scenario.rfind("stop-pairing", 0) == 0 ||
         scenario.rfind("pairing-remote-asks-first", 0) == 0 || scenario.rfind("pairing-key-refused", 0) == 0 ||
-        scenario == "pairing-stale-result-late" ||
+        scenario == "pairing-stale-result-late" || scenario == "pairing-failure-late-keys" ||
         scenario == "earlier-firmware-bond";
     const bool two = scenario == "two-remotes" || scenario == "unpair-one-keeps-other" ||
         scenario == "unpair-first-order" || scenario == "unpair-beside-sleeping" || scenario == "pairing-full" ||
         scenario == "remote-backoff" || scenario.rfind("key-refused-beside-other", 0) == 0 ||
-        scenario == "key-gone" || scenario == "key-store-full-pair-again";
+        scenario == "key-gone" || scenario == "remote-renews-key" || scenario == "key-store-full-pair-again";
     if (scenario == "pairing-resolved-random-error") fake::peer.type = 1;
     if (two) fake::save({{0, "First remote"}, {1, "Second remote"}});
     else if (scenario == "restart-order") fake::save({{1, "Second remote"}, {0, "First remote"}});
@@ -817,6 +885,7 @@ int main(int argc, char **argv) {
         fake::nvs["layout"] = {1};
         fake::host_bond = fake::controller_irk = fake::devices[0].forgot_bond = true;
     }
+    ble_hs_cfg.store_write_cb = fake::nimble_store_write;
     ble_hs_cfg.store_status_cb = fake::matter_store_status;
     assert(ble_remote_start(nullptr, nullptr) == ESP_OK);
 
@@ -1949,6 +2018,147 @@ int main(int argc, char **argv) {
         fake::advertise();
         fake::run_steps(1);
         assert(fake::remote().connected && !fake::remote().last_error && fake::stored_keys == 1);
+    } else if (scenario == "pairing-claims-saved-remote") {
+        // While another remote is paired, a device pairs and sends the saved
+        // remote's identity as its own. The saved remote keeps its key.
+        fake::immediate_connect = true;
+        fake::claimed = &fake::devices[0].address;
+        const auto deadline = fake::start_search();
+        fake::advertise(1);
+        fake::run_steps(1);
+        assert(fake::security_calls == 1 && fake::terminations == std::vector<uint16_t>{fake::handle_of(1)});
+        assert(fake::writes.empty() && fake::host_bond && !fake::devices[0].forgot_bond && !fake::removed_bonds);
+        assert(fake::status().count == 1 && fake::status().last_error == BLE_HS_EALREADY && fake::status().pairing);
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL), 1);
+        // The search goes on to its end.
+        fake::run_steps(1);
+        assert(fake::scanning && fake::scans == 2);
+        fake::now = deadline;
+        fake::run_steps(2);
+        assert(!fake::status().pairing && fake::connects.back().accept_list);
+        // It may have been that remote after a reset, so the page tells how to
+        // pair it again. The saved remote connects as before and clears that.
+        assert(fake::remote().last_error == BLE_REMOTE_KEY_MISSING && fake::remote().waiting);
+        fake::complete_connect();
+        fake::run_steps(1);
+        assert(fake::remote().connected && !fake::remote().last_error && fake::writes.empty() && !fake::stored_keys);
+    } else if (scenario == "pairing-claims-any-remote") {
+        // The device sends an all-zero identity, which NimBLE's key store takes
+        // as any peer. It is not paired, and the saved remote keeps its key.
+        fake::immediate_connect = true;
+        ble_addr_t zero{};
+        fake::claimed = &zero;
+        fake::start_search();
+        fake::advertise(1);
+        fake::run_steps(1);
+        assert(fake::security_calls == 1 && fake::terminations == std::vector<uint16_t>{fake::handle_of(1)});
+        assert(fake::writes.empty() && fake::host_bond && !fake::devices[0].forgot_bond && !fake::removed_bonds);
+        assert(fake::status().count == 1 && fake::status().last_error == BLE_HS_EAUTHEN && !fake::remote().last_error);
+    } else if (scenario == "pairing-claims-connected-remote") {
+        // The same while the saved remote is in use. It is evidently not the one that pairs.
+        fake::run_steps(1);
+        fake::complete_connect();
+        fake::run_steps(1);
+        assert(fake::remote().connected);
+        fake::immediate_connect = true;
+        fake::claimed = &fake::devices[0].address;
+        fake::start_search();
+        fake::advertise(1);
+        fake::run_steps(1);
+        assert(fake::writes.empty() && fake::host_bond && !fake::devices[0].forgot_bond && !fake::removed_bonds);
+        assert(fake::terminations == std::vector<uint16_t>{fake::handle_of(1)});
+        assert(fake::remote().connected && !fake::remote().last_error && fake::status().last_error == BLE_HS_EALREADY);
+    } else if (scenario == "pair-again-after-reset") {
+        // A reset saved remote asks to be paired from a new private address and
+        // sends its old identity. Unpair and Pair bring it back.
+        fake::immediate_connect = true;
+        fake::claimed = &fake::devices[0].address;
+        fake::start_search();
+        fake::advertise(1);
+        fake::run_steps(1);
+        assert(fake::remote().last_error == BLE_REMOTE_KEY_MISSING && fake::writes.empty());
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL), 1);
+        assert(ble_remote_stop_pairing() == ESP_OK);
+        assert(fake::unpair() == ESP_OK);
+        fake::run_steps(1);
+        assert(!fake::status().count && !fake::host_bond);
+        fake::start_search();
+        fake::advertise(1);
+        fake::run_steps(1);
+        assert(fake::status().count == 1 && fake::is(fake::remote(), 0) && fake::remote().connected);
+        assert(!fake::remote().last_error && fake::host_bond && fake::saved_device(0) && fake::stored_keys == 1);
+    } else if (scenario == "other-link-pairs") {
+        // Matter setup and Add Amity have links of their own. A device can make
+        // NimBLE pair there, but no key is stored, whatever identity it sends.
+        const auto unchanged = [] {
+            return fake::writes.empty() && fake::host_bond && !fake::devices[0].forgot_bond && !fake::devices[1].host_bond;
+        };
+        for (const bool claims : {false, true}) {
+            fake::claimed = claims ? &fake::peer : nullptr;
+            fake::pair_on_other_link(1);
+            assert(unchanged());
+        }
+        // A pairing search and a link that is being set up do not change that.
+        fake::start_search();
+        fake::pair_on_other_link(1);
+        assert(unchanged());
+        fake::claimed = nullptr;
+        fake::advertise(1);
+        fake::immediate_connect = true;
+        fake::run_steps(1);
+        assert(fake::status().count == 2 && fake::writes.size() == 3 && fake::devices[1].host_bond);
+        fake::claimed = &fake::peer;
+        fake::pair_on_other_link(1);
+        assert(fake::writes.size() == 3 && !fake::devices[0].forgot_bond);
+    } else if (scenario == "remote-renews-key") {
+        // A saved remote may pair again on its own encrypted link. Refusing the
+        // new key would leave it with one that Amity does not have.
+        fake::run_steps(1);
+        fake::complete_connect();
+        fake::run_steps(1);
+        assert(fake::remote(0).connected && fake::writes.empty());
+        auto &link = *fake::conn_of(0);
+        const auto renew = [&] { fake::complete_pairing(link); fake::report_encryption(link); };
+        renew();
+        assert(fake::writes.size() == 3 && fake::stored_keys == 1 && fake::remote(0).connected);
+        for (const auto &[type, identity] : fake::writes) assert(fake::same(identity, fake::devices[0].address));
+        // It cannot take the other remote's identity.
+        fake::claimed = &fake::devices[1].address;
+        renew();
+        assert(fake::writes.size() == 3 && fake::devices[1].host_bond && !fake::devices[1].forgot_bond);
+        // Once it is being unpaired, it stores nothing more.
+        fake::claimed = nullptr;
+        link.descriptor.peer_id_addr = fake::devices[0].address;
+        assert(fake::unpair(0) == ESP_OK);
+        renew();
+        assert(fake::writes.size() == 3);
+    } else if (scenario == "remote-renews-gone-key") {
+        // Without its stored key, NimBLE would pair with any device on that link.
+        fake::run_steps(1);
+        fake::complete_connect();
+        fake::host_bond = false;
+        fake::complete_pairing(*fake::conn_of(0));
+        assert(fake::writes.empty() && !fake::host_bond);
+    } else if (scenario == "stop-pairing-late-keys") {
+        // After Stop, the pairing still completes before its link closes. The
+        // worker has cleaned up by then, so a key stored now would stay for good.
+        fake::immediate_connect = fake::stop_before_keys = true;
+        open_peer(fake::peer);
+        assert(fake::security_calls == 1 && fake::removed_bonds == 1 && !fake::status().last_error);
+        fake::complete_pairing(fake::conns.front());
+        fake::report_encryption(fake::conns.front());
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_CONN_TERM_LOCAL));
+        fake::run_steps(10);
+        assert(fake::writes.empty() && !fake::host_bond && !fake::status().count && !fake::status().last_error);
+    } else if (scenario == "pairing-failure-late-keys") {
+        // The same after the remote paired but its setup failed.
+        fake::immediate_connect = true;
+        fake::discovery_error = BLE_HS_ENOTSUP;
+        open_peer(fake::peer);
+        assert(fake::writes.size() == 3 && fake::removed_bonds == 1 && !fake::host_bond);
+        fake::complete_pairing(fake::conns.front());
+        fake::report_encryption(fake::conns.front());
+        assert(fake::writes.size() == 3 && !fake::host_bond && !fake::status().count);
     } else if (scenario == "key-store-full" || scenario == "key-store-full-half-keys") {
         // Another remote is paired while the key store is full. A key that no
         // saved remote needs makes room, and the saved remote keeps its own.

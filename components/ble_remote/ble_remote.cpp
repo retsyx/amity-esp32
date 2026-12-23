@@ -241,8 +241,12 @@ Profile new_profile(int index) {
     return profile;
 }
 
+// NimBLE's key store takes an all-zero address as any peer. A device can claim it.
+bool any_peer(const ble_addr_t &address) { return same_address(address, ble_addr_t{address.type, {}}); }
+
 // Whether the key that Pair stored for this remote is still there.
 bool has_key(const ble_addr_t &identity) {
+    if (any_peer(identity)) return false;
     ble_store_key_sec key{};
     key.peer_addr = identity;
     key.peer_addr.type &= 1;
@@ -427,6 +431,7 @@ bool load_layout(const ble_addr_t &address, ble::GattLayout &layout) {
 }
 
 int remove_peer(ble_addr_t address) {
+    if (any_peer(address)) return 0;
     // A failed connection can still have its scan report's identity type.
     // Security records and controller commands use public/random (0/1).
     address.type &= 1;
@@ -442,6 +447,36 @@ int remove_peer(ble_addr_t address) {
 void add_stale_bond(const ble_addr_t &address) {
     for (const auto &stale : stale_bonds) if (same_address(stale, address)) return;
     stale_bonds.push_back(address);
+}
+
+// NimBLE stores the keys of a completed pairing under the identity that the
+// device claims, over any key that identity already has. It does so right after
+// it reports the completion, on its own task and under its host lock, where
+// waiting for the remote mutex could deadlock. So the report decides what may
+// be stored, and only NimBLE's task uses this.
+struct {
+    bool open = false;
+    std::vector<ble_addr_t> taken; // Paired remotes other than the link's own.
+} key_writes;
+ble_store_write_fn *store_write;
+
+int write_store(int type, const ble_store_value *value) {
+    if (type == BLE_STORE_OBJ_TYPE_OUR_SEC || type == BLE_STORE_OBJ_TYPE_PEER_SEC || type == BLE_STORE_OBJ_TYPE_PEER_ADDR) {
+        const ble_addr_t &identity = type == BLE_STORE_OBJ_TYPE_PEER_ADDR ? value->rpa_rec.peer_addr : value->sec.peer_addr;
+        // NimBLE does not check the type. A key stored with another type than
+        // public or random (0/1) could not be found or removed.
+        if (!key_writes.open || any_peer(identity) || identity.type > 1) return BLE_HS_ESTORE_FAIL;
+        for (const auto &remote : key_writes.taken) if (same_address(remote, identity)) return BLE_HS_ESTORE_FAIL;
+    }
+    return store_write(type, value);
+}
+
+// When NimBLE restarts after a fault, it installs its own store callbacks
+// again. It then calls this, before it handles any link.
+ble_hs_sync_fn *host_synced;
+void on_host_sync() {
+    ble_hs_cfg.store_write_cb = write_store;
+    if (host_synced) host_synced();
 }
 
 int add_peer(int, ble_store_value *value, void *peers) {
@@ -741,7 +776,21 @@ int on_gap_event(ble_gap_event *event, void *arg) {
         finish_procedure(status);
         break;
     }
+    case BLE_GAP_EVENT_PARING_COMPLETE: {
+        // Only the remote that the user is pairing may add a key. A paired
+        // remote may renew its own: with a stored key, NimBLE pairs on its link
+        // only after that key encrypted it.
+        const int index = event->pairing_complete.status ? -1 : find_link(event->pairing_complete.conn_handle);
+        if (index < 0) break;
+        const Remote *own = remote_of(index);
+        key_writes.open = own ? own->unpair == Unpair::None && has_key(own->address)
+                              : links[index].setup && state.connecting && !setup_cancelled.load() && !pairing_stopped.load();
+        key_writes.taken.clear();
+        for (const auto &remote : remotes) if (&remote != own) key_writes.taken.push_back(remote.address);
+        break;
+    }
     case BLE_GAP_EVENT_ENC_CHANGE: {
+        key_writes.open = false; // The keys are stored by now.
         const int index = find_link(event->enc_change.conn_handle);
         if (index < 0) break;
         Link &link = links[index];
@@ -1349,7 +1398,11 @@ void finish_setup(int err, ble::SiriGeneration advertised) {
             if (close && !ble_gap_conn_find(handle, &desc)) setup_peer = desc.peer_id_addr;
             // A device that bonded but failed remote setup must not consume a
             // bond slot forever or leave an identity inaccessible to Unpair.
-            if (!find_remote(setup_peer)) {
+            if (Remote *remote = find_remote(setup_peer)) {
+                // The device paired as a remote that is already paired, so its
+                // key was not stored. It can be that remote after a reset.
+                if (stage == ble::PairingStage::Secured && remote->link < 0) remote->key_missing = true;
+            } else {
                 const int cleanup = remove_peer(setup_peer);
                 if (cleanup) {
                     attempt_cleanup_failed = true;
@@ -1821,6 +1874,10 @@ extern "C" esp_err_t ble_remote_start(ble_remote_key_callback_t callback, void *
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.store_status_cb = on_store_status;
+    store_write = ble_hs_cfg.store_write_cb;
+    ble_hs_cfg.store_write_cb = write_store;
+    host_synced = ble_hs_cfg.sync_cb;
+    ble_hs_cfg.sync_cb = on_host_sync;
     return xTaskCreate(worker, "ble_remote", 6144, nullptr, 4, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
