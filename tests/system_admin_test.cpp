@@ -455,6 +455,48 @@ void read_failure() {
     CHECK(!system.control.configuration_snapshot() && stages() == 0 && commits() == 0 && system.events.empty());
 }
 
+// Recovery applies once startup has given up on the saved configuration and
+// this image is confirmed. Until then the previous image may return and still
+// read the record. A loaded or deferred configuration needs no recovery.
+void recovery() {
+    for (bool readable : {true, false}) {
+        System system;
+        system.pending_image = true;
+        system.healthy = false;
+        if (!readable) {
+            system.save(direct_configuration());
+            system.read_error = ESP_FAIL;
+        }
+        CHECK((web_admin::load_configuration(system.control) == ESP_OK) == readable);
+        if (!readable) CHECK(web_admin::load_configuration(system.control, true) == ESP_OK);
+        CHECK(web_admin::configuration_is_passive() && !web_admin::configuration_needs_recovery());
+        system.healthy = true;
+        CHECK(web_admin::configuration_is_passive() && web_admin::configuration_needs_recovery() == !readable);
+    }
+    System system;
+    system.save(direct_configuration());
+    system.boot();
+    CHECK(!web_admin::configuration_needs_recovery());
+    system.status.authority_ready = false;
+    CHECK(web_admin::configuration_is_passive() && !web_admin::configuration_needs_recovery());
+}
+
+// Without a published configuration, the editor names that as the reason. It
+// is the page's only sign that this main needs recovery.
+void editor_unavailable() {
+    System system;
+    system.save(direct_configuration());
+    CHECK(web_admin::load_configuration(system.control, true) == ESP_OK);
+    for (const char *path : {"/api/activity-editor", "/api/activity-editor/status"}) {
+        HttpRequest req(HTTP_GET, path);
+        esp_err_t result = ESP_FAIL;
+        CHECK(web_admin::activity_editor_request(system.control, &req, path, result));
+        CHECK(req.response->status == "409 Conflict");
+        CHECK(req.response->body == "{\"code\":\"configuration_unavailable\","
+                                    "\"error\":\"Amity could not read its saved configuration.\"}");
+    }
+}
+
 // Only the original main loads the active configuration: a record that names
 // another controller is refused, even on an Amity it lists, and nothing is
 // published.
@@ -1373,6 +1415,8 @@ int main(int argc, char **argv) {
                                {"reservation-failure", reservation_failure},
                                {"commit-failure", commit_failure},
                                {"read-failure", read_failure},
+                               {"recovery", recovery},
+                               {"editor-unavailable", editor_unavailable},
                                {"foreign-controller", foreign_controller},
                                {"deferred-load", deferred_load},
                                {"passive-states", passive_states},

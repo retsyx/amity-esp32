@@ -65,7 +65,7 @@ elseif(AMITY_TEST_TIER STREQUAL sdk)
         SCENARIOS ready public-boundary setup-status disabled asset-headers asset-revalidation member prepared
             recovery_required unclaimed awaiting_setup stop-before-start live-stop stop-error redirect-error
             redirect-stop-error both-stop-errors route-error firmware-unauthenticated firmware-get
-            firmware-upload remotes-read remotes-pair remotes-unpair sanity strict)
+            firmware-upload factory-reset remotes-read remotes-pair remotes-unpair sanity strict)
     set_tests_properties(web_admin_test.strict PROPERTIES
         PASS_REGULAR_EXPRESSION "seam device_settings::reset_pending was called without a behaviour")
     unset(web_admin_qr_code)

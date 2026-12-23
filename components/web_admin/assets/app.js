@@ -16,6 +16,9 @@ const $=id=>document.getElementById(id);
 function setText(element,text){if(element.textContent!==text)element.textContent=text;}
 function replaceChanged(container,...nodes){if(nodes.length!==container.childNodes.length||nodes.some((node,index)=>!node.isEqualNode(container.childNodes[index])))container.replaceChildren(...nodes);}
 let token=sessionStorage.getItem('amityToken')||'',config={version:1,activities:[]},state={},polling=false,dirty=false,saving=false,persistedActivities='[]',savedActivities=[],scanPending=false,scanAfter=null,scanGeneration=null,recommendations=[],pairingPending=false,matterRemovalPending=false,remotePending=false,remoteState={},savedActivityEntries=new Map(),editingActivity=null,activityActionPending=false,standbyFrom=null;
+// Amity runs without a configuration when it cannot read the saved one. Only
+// the page's recovery controls work then.
+let configurationUnreadable=false;
 let firmwareUpdating=false,firmwareWaitRunning=false,firmwareUpdateRecord=null;
 let hostnameReconnect=null;
 let homekitPending=false,homekitPolling=false,homekitState={};
@@ -67,7 +70,7 @@ async function request(path,data,raw=false,signal){
  if(signal)options.signal=signal;
  let response;try{response=await fetch('/api/'+path,options);}catch(error){if(error instanceof TypeError)transportErrors.add(error);throw error;}
  if(response.status===401&&path!=='login'){if(!firmwareUpdating&&!hostnameReconnect){await showWelcome();if(!hostnameReconnect)message('');}throw Object.assign(Error(),{silent:true});}
- if(!response.ok){let e=await response.json().catch(()=>({error:'Request failed'}));const error=Error(e.error||e.message||'Request failed');error.status=response.status;error.retryAfter=Math.max(0,Math.min(60,Number(response.headers.get('Retry-After'))||0));throw error;}
+ if(!response.ok){let e=await response.json().catch(()=>({error:'Request failed'}));const error=Error(e.error||e.message||'Request failed');error.status=response.status;error.code=e.code;error.retryAfter=Math.max(0,Math.min(60,Number(response.headers.get('Retry-After'))||0));throw error;}
  return raw?response:readResponseJSON(response);
 }
 function run(action){return async event=>{try{await action(event);}catch(e){reportError(e);}};}
@@ -437,7 +440,7 @@ function renderDiagnostics(){
  const remote=(r,label)=>r.connected&&!r.unpairing?fields(label,r.rssi,r.battery>=0&&r.battery+'% battery',r.charging===true&&'Charging'):label+' · '+(r.unpairing?'Unpairing':(r.connecting?'Connecting':r.last_error?`Connection failed (error ${r.last_error})`:r.waiting?'Waiting for remote':'Disconnected')+(r.battery>=0?' · '+r.battery+'% battery':''));
  const signal=(rssi,channel,network)=>fields(network,rssi,'channel '+channel);
  const peers=peerSignals.map(peer=>[peer.name+' Wi-Fi ',peer.rssi===undefined?'unavailable':signal(peer.rssi,peer.channel)]);
- const rows=[['Firmware ',String(state.version)],['Wi-Fi ',state.wifi_connected?signal(state.wifi_rssi,state.wifi_channel,state.wifi_ssid):'disconnected'],...peers,...(remotes.length?remotes.map((r,index)=>['Remote ',remote(r,labels[index])]):[['Remote ','Not paired']])],diagnostics=$('diagnostics');
+ const rows=[['Firmware ',String(state.version)],...(state.wifi_connected===undefined?[]:[['Wi-Fi ',state.wifi_connected?signal(state.wifi_rssi,state.wifi_channel,state.wifi_ssid):'disconnected']]),...peers,...(remotes.length?remotes.map((r,index)=>['Remote ',remote(r,labels[index])]):[['Remote ','Not paired']])],diagnostics=$('diagnostics');
  const layout=rows.map(([label,value])=>label+(Array.isArray(value)?'\t':'')).join('\n');
  if(diagnostics.dataset.layout!==layout){diagnostics.replaceChildren();for(const [label,value] of rows){const term=document.createElement('dt'),entry=document.createElement('dd');term.textContent=label;if(Array.isArray(value)){entry.className='diagnostic-fields';entry.append(...value.map(()=>document.createElement('span')));}diagnostics.append(term,entry);}diagnostics.dataset.layout=layout;}
  rows.forEach(([,value],index)=>{const entry=diagnostics.children[index*2+1];for(const [target,text] of Array.isArray(value)?value.map((text,cell)=>[entry.children[cell],text]):[[entry,value]])if(target.textContent!==text)target.textContent=text;});
@@ -542,6 +545,7 @@ async function refreshHomekit(){
  homekitPolling=true;try{const state=await request('homekit');if(token&&!firmwareUpdating)renderHomekit(state);}finally{homekitPolling=false;}
 }
 async function refresh(){if(!token||polling||firmwareUpdating||hostnameReconnect)return;polling=true;try{
+ if(configurationUnreadable){renderRemotes(await request('remotes'));return true;}
  const latest=await readStatus();if(firmwareUpdating||hostnameReconnect)return;
  state=latest;if(state.activity_error!==reportedActivityError){reportedActivityError=state.activity_error;if(state.activity_error)message(state.activity_error,true);}renderHostname(state.hostname);
  // HDMI startup failures last until restart; keep them on the Activities tab.
@@ -570,12 +574,22 @@ async function poll(){
  const revision=messageRevision;
  try{if(await refresh()){pollFailure=null;if(networkMessageRevision===messageRevision)message('');}}
  catch(error){
+  if(error.code==='configuration_unavailable')return; // enter() shows this one.
   if(!transportErrors.has(error)){if(error.message!==pollFailure){pollFailure=error.message;reportError(error);}return;}
   if(pollFailure===transportFailure||firmwareUpdating||hostnameReconnect||error.silent||messageRevision!==revision||(errorShown()&&networkMessageRevision!==messageRevision))return;
   pollFailure=transportFailure;message('Connection interrupted. Reconnecting…',true);networkMessageRevision=messageRevision;
  }
 }
-async function enter(){state={};standbyFrom=null;config=await readActivities();rememberSaved();markDirty();scanPending=false;scanAfter=null;scanGeneration=null;recommendations=[];renderRecommendations();$('devices').hidden=true;$('onboarding').hidden=true;$('login').hidden=true;$('admin').hidden=false;$('logout').hidden=false;selectTab('activities');renderActivities();await refresh();await window.amityInterface?.open();}
+async function enter(){
+ state={};standbyFrom=null;configurationUnreadable=false;
+ try{config=await readActivities();}
+ catch(error){
+  if(error.code!=='configuration_unavailable')throw error;
+  configurationUnreadable=true;config={version:1,activities:[]};state={version:(await request('setup')).version};
+ }
+ $('configurationError').hidden=!configurationUnreadable;document.querySelectorAll('[data-needs-configuration]').forEach(e=>{e.hidden=configurationUnreadable;});
+ rememberSaved();markDirty();scanPending=false;scanAfter=null;scanGeneration=null;recommendations=[];renderRecommendations();$('devices').hidden=true;$('onboarding').hidden=true;$('login').hidden=true;$('admin').hidden=false;$('logout').hidden=false;selectTab(configurationUnreadable?'advanced':'activities');renderActivities();await refresh();await window.amityInterface?.open();
+}
 async function showWelcome(){
  if(firmwareUpdating||hostnameReconnect)return;
  const setup=await request('setup');if(hostnameReconnect)return;renderHostname(setup.hostname);showLogin();
@@ -823,7 +837,7 @@ $('firmware').addEventListener('change',run(async e=>{
  const input=e.target,file=input.files[0];if(!file)return;
  const progress=$('uploadProgress');input.disabled=true;progress.hidden=true;progress.value=0;
  try{
-  const image=await firmwareImage(file),version=image.version,current=(await readStatus()).version,comparison=compareFirmwareVersions(version,current);
+  const image=await firmwareImage(file),version=image.version,current=(await request('setup')).version,comparison=compareFirmwareVersions(version,current);
   const warning=comparison===null?
    `The selected firmware version (${version||'unknown'}) cannot be compared with the running version (${current}). It may be a downgrade. Downgrading is not supported. Continue at your own risk?`:
    comparison<0?`You are installing version ${version} over version ${current}. Downgrading is not supported. Continue at your own risk?`:
@@ -832,7 +846,7 @@ $('firmware').addEventListener('change',run(async e=>{
   const health=await request('setup');
   if(!validFirmwareHealth(health))throw Error('Could not read Amity’s boot status. Reload and try again.');
   if(health.update_manifest_required&&!image.release)throw Error('Choose amity-update.bin, which includes the release information.');
-  const system=window.amityInterface?.enabled?await request('system'):null,deviceNames={};
+  const system=window.amityInterface?.enabled||configurationUnreadable?await request('system'):null,deviceNames={};
   if(system?.octopus_id)deviceNames[system.octopus_id]=system.hostname||'Main Amity';
   for(const device of [...(system?.membership?.peers||[]),...(system?.named_devices||[])])if(device.hostname)deviceNames[device.octopus_id]=device.hostname;
   const record={version,imageIdentity:image.imageIdentity,deviceNames,previousBootId:health.boot_id,startedAt:Date.now(),phase:'uploading',updatePhase:'distributing'};

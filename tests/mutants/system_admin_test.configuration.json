@@ -23,6 +23,27 @@
       "replace": "bool configuration_is_passive(){ return true;"
     },
     {
+      "id": "recovery-while-image-pending",
+      "check": "factory reset waits until the running image is confirmed",
+      "file": "components/web_admin/system_admin.cpp",
+      "find": "return configuration_passive&&control&&!control->configuration_snapshot()&&system_services::firmware_ready();",
+      "replace": "return configuration_passive&&control&&!control->configuration_snapshot();"
+    },
+    {
+      "id": "recovery-with-published-configuration",
+      "check": "a deferred configuration needs no recovery",
+      "file": "components/web_admin/system_admin.cpp",
+      "find": "return configuration_passive&&control&&!control->configuration_snapshot()&&system_services::firmware_ready();",
+      "replace": "return configuration_passive&&control&&system_services::firmware_ready();"
+    },
+    {
+      "id": "recovery-never",
+      "check": "an unreadable configuration can be recovered",
+      "file": "components/web_admin/system_admin.cpp",
+      "find": "return configuration_passive&&control&&!control->configuration_snapshot()&&system_services::firmware_ready();",
+      "replace": "return false;"
+    },
+    {
       "id": "stub-load_configuration-fail",
       "check": "stub: early return from load_configuration()",
       "file": "components/web_admin/system_admin.cpp",

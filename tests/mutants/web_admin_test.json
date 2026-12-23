@@ -518,6 +518,27 @@
       "file": "components/web_admin/web_admin.cpp",
       "find": "&&path!=\"/api/firmware\"",
       "replace": ""
+    },
+    {
+      "id": "factory-reset-while-passive",
+      "check": "factory reset stays refused while startup or an update is unfinished",
+      "file": "components/web_admin/web_admin.cpp",
+      "find": "!(path==\"/api/factory-reset\"&&configuration_needs_recovery())",
+      "replace": "path!=\"/api/factory-reset\""
+    },
+    {
+      "id": "factory-reset-blocked-in-recovery",
+      "check": "an unreadable configuration can be cleared from the page",
+      "file": "components/web_admin/web_admin.cpp",
+      "find": "!(path==\"/api/factory-reset\"&&configuration_needs_recovery())",
+      "replace": "true"
+    },
+    {
+      "id": "every-change-in-recovery",
+      "check": "recovery accepts no change but factory reset",
+      "file": "components/web_admin/web_admin.cpp",
+      "find": "!(path==\"/api/factory-reset\"&&configuration_needs_recovery())",
+      "replace": "!configuration_needs_recovery()"
     }
   ]
 }

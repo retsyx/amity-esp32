@@ -143,8 +143,8 @@ void complete() {
                 &HubService::owned_snapshots, &HubService::fence_owned, &HubService::discover_owned,
                 &HubService::executing_configuration_revision) == 41);
     CHECK(seams(&web_admin::load_configuration, &web_admin::configuration_is_passive,
-                &web_admin::finish_configuration_activation, &web_admin::admin_request,
-                &web_admin::activity_editor_request) == 5);
+                &web_admin::configuration_needs_recovery, &web_admin::finish_configuration_activation,
+                &web_admin::admin_request, &web_admin::activity_editor_request) == 6);
     CHECK(seams(&amity_matter_set_controller_enabled, &amity_matter_start, &amity_matter_controller_enrollment_complete,
                 &amity_matter_update_state, &amity_matter_flush_state, &amity_matter_update_remote,
                 &amity_matter_get_status, &amity_matter_open_commissioning, &amity_matter_close_commissioning,

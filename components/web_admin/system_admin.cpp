@@ -275,6 +275,7 @@ esp_err_t snapshot(httpd_req_t* req){
 }
 
 bool configuration_is_passive(){const auto membership=amity::consortium::runtime_status();return configuration_passive||!membership.coordinator||!membership.authority_ready;}
+bool configuration_needs_recovery(){return configuration_passive&&control&&!control->configuration_snapshot()&&system_services::firmware_ready();}
 esp_err_t load_configuration(amity::SystemControl& service,bool defer_configuration){
     control=&service;std::string message;
     configuration_passive=defer_configuration;

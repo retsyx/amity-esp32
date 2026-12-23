@@ -540,6 +540,34 @@ void firmware_upload() {
                                                            "web_admin::configuration_is_passive"}));
 }
 
+// While configuration is passive, factory reset is accepted only when the saved
+// configuration needs recovery. Other changes stay refused.
+void factory_reset() {
+    serve();
+    amity_seam::install<&device_settings::schedule_factory_reset>([] { return ESP_OK; });
+    amity_seam::install<static_cast<void (*)()>(&system_services::reboot_later)>([] {});
+    const auto post = [](const char *path) {
+        amity_seam::clear_calls();
+        HttpRequest request(HTTP_POST, path, "{\"confirm\":true}");
+        request.socket = 7;
+        const auto result = web_admin::api(&request);
+        const bool reset = amity_seam::count("device_settings::schedule_factory_reset") == 1;
+        CHECK(reset == (amity_seam::count("system_services::reboot_later") == 1));
+        CHECK(reset ? result == ESP_OK && answered(request, "200 OK", "{\"rebooting\":true}")
+                    : result == ESP_FAIL && rejected(request, "403 Forbidden") && request.receive_calls == 0);
+        return reset;
+    };
+    authenticated_requests(false);
+    CHECK(post("/api/factory-reset"));
+    authenticated_requests(true);
+    for (bool recovery : {false, true}) {
+        amity_seam::install<&web_admin::configuration_needs_recovery>([recovery] { return recovery; });
+        CHECK(post("/api/factory-reset") == recovery);
+        for (const char *change : {"/api/remotes/unpair", "/api/matter/close", "/api/homekit/remove", "/api/activity-editor"})
+            CHECK(!post(change));
+    }
+}
+
 // A paired remote as ble_remote_get_status reports it.
 ble_remote_paired_t paired_remote(std::initializer_list<uint8_t> address, const char *name) {
     ble_remote_paired_t remote{};
@@ -776,6 +804,7 @@ int main(int argc, char **argv) {
                             {"firmware-unauthenticated", firmware_unauthenticated},
                             {"firmware-get", firmware_get},
                             {"firmware-upload", firmware_upload},
+                            {"factory-reset", factory_reset},
                             {"remotes-read", remotes_read},
                             {"remotes-pair", remotes_pair},
                             {"remotes-unpair", remotes_unpair},

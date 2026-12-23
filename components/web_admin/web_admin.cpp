@@ -183,7 +183,8 @@ esp_err_t api(httpd_req_t *req) {
     }
     if(!web::authenticated(req))return web::error(req,"Login required","401 Unauthorized");
     if(device_settings::reset_pending())return web::error(req,"Factory reset is pending. Restarting.","503 Service Unavailable");
-    if(configuration_is_passive()&&req->method==HTTP_POST&&path!="/api/logout"&&path!="/api/password"&&path!="/api/firmware"&&path!="/api/reboot")
+    if(configuration_is_passive()&&req->method==HTTP_POST&&path!="/api/logout"&&path!="/api/password"&&path!="/api/firmware"&&path!="/api/reboot"&&
+       !(path=="/api/factory-reset"&&configuration_needs_recovery()))
         return web::error(req,"Changes are unavailable while Amity is starting or updating. Try again shortly.","403 Forbidden");
     esp_err_t administration_result=ESP_OK;if(activity_editor_request(*hub,req,path,administration_result))return administration_result;
     if(admin_request(req,path,administration_result))return administration_result;

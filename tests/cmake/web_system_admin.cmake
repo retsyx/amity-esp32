@@ -46,7 +46,7 @@ if(AMITY_TEST_TIER STREQUAL sdk)
         REGISTRY
         SCENARIOS error-response rejection-before-body retained retained-pending-image
             initial-configuration pending-image pending-image-healthy pending-initial-healthy reservation-failure
-            commit-failure read-failure foreign-controller deferred-load passive-states config-read config-unavailable
+            commit-failure read-failure recovery editor-unavailable foreign-controller deferred-load passive-states config-read config-unavailable
             admission-contract admission-start admission-completes admission-wrong-name admission-scan-change
             admission-failure admission-status scan-refusals removal-review removal-reservation-failure
             removal-update-required removal-marker-failure removal-success removal-forget-failure removal-saved-only
