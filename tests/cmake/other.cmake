@@ -99,10 +99,11 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/source_theft_wire_test.cpp"
         INCLUDES ${hub_includes}
         LIBS amity_model
-        SCENARIOS one-theft repeated-theft two-thieves adapters-without-names source-heard-twice display-is-the-switch
+        SCENARIOS one-theft repeated-theft two-thieves adapters-without-ids source-heard-twice display-is-the-switch
             switch-ahead-of-an-adapter same-name-on-another-wire display-shows-something-else
             displays-on-one-receiver adapter-takes-over-an-address two-players-on-one-input receiver-announces-itself
-            receiver-announces-its-power-on receiver-announces-itself-in-a-scan request-from-the-last-activity everything-answers-the-switch
+            receiver-announces-its-power-on receiver-announces-itself-in-a-scan amities-named-like-equipment
+            scan-with-such-names request-from-the-last-activity everything-answers-the-switch
             display-behind-the-adapter-opens-its-menu
             switch-box-announces-itself display-on-the-receivers-line player-with-something-behind-it during-a-start
             quick-second-choice second-choice-for-another-amity second-choice-of-three-amities during-a-scan while-off
@@ -136,7 +137,10 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/osd_name_test.cpp"
         INCLUDES ${hub_includes}
         LIBS amity_model
-        SCENARIOS each-amity-has-its-own every-adapter-has-it display-falls-quiet only-exact-names)
+        SCENARIOS its-hostname every-adapter-has-it renamed-while-running becomes-the-main display-falls-quiet asked-before-the-name not-known-yet
+            silent-in-a-scan address-of-an-amity-that-left no-amity-replaces-another device-with-the-name-of-an-amity theft-waits-for-the-vendor-id
+            announced-while-off request-before-the-vendor-id answer-before-the-vendor-id switch-told-before-the-vendor-id
+            address-waits-for-the-vendor-id activity-with-such-a-device reported-by-another-amity)
     target_compile_options(osd_name_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(adapter_address_test
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/adapter_address_test.cpp"

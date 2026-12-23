@@ -139,6 +139,7 @@ struct Transport : amity::Transport {
 static void device(amity::Hub &hub, amity::BusSide side, uint8_t address, uint16_t pa, uint8_t type, const char *name) {
     hub.discovered(side, address);
     hub.receive(side, frame({static_cast<uint8_t>((address << 4) | 15), 0x84, static_cast<uint8_t>(pa >> 8), static_cast<uint8_t>(pa), type}));
+    hub.receive(side, frame({static_cast<uint8_t>((address << 4) | 15), 0x87, 0, 0, 0x10}));
     auto f = frame({static_cast<uint8_t>((address << 4) | (side == amity::BusSide::Front ? 4 : 0)), 0x47});
     for (const char *p = name; *p && f.size < 16; ++p) f.data[f.size++] = *p;
     hub.receive(side, f);
@@ -168,7 +169,7 @@ static void hub_tests() {
     assert(t.sent.size()==3);
     assert((t.sent[0].bytes==std::vector<uint8_t>{0xa6,6,0x10,0,0}));
     assert((t.sent[1].bytes==std::vector<uint8_t>{0x84,0x10,0,4}));
-    assert((t.sent[2].bytes==std::vector<uint8_t>{0x87,0,0,0}));
+    assert((t.sent[2].bytes==std::vector<uint8_t>{0x87,0xa2,0x17,0x01}));
     device(h,F,0,0,0,"Screen");device(h,B,4,0x1500,4,"Apple TV");
     device(h,B,11,0x1400,4,"PS5");device(h,B,5,0x1000,5,"AVR");
     context(h,"PS5","AVR","Screen");t.sent.clear();
@@ -237,14 +238,14 @@ static void discovery_tests() {
     // A selected source reconnects at another logical and physical address.
     // Its late OSD reply must replace the old name and restore the new route.
     t.sent.clear();
-    h.receive(B, frame({0xbf, 0x84, 0x30, 0, 4}));
+    h.receive(B, frame({0xbf, 0x84, 0x30, 0, 4})); h.receive(B, frame({0xbf, 0x87, 0, 0, 0x10}));
     assert(!t.contains(B, 15, {0x86, 0x30, 0}));
     h.receive(B, frame({0xb0, 0x47, 'S', 'o', 'u', 'r', 'c', 'e'}));
     assert(t.contains(B, 15, {0x86, 0x30, 0}));
     assert(observe(h).devices.size() == 2);
     t.sent.clear(); press(h,0); assert(t.contains(B, 11, {0x44, 0}));
     // The opposite metadata reply order must never route to unknown PA ffff.
-    h.discovered(B, 4);
+    h.discovered(B, 4); h.receive(B, frame({0x4f, 0x87, 0, 0, 0x10}));
     t.sent.clear(); h.receive(B, frame({0x40, 0x47, 'S', 'o', 'u', 'r', 'c', 'e'}));
     assert(!t.contains(B, 15, {0x86, 0xff, 0xff}));
     h.receive(B, frame({0x4f, 0x84, 0x40, 0, 4}));
@@ -270,7 +271,7 @@ static void finishing_a_scan_starts_no_other_scan() {
     // The route follows it when the sweep ends, still without another scan.
     device(h, B, 4, 0x1000, 4, "Source"); t.sent.clear(); t.scans.clear();
     h.begin_discovery(1);
-    h.receive(B, frame({0x8f, 0x84, 0x20, 0, 4})); h.receive(B, frame({0x80, 0x47, 'S', 'o', 'u', 'r', 'c', 'e'}));
+    h.receive(B, frame({0x8f, 0x84, 0x20, 0, 4})); h.receive(B, frame({0x8f, 0x87, 0, 0, 0x10})); h.receive(B, frame({0x80, 0x47, 'S', 'o', 'u', 'r', 'c', 'e'}));
     assert(!t.contains(B, 15, {0x86, 0x20, 0}));
     device(h, F, 0, 0, 0, "Screen"); h.finish_discovery();
     assert(t.contains(B, 15, {0x86, 0x20, 0}) && t.scans.empty());

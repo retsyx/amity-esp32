@@ -138,7 +138,7 @@ bool activity_editor_request(amity::SystemControl& control,httpd_req_t* req,cons
         op.kind="scan";op.stage="complete";
     }else if(path==std::string(prefix)+"/components"){
         ae::ComponentSubmission submission;cs::Configuration candidate;m::ComponentId component;std::string error;
-        if(!ae::parse_component_submission(root.get(),*config,submission,error)||!ae::add_component(*config,submission,component_owners,[](uint8_t* data,size_t size){esp_fill_random(data,size);return true;},candidate,component,error)){result=reject(req,error,"400 Bad Request");return true;}
+        if(!ae::parse_component_submission(root.get(),*config,submission,error)||!ae::add_component(*config,submission,component_owners,[](uint8_t* data,size_t size){esp_fill_random(data,size);return true;},candidate,component,error,observations(control))){result=reject(req,error,"400 Bad Request");return true;}
         op.component_id=component;op.kind="config";
         if(candidate.components.size()==config->components.size()){op.stage="applied";}
         else {if(amity::activate_distributed_configuration(std::move(candidate),config->revisions(),op.id)!=ESP_OK){result=reject(req,"The component could not be saved");return true;}op.stage="configuring";}

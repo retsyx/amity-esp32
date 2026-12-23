@@ -188,7 +188,7 @@ static void two_rooms(){
 // What the adapters report decides alone. Adapter n saved its own TV and uses
 // it in activity n. This tells which other names the main takes for that TV.
 struct Heard {uint8_t address;uint16_t physical;bool amity=true;};
-struct Reported {uint8_t address;uint16_t physical;std::vector<Heard> hears;const char* tv="TV";const char* at_five="";};
+struct Reported {uint8_t address;uint16_t physical;std::vector<Heard> hears;const char* tv="TV";const char* at_five="";uint32_t vendor=1;};
 static std::vector<size_t> also_named(const std::vector<Reported>& adapters,size_t activity){
     lines.clear();random_source.seed(1);fixture_time=last_low=1000000;starting_board=0;
     amity::HubService hub;const auto me=identity<m::OctopusId>('2');hub.set_system_identity(group,me);hub.set_boot_identity(identity<m::BootId>('4'));
@@ -202,7 +202,7 @@ static std::vector<size_t> also_named(const std::vector<Reported>& adapters,size
         report.front_address=adapter.address;report.front_physical_address=adapter.physical;report.back_address=0;
         for(const auto& heard:adapter.hears)report.neighbors.push_back({m::Side::front,heard.address,heard.physical,heard.amity});
         report.devices.push_back({m::Side::front,adapter.tv,0,0,0,1,true});
-        if(*adapter.at_five)report.devices.push_back({m::Side::front,adapter.at_five,5,5,0x3000,1,true});
+        if(*adapter.at_five)report.devices.push_back({m::Side::front,adapter.at_five,5,5,0x3000,adapter.vendor,true});
         CHECK(hub.update_owned_snapshot(report));owners.push_back(report.owner);
         names.push_back({key,{{group,report.owner,0,m::Side::front},adapter.tv}});
         activities.push_back({key,key,"","","",0});activities.back().activity_id=fixture_local::id<m::ActivityId>(100+n);
@@ -233,13 +233,13 @@ static void what_shows_one_wire(){
     CHECK(either_way({first,second,{8,0x2000,{}}},{1},{0}));
     CHECK(either_way({first,second,{11,0x3000,{{4,0x1000}}}},{1},{0}));
     // Different names for one address are two wires. "TV" is only assumed.
-    const auto called=[](Reported report,const char* tv,const char* at_five=""){report.tv=tv;report.at_five=at_five;return report;};
+    const auto called=[](Reported report,const char* tv,const char* at_five="",uint32_t vendor=1){report.tv=tv;report.at_five=at_five;report.vendor=vendor;return report;};
     CHECK(either_way({called(first,"Bravia"),called(second,"LG TV")},{},{}));
     CHECK(either_way({called(first,"Bravia"),called(second,"TV")},{1},{0}));
     CHECK(either_way({called(first,"TV","Soundbar"),called(second,"TV","Receiver")},{},{}));
     CHECK(either_way({called(first,"TV","Soundbar"),called(second,"TV","Soundbar")},{1},{0}));
     // An adapter's own address can still be remembered as another device's.
-    CHECK(either_way({called(first,"TV","Soundbar"),called(second,"TV","amity2")},{1},{0}));
+    CHECK(either_way({called(first,"TV","Soundbar"),called(second,"TV","den",m::added_amity_vendor_id)},{1},{0}));
 }
 static void identical_receivers(){
     std::vector<Line> wired(4);

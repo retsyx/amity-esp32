@@ -180,6 +180,7 @@ struct Board {
     config_store::ConfigurationSnapshot configuration;
     amity::Snapshot snapshot;
     std::string hostname = "amity-test";
+    std::function<std::string()> osd_name;
     // Matter: fabrics, commissioning evidence and the commissioning window.
     esp_err_t matter_start = ESP_OK;
     unsigned fabrics = 0;
@@ -419,9 +420,10 @@ void install_boot() {
                                                         model::OctopusId local) {
         CHECK(group == consortium && local == octopus);
     });
-    install<&amity::HubService::set_osd_name>([](amity::HubService &, std::string name) {
-        CHECK(name == board.startup.osd_name);
+    install<&amity::HubService::set_osd_name>([](amity::HubService &, std::function<std::string()> name) {
+        board.osd_name = std::move(name);
     });
+    install<&device_settings::hostname_settings>([] { return device_settings::HostnameSettings{1, board.hostname}; });
     install<&amity::HubService::set_coordinator_authority>([](amity::HubService &, bool enabled) {
         board.authority.push_back(enabled);
     });
@@ -683,7 +685,6 @@ void install_retirement() {
 void member() {
     board.startup.role = RuntimeStartup::member;
     board.startup.consortium_id = consortium;
-    board.startup.osd_name = "amity2";
     board.status.member = true;
     board.status.phase = "member";
     board.setup_eligible = false;
@@ -730,6 +731,10 @@ void check_boot() {
                    "amity::consortium::runtime_start", "esp_event_handler_register", "amity::HubService::on_change",
                    "system_services::confirm_firmware", "web_admin::finish_configuration_activation"}));
     CHECK(count("system_services::rollback_unconfirmed_firmware") == 0);
+    // The CEC name is the hostname, also after a change of it.
+    CHECK(board.osd_name() == board.hostname);
+    board.hostname = "den";
+    CHECK(board.osd_name() == "den");
     // The hostname handler and the coordinator authority are in place before
     // Matter starts networking.
     CHECK(ordered({"device_settings::set_hostname_handler", "amity_matter_start"}));

@@ -33,7 +33,8 @@ std::vector<ComponentOwner> component_owners(const config_store::Configuration&,
     const std::vector<m::OctopusId>& enrolled,const OwnerCapacities& = {});
 bool parse_component_submission(const cJSON*,const config_store::Configuration&,ComponentSubmission&,std::string& error);
 bool add_component(const config_store::Configuration&,const ComponentSubmission&,const std::vector<ComponentOwner>&,
-    const std::function<bool(uint8_t*,size_t)>&,config_store::Configuration&,m::ComponentId&,std::string& error);
+    const std::function<bool(uint8_t*,size_t)>&,config_store::Configuration&,m::ComponentId&,std::string& error,
+    const std::vector<m::CecObservation>& = {});
 bool parse_submission(const std::string&,const config_store::Configuration&,Submission&,std::string& error);
 bool parse_restore_request(const cJSON*,const config_store::Configuration&,m::BootId current_boot,
     config_store::Configuration& backup,std::string& error);

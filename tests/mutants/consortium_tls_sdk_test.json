@@ -918,8 +918,8 @@
       "id": "group-peer-active-flipped",
       "check": "a peer keeps its active flag",
       "file": "components/consortium/credentials.cpp",
-      "find": "\"\\\",\\\"active\\\":\"+(p.active?\"true\":\"false\")+(p.osd_name.empty()",
-      "replace": "\"\\\",\\\"active\\\":\"+(p.active?\"false\":\"true\")+(p.osd_name.empty()"
+      "find": "\"\\\",\\\"active\\\":\"+(p.active?\"true\":\"false\")+\"}\";",
+      "replace": "\"\\\",\\\"active\\\":\"+(p.active?\"false\":\"true\")+\"}\";"
     }
   ]
 }

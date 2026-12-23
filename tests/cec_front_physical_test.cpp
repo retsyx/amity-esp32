@@ -18,6 +18,16 @@ static cec::Frame physical_report(uint8_t source, uint16_t physical, uint8_t typ
     return frame;
 }
 
+// A device tells the maker's ID along with its address, unlike an Amity.
+static cec::Frame maker_report(uint8_t source) {
+    return {{static_cast<uint8_t>(source << 4 | 15), 0x87, 0, 0, 0x10}, 5};
+}
+
+static void report(amity::Hub &hub, uint8_t source, uint16_t physical) {
+    hub.receive(BusSide::Back, physical_report(source, physical));
+    hub.receive(BusSide::Back, maker_report(source));
+}
+
 static cec::Frame physical_query(uint8_t destination) {
     cec::Frame frame;
     frame.size = 2; frame.data[0] = destination; frame.data[1] = 0x83;
@@ -55,7 +65,7 @@ static void core_selection() {
 
         hub.begin_discovery();
         uint8_t logical = 5;
-        for (const auto physical : addresses) hub.receive(BusSide::Back, physical_report(logical++, physical));
+        for (const auto physical : addresses) report(hub, logical++, physical);
         // Front topology cannot influence the isolated back-side inference.
         hub.receive(BusSide::Front, physical_report(0, 0x1000, 0));
         hub.determine_front_physical_address(0x5000);
@@ -84,23 +94,23 @@ static void core_selection() {
         hub.begin_discovery();
         hub.discovered(BusSide::Back, 5); // Poll ACK without a Report Physical Address.
         uint8_t logical = 6;
-        for (auto physical : reports) hub.receive(BusSide::Back, physical_report(logical++, physical));
+        for (auto physical : reports) report(hub, logical++, physical);
         hub.determine_front_physical_address(0x4000); hub.finish_discovery();
         assert(fixture_observe(hub).front_physical_address == 0x4000);
         // The fallback stands in only until a device reports. That address
         // then stays, like one from the first scan.
         for (const uint16_t later : {0x1000, 0x3000}) {
-            hub.begin_discovery(); hub.receive(BusSide::Back, physical_report(5 + (later >> 12), later));
+            hub.begin_discovery(); report(hub, 5 + (later >> 12), later);
             hub.determine_front_physical_address(0x5000); hub.finish_discovery();
             assert(fixture_observe(hub).front_physical_address == 0x1000);
         }
     }
     // Invalid low values must also be rejected when valid candidates exist.
     Capture wire; amity::Hub hub(wire); hub.set_addresses(4, 0, 0xffff); hub.begin_discovery();
-    hub.receive(BusSide::Back, physical_report(4, 0x0100));
-    hub.receive(BusSide::Back, physical_report(5, 0));
-    hub.receive(BusSide::Back, physical_report(8, 0xffff));
-    hub.receive(BusSide::Back, physical_report(9, 0x3100));
+    report(hub, 4, 0x0100);
+    report(hub, 5, 0);
+    report(hub, 8, 0xffff);
+    report(hub, 9, 0x3100);
     hub.determine_front_physical_address(0x5000);
     assert(fixture_observe(hub).front_physical_address == 0x3100);
 
@@ -112,9 +122,9 @@ static void core_selection() {
     duplicate.set_addresses(4, 0, 0xffff); duplicate.begin_discovery();
     cec::Frame name; name.size = 6; name.data[1] = 0x47;
     std::copy_n("Same", 4, name.data + 2);
-    duplicate.receive(BusSide::Back, physical_report(5, 0x1200));
+    report(duplicate, 5, 0x1200);
     name.data[0] = 0x50; duplicate.receive(BusSide::Back, name);
-    duplicate.receive(BusSide::Back, physical_report(8, 0x2000));
+    report(duplicate, 8, 0x2000);
     name.data[0] = 0x80; duplicate.receive(BusSide::Back, name);
     duplicate.determine_front_physical_address(0x5000); duplicate.finish_discovery();
     const auto deduplicated = fixture_observe(duplicate);
@@ -135,7 +145,7 @@ static void live_default_selection() {
 
     // The first address reported replaces a default, a saved one too, and
     // takes precedence over the next one saved.
-    fallback.begin_discovery(); fallback.receive(BusSide::Back, physical_report(5, 0x3000));
+    fallback.begin_discovery(); report(fallback, 5, 0x3000);
     fallback.determine_front_physical_address(0x2000); fallback.finish_discovery();
     assert(fallback.detected_front_physical_address() == 0x3000);
     assert(fixture_observe(fallback).front_physical_address == 0x3000);
@@ -143,13 +153,13 @@ static void live_default_selection() {
     assert(fixture_observe(fallback).front_physical_address == 0x3000);
     // Scanning then updates the optional observation without changing
     // selection. An explicit default save selects that scanned address first.
-    fallback.begin_discovery(); fallback.receive(BusSide::Back, physical_report(8, 0x2000));
+    fallback.begin_discovery(); report(fallback, 8, 0x2000);
     fallback.determine_front_physical_address(0x2000); fallback.finish_discovery();
     assert(fallback.detected_front_physical_address() == 0x2000);
     assert(fixture_observe(fallback).front_physical_address == 0x3000);
     assert(fallback.apply_default_front_physical_address(0x5000));
     assert(fixture_observe(fallback).front_physical_address == 0x2000);
-    fallback.begin_discovery(); fallback.receive(BusSide::Back, physical_report(5, 0x3000));
+    fallback.begin_discovery(); report(fallback, 5, 0x3000);
     fallback.determine_front_physical_address(0x2000); fallback.finish_discovery();
     assert(fixture_observe(fallback).front_physical_address == 0x2000);
     assert(fallback.apply_default_front_physical_address(0x5000));
@@ -160,7 +170,7 @@ static void live_default_selection() {
 
     Capture detected_wire; amity::Hub detected(detected_wire);
     detected.set_addresses(4, 0, 0xffff); detected.begin_discovery();
-    detected.receive(BusSide::Back, physical_report(5, 0x1000));
+    report(detected, 5, 0x1000);
     detected.determine_front_physical_address(0x1000); detected.finish_discovery();
     // A scanned address equal to the old default still takes precedence.
     assert(detected.detected_front_physical_address() == 0x1000);
@@ -266,7 +276,7 @@ static void service_boot(uint16_t reported, bool ack_only = false, bool delayed_
         // Only a default gives way to a device that reports after the scan.
         announced_address = 0x1000;
         fixture_incoming.push_back({2, physical_report(8, 0x1000)});
-        fixture_incoming.push_back({2, {{0x80, 0x47, 'P'}, 3}}); run_idle(1);
+        fixture_incoming.push_back({2, maker_report(8)}); run_idle(1);
         assert(std::any_of(fixture_sent.begin(), fixture_sent.end(), [](const auto &sent) {
             return sent.gpio == 1 && carries_physical(sent.frame, 0x84, 0x1000);
         }));
@@ -334,11 +344,12 @@ static void service_without_back_logical_address() {
     fixture_send = [&](int gpio, const cec::Frame &frame) {
         if (frame.size == 1) return true;
         if (gpio == 2) {
-            // Physical-address replies are broadcast, so this query remains
-            // valid from logical address 15. Directed-reply metadata queries
-            // must be suppressed while Amity has no back logical address.
-            assert(frame.source() == 15 && frame.destination() < 15 && frame.size == 2 && frame.data[1] == 0x83);
-            if (frame.destination() == 5) {
+            // Physical-address and vendor replies are broadcast, so these
+            // queries remain valid from logical address 15. Directed-reply
+            // metadata queries must be suppressed while Amity has no back
+            // logical address.
+            assert(frame.source() == 15 && frame.destination() < 15 && frame.size == 2 && (frame.data[1] == 0x83 || frame.data[1] == 0x8c));
+            if (frame.destination() == 5 && frame.data[1] == 0x83) {
                 requested = true;
                 fixture_incoming.push_back({2, physical_report(5, 0x6000, 5)});
             }

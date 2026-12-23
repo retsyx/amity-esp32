@@ -1289,6 +1289,49 @@ void system_snapshot() {
     CHECK(reply.text("hostname") == "amity");
 }
 
+// GET /api/system lists the equipment that each adapter found, from which the
+// page fills in a replacement. An Amity on the same wire is not equipment, and
+// a device with that Amity's name stays listed.
+void system_equipment() {
+    System system;
+    system.save(direct_configuration());
+    system.boot();
+    system.synchronize();
+    install<&amity::HubService::owned_snapshots>([&](const amity::HubService &) {
+        std::vector<m::OwnedAdapterSnapshot> reports(2);
+        reports[0].owner = system.control.octopus_id();
+        reports[1].owner = id<m::OctopusId>(3);
+        for (auto &report : reports) {
+            uint8_t address = 4;
+            for (const auto &[name, vendor] : {std::pair{"Player", 0x10u}, std::pair{"den", 0x10u}, std::pair{"den", m::added_amity_vendor_id},
+                                               std::pair{"amity", m::main_amity_vendor_id}, std::pair{"Nameless maker", 0u}}) {
+                m::OwnedDeviceObservation device;
+                device.side = m::Side::back;
+                device.logical_address = address++;
+                device.device_type = 4;
+                device.osd_name = name;
+                device.vendor_id = vendor;
+                device.resolved = true;
+                report.devices.push_back(device);
+            }
+        }
+        return reports;
+    });
+    const auto reply = send(HTTP_GET, "/api/system");
+    CHECK(reply.handled && reply.result == ESP_OK && reply.response.status == "200 OK");
+    std::vector<std::string> listed;
+    const cJSON *item = nullptr;
+    cJSON_ArrayForEach(item, reply.item("observations")) {
+        const auto *address = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(item, "runtime_address"), "logical_address");
+        CHECK(cJSON_IsNumber(address));
+        listed.push_back(std::string(cJSON_GetObjectItemCaseSensitive(item, "title")->valuestring) + std::to_string(address->valueint));
+    }
+    const std::vector<std::string> each{"Player4", "den5", "Nameless maker8"};
+    auto expected = each;
+    expected.insert(expected.end(), each.begin(), each.end());
+    CHECK(listed == expected);
+}
+
 // GET /api/system lists every runtime peer with what the UI reads: its ID,
 // readiness, boot (null until known), whether it is enrolled or still
 // provisional, its tentacles, firmware and hostname, and its Wi-Fi signal
@@ -1402,6 +1445,37 @@ void editor_status_scan_order() {
     CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(body.get(), "discovering")) || !listed("Gone Player"));
 }
 
+// Equipment entered by hand is compared with what the adapters heard. Nobody
+// can enter an Amity by its name.
+void amity_entered_by_hand() {
+    System system;
+    system.save(direct_configuration());
+    system.boot();
+    system.synchronize();
+    install<&amity::HubService::owned_snapshots>([&](const amity::HubService &) {
+        std::vector<m::OwnedAdapterSnapshot> reports(1);
+        reports[0].owner = system.control.octopus_id();
+        m::OwnedDeviceObservation device;
+        device.side = m::Side::back;
+        device.logical_address = 14;
+        device.osd_name = "den";
+        device.vendor_id = m::added_amity_vendor_id;
+        device.resolved = true;
+        reports[0].devices.push_back(device);
+        return reports;
+    });
+    const auto &config = *system.control.active_configuration();
+    HttpRequest req(HTTP_POST, "/api/activity-editor/components",
+        "{\"request_id\":\"" + id<m::MessageId>(9).str() + "\",\"expected_config_revision\":\"" + std::to_string(config.config_revision) +
+        "\",\"expected_presentation_revision\":\"" + std::to_string(config.presentation_revision) + "\",\"octopus_id\":\"" +
+        system.control.octopus_id().str() + "\",\"tentacle_id\":0,\"osd_name\":\"den\",\"side\":\"back\",\"role\":\"source\"}");
+    req.socket = 7;
+    esp_err_t result = ESP_FAIL;
+    CHECK(web_admin::activity_editor_request(system.control, &req, "/api/activity-editor/components", result));
+    CHECK(req.response->status == "400 Bad Request");
+    CHECK(req.response->body == "{\"error\":\"This is an Amity's name. Enter the name of your equipment\"}");
+}
+
 // The harness consumes what it scripts: a request body read to its end
 // under its deadline, the saved record loaded and published, the
 // synchronization task created and one response sent.
@@ -1475,8 +1549,10 @@ int main(int argc, char **argv) {
                                {"unknown-change", unknown_change},
                                {"update-cohort", update_cohort},
                                {"system-snapshot", system_snapshot},
+                               {"system-equipment", system_equipment},
                                {"system-peers", system_peers},
                                {"editor-status-scan-order", editor_status_scan_order},
+                               {"amity-entered-by-hand", amity_entered_by_hand},
                                {"sanity", sanity},
                            });
 }

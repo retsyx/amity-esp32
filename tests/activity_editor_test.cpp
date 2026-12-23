@@ -150,61 +150,76 @@ void test_new_activities_get_slots(){
 void test_own_adapters_are_not_equipment(){
     auto config=empty_configuration();const auto main=*config.controller_octopus_id,member=id<model::OctopusId>(70);
     config.octopuses[0].supported_tentacles=2;config.octopuses.push_back({member,4});
-    const auto heard=[&](const model::OctopusId& owner,unsigned adapter,model::Side side,unsigned address,const std::string& name){
+    const auto heard=[&](const model::OctopusId& owner,unsigned adapter,model::Side side,unsigned address,const std::string& name,uint32_t vendor=0x10){
         model::CecObservation o;o.endpoint={{config.consortium_id,owner,uint8_t(adapter),side},uint8_t(address)};o.osd_name=name;
-        o.device_type=address==0?0:address==5?5:4;o.physical_address=address?0x1000:0;return o;
+        o.device_type=address==0?0:address==5?5:4;o.physical_address=address?0x1000:0;o.vendor_id=vendor;return o;
     };
     std::vector<model::CecObservation> found;
     // Each Amity on both sides of another's adapter: as its source and as its TV.
-    for(const auto& name:{"amity","amity2","amity3","amity4"}){
-        found.push_back(heard(main,1,model::Side::front,4,name));
-        found.push_back(heard(member,0,model::Side::back,0,name));
+    // This Amity hears one side itself, and the added one reports the other.
+    const auto main_id=model::main_amity_vendor_id,added_id=model::added_amity_vendor_id;
+    for(const auto& name:{"amity","den","Player","TV"})for(const auto vendor:{main_id,added_id}){
+        found.push_back(heard(main,1,model::Side::front,8,name,vendor));
+        found.push_back(heard(member,0,model::Side::back,14,name,vendor));
     }
-    // Equipment at the addresses adapters have, or with a similar name.
-    std::set<std::string> equipment;
-    for(const auto& name:{"Player","Amity","AMITY2","amity1","amity5","amity 2","amity TV","my amity"}){
-        found.push_back(heard(main,1,model::Side::front,4,name));equipment.insert(name);
+    // Equipment, also with the name of an Amity on the same wire, with the
+    // vendor ID that Amities once had, or with one next to theirs.
+    std::set<std::string> equipment;unsigned number=0;
+    for(const auto& name:{"amity","den","Player","my amity"}){
+        found.push_back(heard(main,1,model::Side::front,4,name,std::array<uint32_t,4>{0x10,0,main_id-1,added_id+1}[number++]));equipment.insert(name);
     }
     found.push_back(heard(member,0,model::Side::back,0,"TV"));equipment.insert("TV");
     const auto offered=ae::choices(config,found,{},true);
     std::set<std::string> names;
-    for(const auto& choice:offered){assert(choice.observation&&!choice.roles.empty());names.insert(choice.title);}
+    for(const auto& choice:offered){assert(choice.observation&&!model::is_amity_vendor_id(choice.observation->vendor_id)&&!choice.roles.empty());names.insert(choice.title);}
     assert(offered.size()==equipment.size()&&names==equipment);
 
     // One saved as equipment earlier is offered only in the field that an
     // activity still uses it for, and is not shown as equipment that was found.
     auto saved=direct_configuration();auto& activity=saved.activities[0];
-    const auto own=fixture_equipment(saved,"amity2","source",model::Side::back),unused=fixture_equipment(saved,"amity3","display",model::Side::front);
+    const auto own=fixture_equipment(saved,"den","source",model::Side::back),unused=fixture_equipment(saved,"loft","display",model::Side::front);
     activity.source=own;
-    auto observation=heard(*saved.controller_octopus_id,0,model::Side::back,4,"amity2");observation.endpoint.port.consortium_id=saved.consortium_id;
-    const auto retained=ae::choices(saved,{observation},{});
+    auto observation=heard(*saved.controller_octopus_id,0,model::Side::back,4,"den",added_id),other_side=heard(*saved.controller_octopus_id,0,model::Side::front,8,"loft",added_id);
+    observation.endpoint.port.consortium_id=other_side.endpoint.port.consortium_id=saved.consortium_id;
+    const auto retained=ae::choices(saved,{observation,other_side},{});
     const auto choice=[&](const model::ComponentId& id){return std::find_if(retained.begin(),retained.end(),[&](const auto& c){return c.component_id==id;});};
     assert(retained.size()==saved.components.size());
-    assert(choice(own)->roles==std::vector<std::string>{"source"}&&!choice(own)->observation&&choice(own)->title=="amity2");
+    assert(choice(own)->roles==std::vector<std::string>{"source"}&&!choice(own)->observation&&choice(own)->title=="den");
     assert(choice(unused)->roles.empty());
     std::vector<ae::Row> rows;for(const auto& a:saved.activities)rows.push_back(row(a));
     Configuration edited;std::vector<std::string> unresolved;std::string error;
     assert(ae::edit(saved,rows,retained,random_source(),edited,unresolved,error)&&edited.activities[0].source==own);
 
+    // A device with that name on the same wire is that equipment.
+    {auto device=observation;device.endpoint.logical_address=8;device.vendor_id=0x10;
+     for(const auto& both:{std::vector<model::CecObservation>{observation,device},{device,observation}}){
+        const auto usable=ae::choices(saved,both,{});const auto same=std::find_if(usable.begin(),usable.end(),[&](const auto& c){return c.component_id==own;});
+        assert(usable.size()==saved.components.size()&&!same->roles.empty()&&same->observation&&same->observation->endpoint==device.endpoint);
+     }}
+
     // Found or saved on another adapter, one makes no label name the adapter.
     for(const auto used:{false,true}){
         auto labelled=direct_configuration();labelled.octopuses[0].supported_tentacles=4;
-        const auto other=fixture_equipment(labelled,"amity2","source",model::Side::back);
+        const auto other=fixture_equipment(labelled,"den","source",model::Side::back);
         for(auto& component:labelled.components)if(component.record.component_id==other)component.record.qualified_name->port.tentacle_id=2;
         if(used)labelled.activities[0].source=other;
-        auto near=heard(*labelled.controller_octopus_id,1,model::Side::front,4,"amity3");near.endpoint.port.consortium_id=labelled.consortium_id;
-        const auto labels=ae::choices(labelled,{near},{{*labelled.controller_octopus_id,"amity-main"}},true);
+        auto near=heard(*labelled.controller_octopus_id,1,model::Side::front,4,"loft",added_id),far=heard(*labelled.controller_octopus_id,2,model::Side::back,4,"den",main_id);
+        near.endpoint.port.consortium_id=far.endpoint.port.consortium_id=labelled.consortium_id;
+        const auto labels=ae::choices(labelled,{near,far},{{*labelled.controller_octopus_id,"amity-main"}},true);
         assert(labels.size()==labelled.components.size());
         for(const auto& each:labels)assert(each.location=="amity-main");
-        near.osd_name="Console";
+        near.vendor_id=0x10;
         for(const auto& each:ae::choices(labelled,{near},{},false))assert(each.location.rfind("Adapter ",0)==0);
     }
 
-    // Nor can one be entered by hand.
-    ae::ComponentSubmission manual;manual.expected=config.revisions();manual.name={{config.consortium_id,main,0,model::Side::back},"amity2"};manual.role="source";
+    // Nor can one be entered by hand, unless a device has that name as well.
+    ae::ComponentSubmission manual;manual.expected=config.revisions();manual.name={{config.consortium_id,main,0,model::Side::back},"den"};manual.role="source";
     const auto owners=ae::component_owners(config,{},{member});model::ComponentId added;
-    assert(!ae::add_component(config,manual,owners,random_source(),edited,added,error)&&error=="This is Amity's own name. Enter the name of your equipment");
-    manual.name.osd_name="Amity 2";assert(ae::add_component(config,manual,owners,random_source(),edited,added,error));
+    const auto adapter=heard(main,0,model::Side::back,14,"den",added_id);
+    assert(!ae::add_component(config,manual,owners,random_source(),edited,added,error,{adapter})&&error=="This is an Amity's name. Enter the name of your equipment");
+    assert(ae::add_component(config,manual,owners,random_source(),edited,added,error,{adapter,heard(main,0,model::Side::back,4,"den")}));
+    assert(ae::add_component(config,manual,owners,random_source(),edited,added,error,{heard(main,0,model::Side::front,4,"den",added_id),heard(member,0,model::Side::back,14,"den",added_id)}));
+    assert(ae::add_component(config,manual,owners,random_source(),edited,added,error));
 }
 int main(){
     test_new_activities_get_slots();test_current_activity_retention();test_restore_rejection_text();test_untransportable_main_local_name();test_own_adapters_are_not_equipment();

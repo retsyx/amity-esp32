@@ -41,7 +41,7 @@ template<class T>T id(unsigned n){char value[33];snprintf(value,sizeof(value),"%
 std::string escaped(std::string_view value){std::string out;for(char c:value){if(c=='"'||c=='\\')out+='\\';out+=c;}return out;}
 std::string prepare(){return "{\"phase\":\"prepare\",\"proposal\":\""+escaped(proposal_bytes)+"\",\"digest\":\""+std::string(64,'a')+"\"}";}
 std::string wifi(){return "{\"phase\":\"wifi\",\"ssid\":\""+hex("unit-network")+"\",\"password\":\""+hex("unit-password")+"\"}";}
-JoinProposal proposal(){JoinProposal p;p.join_id=id<model::JoinId>(1);p.consortium_id=id<model::ConsortiumId>(2);p.coordinator_id=id<model::OctopusId>(3);p.candidate_id=id<model::OctopusId>(4);p.revision=2;p.coordinator_leaf="authority";p.candidate_leaf="candidate";p.coordinator_pin=std::string(64,'c');p.candidate_pin=std::string(64,'d');p.host="192.0.2.1";p.candidate_hostname="living-room";p.candidate_osd_name="amity3";return p;}
+JoinProposal proposal(){JoinProposal p;p.join_id=id<model::JoinId>(1);p.consortium_id=id<model::ConsortiumId>(2);p.coordinator_id=id<model::OctopusId>(3);p.candidate_id=id<model::OctopusId>(4);p.revision=2;p.coordinator_leaf="authority";p.candidate_leaf="candidate";p.coordinator_pin=std::string(64,'c');p.candidate_pin=std::string(64,'d');p.host="192.0.2.1";p.candidate_hostname="living-room";return p;}
 void reset(){group={};durable={};identity={id<model::OctopusId>(4),"candidate","",std::string(64,'d')};current_name="factory-name";status={};candidate_passive=candidate_network_staged=false;address="192.0.2.9";saves=0;save_failure=registry_failure=false;effects.clear();hostnames={};network={};network.set_hostname=[](const std::string& name){effects.push_back("persist_hostname");current_name=name;return ESP_OK;};network.get_hostname=[]{return current_name;};lifecycle.retire=[]{assert(group.role==Group::prepared);effects.push_back("retire");return ESP_OK;};proposal_bytes=encode_join_proposal(proposal());assert(!proposal_bytes.empty());}
 struct FakeTls{std::string incoming;bool received_bulk()const{return false;}bool receive(std::string& out){out=incoming;return !out.empty();}};
 struct SynchronizationRound {model::MessageId id;uint64_t revision=0;};
@@ -85,7 +85,6 @@ int main(){
  for(auto bad:{"","Living-room","amity.local","-room","room-","room name","a_b","abcdefghijklmnopqrstuvwxyz1234567"})assert(!valid_hostname(bad));
  reset();std::string response;assert(bootstrap_request("{\"phase\":\"identify\"}",response)==ESP_OK&&response.find("\"octopus_id\"")!=std::string::npos);
  assert(bootstrap_request(prepare(),response)==ESP_OK&&current_name=="living-room"&&group.role==Group::prepared&&durable.join_hostname=="living-room"&&candidate_passive);
- assert(durable.osd_name=="amity3"&&durable.peers.size()==1&&durable.peers[0].osd_name.empty());
  assert(effects==std::vector<std::string>({"persist_hostname","membership","retire","seal_admission"}));
  Json prepared;JsonError detail;assert(parse_json(response,prepared,detail)&&prepared.get("hostname")->string=="living-room");
  assert(bootstrap_request(prepare(),response)==ESP_OK&&group.join_hostname=="living-room");
@@ -95,11 +94,6 @@ int main(){
  reset();save_failure=true;assert(bootstrap_request(prepare(),response)==ESP_FAIL&&group.role==Group::unclaimed&&current_name=="living-room"&&!candidate_passive); // A cut after name storage never invents membership.
  reset();auto old=proposal_bytes;old.replace(old.find("\"role\":\"actuator\""),18,"\"role\":\"observer\"");JoinProposal out;assert(!decode_join_proposal(old,out));
  auto invalid=proposal();invalid.candidate_hostname="Wrong Name";assert(encode_join_proposal(invalid).empty());
- for(const auto* name:{"","amity","amity1","amity02","amity5","amity22","Amity2","Player"}){
-  invalid=proposal();invalid.candidate_osd_name=name;assert(encode_join_proposal(invalid).empty());
-  auto bytes=proposal_bytes;bytes.replace(bytes.find("\"amity3\""),8,"\""+std::string(name)+"\"");assert(!decode_join_proposal(bytes,out));
- }
- for(const auto* name:{"amity2","amity3","amity4"}){auto valid=proposal();valid.candidate_osd_name=name;assert(decode_join_proposal(encode_join_proposal(valid),out)&&out.candidate_osd_name==name);}
  reset();group.role=Group::coordinator;assert(bootstrap_request(prepare(),response)==ESP_ERR_INVALID_STATE&&effects.empty());
  joins_network_before_membership();
  std::cout<<"PASS actual induction: immutable DNS name, persist/apply before membership and network, exact ACK, unsupported/storage/apply errors and role rejection\n";

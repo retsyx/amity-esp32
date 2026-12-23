@@ -63,6 +63,8 @@ class Transport {
 public:
     virtual ~Transport() = default;
     virtual bool send(BusSide side, uint8_t destination, const uint8_t *data, size_t size) = 0;
+    // This Amity's current hostname. A CEC name has room for its start.
+    virtual std::string osd_name() const { return "amity"; }
     // A failed recipient lookup must not enumerate the other isolated wire.
     virtual bool request_scan(BusSide) { return false; }
     // A scan still has to find an address for this adapter on that side. Until
@@ -91,7 +93,6 @@ public:
 class Hub {
 public:
     explicit Hub(Transport &transport) : transport_(transport) {}
-    void set_osd_name(std::string name) { osd_name_ = std::move(name); }
     bool execute_owned(const system::OwnedIntent&);
     static bool source_input_announcement(const system::OwnedIntent&);
     bool source_input_announcement_here(const system::OwnedIntent&) const;
@@ -117,14 +118,17 @@ public:
     void key_released(bool audio);
     void owner_audio_held(bool held){owner_audio_held_=held;}
     void tick(uint64_t now_us);
-    enum class ReceiveStep : uint8_t { Frame, Input, ForceBack, Done };
+    enum class ReceiveStep : uint8_t { Frame, Silence, Input, ForceBack, Done };
     uint8_t receive(BusSide side, const cec::Frame &frame, ReceiveStep step = ReceiveStep::Frame);
     ReceiveStep receive_step() const { return receive_step_; }
+    void answers_over(BusSide side);
+    bool unanswered(BusSide side, cec::Frame &frame) const;
     // Learn a new peer and ask for its full identity. `reported` is the
     // introducing report (0x82, 0x84, 0x47 or 0x87; 0 for none). A known
     // peer's later announcement (0x82 or 0x84) asks again for an OSD name it
-    // never supplied, the identity a lookup matches. Its Active Source also asks
-    // again for a device type it never reported, which equipment choices need.
+    // never supplied, the identity a lookup matches, and for a vendor ID, which
+    // tells it from an Amity. Its Active Source also asks again for a device type
+    // it never reported, which equipment choices need.
     void discovered(BusSide side, uint8_t address, uint8_t reported = 0);
     // Nobody acknowledged a poll of this address.
     void vacant(BusSide side, uint8_t address);
@@ -150,24 +154,31 @@ private:
     Activity current() const;
     std::string key_name(uint8_t key) const;
     bool send(BusSide side, uint8_t dest, std::initializer_list<uint8_t> data);
+    void send_vendor(BusSide side);
     bool power(const Device &device, bool on);
     void active_source();
     void identity(BusSide side, const cec::Frame &frame);
     bool select_source(const Device& source);
-    bool from_source(BusSide side, const std::string& name, uint16_t physical);
-    bool passes_on(BusSide side, const std::string& name, uint16_t physical) const;
+    bool from_source(BusSide side, bool amity, const std::string& name, uint16_t physical);
+    bool passes_on(BusSide side, const std::string& name, uint16_t physical, uint64_t at) const;
     void source_is_at(BusSide side, uint16_t physical);
     void switch_is_at(BusSide side, uint16_t physical);
-    void input_selected(BusSide side, uint16_t physical, bool own = false);
+    void input_selected(BusSide side, uint16_t physical, uint64_t at, bool own = false);
     bool uses(system::EquipmentRole role, BusSide side, const std::string& name) const;
     std::string told_name(const Device& device) const;
-    void source_thief(BusSide side, uint8_t address);
+    void source_thief(BusSide side, uint8_t address, uint64_t at);
     bool insists(BusSide side, bool added);
     bool ask_for(BusSide side, uint16_t physical);
     void ask_after_switch(BusSide side);
     bool leads_away(BusSide side, uint16_t physical) const;
-    void address_reported(uint8_t from, bool scanned = false);
+    bool replaced(BusSide side, uint64_t at) const;
+    void amity_selected(BusSide side, uint16_t physical, uint64_t at);
+    void asked_by(BusSide side, uint8_t address);
+    bool is_amity(const Device&) const;
+    void told_vendor(BusSide side, uint8_t address, uint32_t vendor, bool answered = true);
+    void address_reported(uint8_t from);
     uint8_t nearest_told() const;
+    void choose_address(uint16_t fallback);
     bool apply_default();
     void address_changed();
     uint8_t resume_received();
@@ -175,7 +186,6 @@ private:
     bool recipient_held(const Device&);
     bool finite_press(const Device&, const uint8_t*, size_t);
     Transport &transport_;
-    std::string osd_name_ = system::amity_osd_name();
     uint64_t owned_generation_ = 1;
     std::optional<BusSide> owner_source_side_, owner_audio_side_;
     // The current source is reached through another Amity. This adapter
@@ -188,15 +198,23 @@ private:
     // The HDMI input that another adapter last asked for on each side, how
     // often since this activity began, whether it is an Amity's or an added
     // one's, whether this adapter took the input back right then, and how often
-    // in a row it did that.
-    struct AskedFor { uint16_t physical = 0xffff; unsigned times = 0; bool amity = false, added = false, insisted = false; uint8_t taken_back = 0; uint64_t at = 0; };
+    // in a row it did that. While it is unknown what the one at this address is,
+    // the source that answered it waits, too.
+    struct AskedFor {
+        uint16_t physical = 0xffff; unsigned times = 0; bool amity = false, added = false, insisted = false; uint8_t taken_back = 0; uint64_t at = 0;
+        uint8_t unknown = 15, answered = 15; uint64_t answered_at = 0;
+    };
     std::array<AskedFor, 2> asked_for_;
     // When this adapter last told a switch its input on each side, and which
     // input another Amity last selected there.
     struct SwitchSet { uint64_t at = 0, wanted_at = 0; uint16_t wanted = 0xffff; };
     std::array<SwitchSet, 2> switch_set_;
-    // Whoever is asked to change its input answers within this time.
-    static constexpr uint64_t answer_time_us = 5000000;
+    uint64_t activity_began_ = 0;
+    // Whoever is asked to change its input, or for its vendor ID the second time,
+    // answers within this time. An Amity can need more than 4 s of it while others
+    // on the wire start and scan, and would pass for equipment after a shorter one.
+    // The first wait for the vendor ID only leads to the second question.
+    static constexpr uint64_t answer_time_us = 5000000, first_answer_time_us = 2000000;
     // The HDMI input that an adapter last selected for the activity on each side.
     // One that this adapter selected or announced, or that the source told it, is
     // its own. A request from elsewhere can still be for the last activity.
@@ -221,23 +239,30 @@ private:
     uint16_t told_in_scan_ = 0; // Source-side logical addresses, one bit each.
     std::optional<uint16_t> detected_physical_;
     // What the Display-side address rests on: no boot scan yet, the saved
-    // default, what a device behind the adapter told since, or a choice that
-    // stands until restart or an explicit save.
+    // default, what a device behind the adapter told since or while one ahead of
+    // it was still unknown, or a choice that stands until restart or an explicit
+    // save.
     enum class AddressBasis : uint8_t { Unscanned, Default, Reported, Chosen } address_basis_ = AddressBasis::Unscanned;
     uint8_t reporter_ = 15; // Who told a Reported address.
     uint16_t default_physical_ = 0xffff;
     bool playing_ = false, owner_audio_held_ = false;
     bool audio_query_pending_ = false;
     uint64_t now_us_ = 0, audio_query_due_ = 0;
-    // When each wire address was last asked for its OSD name and device type.
-    uint64_t name_requested_[2][15] = {}, type_requested_[2][15] = {};
+    // When each wire address was last asked for its OSD name, device type and
+    // vendor ID.
+    uint64_t name_requested_[2][15] = {}, type_requested_[2][15] = {}, vendor_requested_[2][15] = {};
     // What each wire address last told about itself. Unlike the device cache,
     // which a scan rebuilds and which holds one record per HDMI input, this
     // stands until a poll finds nobody there.
+    // Its vendor ID tells an Amity from equipment, not its name, which either can
+    // have. Until it answers, or could have, nothing treats it as equipment.
     struct Neighbor {
-        enum class Name : uint8_t { Unknown, Amity, Other } name = Name::Unknown;
+        enum class Kind : uint8_t { Unknown, Amity, Other } kind = Kind::Unknown;
         uint16_t physical_address = 0xffff;
         bool added = false; // An Amity other than the main.
+        bool answered = false, asked_again = false; // For its vendor ID, or that it has none.
+        uint64_t since = 0; // When this adapter began to wait for that, or 0.
+        uint64_t announced = 0; // When it put itself on the display while it was Unknown, or 0.
     };
     Neighbor neighbors_[2][15];
     bool audio_status_known_ = false, muted_ = false;

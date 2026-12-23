@@ -35,7 +35,7 @@ void cancellation_waits_for_proposal_store(){
     std::cout<<"PASS actual Add cancellation waits for blocked proposal storage and cannot claim to cancel a durable enrollment; runtime readers remain responsive\n";
 }
 void proposal_record_lifetime(){
-    reset();auto local=identity;Peer peer{ident<model::OctopusId>(3),"candidate-leaf",std::string(64,'c'),false,"amity2"};
+    reset();auto local=identity;Peer peer{ident<model::OctopusId>(3),"candidate-leaf",std::string(64,'c'),false};
     const auto bytes=proposal_json(ident<model::JoinId>(90),group.consortium,local,peer,2,"192.0.2.1","room");
     assert(!bytes.empty()&&certificates==0); // No repeat signature or global cache.
     local.der="changed-local";local.spki=std::string(64,'b');peer.der="changed-peer";peer.pin=std::string(64,'d');
@@ -47,12 +47,10 @@ void proposal_record_lifetime(){
 }
 void roster_capacity(){
     reset();
-    // The name between the two others is that of a member removed earlier.
-    for(unsigned n=0;n<2;++n)group.peers.push_back({ident<model::OctopusId>(10+n),"existing-leaf",std::string(64,'e'+n),true,n?"amity4":"amity2"});
+    for(unsigned n=0;n<2;++n)group.peers.push_back({ident<model::OctopusId>(10+n),"existing-leaf",std::string(64,'e'+n),true});
     assert(runtime_scan_admission(ident<model::MessageId>(1))==ESP_OK);
     during_wait=select;run();
     assert(group.peers.size()==3&&saves==1&&wifi_exports==1&&admission.view.phase=="finishing");
-    assert(group.peers[0].osd_name=="amity2"&&group.peers[1].osd_name=="amity4"&&group.peers[2].osd_name=="amity3"&&proposed_osd_name=="amity3");
     group.join_id={};group.joining_id={};group.join_digest.clear();group.join_hostname.clear();group.join_revision=0;
     assert(runtime_scan_admission(ident<model::MessageId>(2))==ESP_ERR_INVALID_SIZE&&!invitation_running);
     assert(reservations==1&&saves==1&&wifi_exports==1); // A fourth Add never starts radio or transfers credentials.
@@ -177,7 +175,6 @@ int run_tests(){
             assert(found!=platform::recorded_setup_timings.end()&&std::string(found->entry.result)=="ok"&&found->scan==ident<model::MessageId>(1)&&found->peer==ident<model::OctopusId>(3));
         }
         assert(admission.view.phase=="finishing"&&group.joining_id==ident<model::OctopusId>(3)&&hostnames.lookup(group.joining_id)=="room");
-        assert(group.peers.size()==1&&group.peers[0].osd_name=="amity2"&&proposed_osd_name=="amity2");
         assert(runtime_cancel_admission(ident<model::MessageId>(1))==ESP_ERR_INVALID_STATE);
         auto link=std::make_shared<Active>();links={link};admission.view.error="The result was not confirmed yet.";
         for(unsigned failure=0;failure<5;++failure){

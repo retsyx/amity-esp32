@@ -90,10 +90,16 @@ static void announced_later(){
         t.select(0);CHECK(scans(t)==before);CHECK(lines[0].route==0x2000&&claimed_display(1,0x1000)==0);
         CHECK(shows(*t.main,0,0x2000,0x2000));
     }
-    // Until a scan ends, a device without a name could be another adapter.
-    Theater t(behind_the_tv());boot_silent(t);
-    auto& receiver=lines[1].device("Receiver");receiver.answers_name=false;
-    report(t,receiver,0x2000);CHECK(shown(*t.main,0).selected==0x1000);t.scan();CHECK(shows(*t.main,0,0x2000,0x2000));
+    // A device without a name counts too. Until it tells its vendor ID, or that
+    // it has none, or had the time for it, it could be another adapter.
+    for(const auto answer:{VendorId::tells,VendorId::refuses,VendorId::ignores})for(const bool scanned:{false,true}){
+        Theater t(behind_the_tv());boot_silent(t);
+        auto& receiver=lines[1].device("Receiver");receiver.answers_name=false;receiver.answers_vendor=answer;
+        if(scanned){wake(receiver);t.scan();}else report(t,receiver,0x2000);
+        if(answer!=VendorId::ignores||scanned)CHECK(shows(*t.main,0,0x2000,0x2000));
+        else CHECK(shown(*t.main,0).selected==0x1000);
+        t.run_ms(9000);CHECK(shows(*t.main,0,0x2000,0x2000));CHECK(announced(1,0x2000)==1);
+    }
 }
 // Everything behind the receiver knows a longer address than the receiver,
 // and is often up first.

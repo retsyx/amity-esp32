@@ -88,6 +88,7 @@ struct HubService::Adapter : Transport {
     bool transmissions_pending() const;
     bool activity_step_pending() const override;
     bool send(BusSide side, uint8_t destination, const uint8_t *data, size_t size) override;
+    std::string osd_name() const override;
     static uint8_t scan_side(BusSide side);
     uint8_t pending_scan_sides() const;
     bool request_lookup_scan(BusSide side);
@@ -224,7 +225,7 @@ struct HubService::Impl : Adapter {
     std::array<AdapterRuntimeState,amity::max_tentacles> cached_adapters{};
     std::array<uint16_t,amity::max_tentacles> front_defaults=filled_tentacles(uint16_t{0x1000});
     system::ConsortiumId consortium;system::OctopusId octopus;system::BootId local_boot;
-    std::string osd_name=system::amity_osd_name();
+    std::function<std::string()> osd_name;
     std::atomic<bool> local_coordinator{true},authority_transition{false},maintenance{false},maintenance_applied{false},settings_gate{false},retiring{false};
     std::shared_ptr<Reply> pending_settings;system::BootId settings_boot;std::vector<AdapterAddressChange> settings_adapters;
     uint64_t settings_deadline=0;std::function<esp_err_t()> settings_persist;bool settings_paused=false,owner_started=false,execution_enabled=false;
@@ -966,7 +967,7 @@ struct HubService::Impl : Adapter {
         }
         // Two names for one address are two wires.
         bool contradicts(const WireEnd& other)const{
-            const auto told=[](const auto& device){return device.resolved&&!system::is_amity_osd_name(device.osd_name)&&(device.logical_address||device.osd_name!="TV");};
+            const auto told=[](const auto& device){return device.resolved&&!system::is_amity_vendor_id(device.vendor_id)&&(device.logical_address||device.osd_name!="TV");};
             for(const auto& mine:report.devices)if(mine.side==side&&told(mine))for(const auto& theirs:other.report.devices)
                 if(theirs.side==other.side&&theirs.logical_address==mine.logical_address&&told(theirs)&&theirs.osd_name!=mine.osd_name)return true;
             return false;
@@ -1334,7 +1335,7 @@ struct HubService::Impl : Adapter {
     }
     std::optional<Device> lookup_owned_locked(const system::QualifiedDeviceName& name) const {
         for(const auto& report:owned_reports)if(report.owner==name.port.octopus_id&&report.adapter==name.port.tentacle_id){
-            if(!name.osd_name.empty())for(const auto& device:report.devices)if(device.side==name.port.side&&device.osd_name==name.osd_name)
+            if(!name.osd_name.empty())for(const auto& device:report.devices)if(device.side==name.port.side&&device.osd_name==name.osd_name&&!system::is_amity_vendor_id(device.vendor_id))
                 return Device{name.osd_name,name.port.side==system::Side::front?BusSide::Front:BusSide::Back,
                     device.logical_address,device.physical_address,device.device_type,device.vendor_id,true};
         }
@@ -1700,10 +1701,11 @@ bool HubService::Adapter::activity_step_pending() const {
 bool HubService::Adapter::send(BusSide side, uint8_t destination, const uint8_t *data, size_t size) {
         if (size > 15 || !size || destination > 15) return false;
         const uint8_t address = side == BusSide::Front ? front_address : back_address;
-        // Give Physical Address accepts an unregistered initiator because its
-        // response is broadcast. This still permits startup determination if
+        // Give Physical Address and Give Device Vendor ID accept an unregistered
+        // initiator because their responses are broadcast. Together they tell a
+        // device from another Amity. This still permits startup determination if
         // all back logical-address candidates are occupied or allocation is busy.
-        if (address == 15 && !(side == BusSide::Back && destination < 15 && size == 1 && data[0] == 0x83)) {
+        if (address == 15 && !(side == BusSide::Back && destination < 15 && size == 1 && (data[0] == 0x83 || data[0] == 0x8c))) {
             if(pacing_receive&&(data[0]==0x36||data[0]==0x86))ESP_LOGI(TAG,
                 "Source policy TX adapter=%u side=%s destination=%u opcode=%02x admitted=0 reason=unregistered",
                 adapter_id,side==BusSide::Front?"front":"back",destination,data[0]);
@@ -1766,6 +1768,7 @@ bool HubService::Adapter::awaits_address(BusSide side) const {
         return (side == BusSide::Front ? front_address : back_address) == 15 && (pending_scan_sides() & scan_side(side));
     }
 void HubService::Adapter::path_stolen() { owner.activity_hub.path_stolen(); }
+std::string HubService::Adapter::osd_name() const { return owner.osd_name ? owner.osd_name() : Transport::osd_name(); }
 bool HubService::Adapter::decides_activity() const { return owner.local_coordinator.load(); }
 bool HubService::Adapter::follows_main() const {
         xSemaphoreTake(owner.lock,portMAX_DELAY);const bool connected=owner.input_context_valid;xSemaphoreGive(owner.lock);
@@ -1803,14 +1806,16 @@ bool HubService::Adapter::receive() {
         for (const auto side : {BusSide::Front, BusSide::Back}) {
             auto &bus = side == BusSide::Front ? front : back;
             // Bounded draining prevents a noisy bus starving user commands.
-            for (unsigned n = 0; n < 32 && bus.receive(frame); ++n) {
-                ESP_LOGD(TAG, "%s RX %02x:%02x (%u)", side == BusSide::Front ? "front" : "back",
+            for (unsigned n = 0; n < 32; ++n) {
+                const bool heard = bus.receive(frame);
+                if (!heard && !hub.unanswered(side, frame)) break;
+                if (heard) ESP_LOGD(TAG, "%s RX %02x:%02x (%u)", side == BusSide::Front ? "front" : "back",
                          frame.data[0], frame.size > 1 ? frame.data[1] : 0, frame.size);
                 if(frame.size>=4&&frame.data[1]==0x82&&frame.destination()==15&&frame.source()<15)
                     ESP_LOGI(TAG,"CEC Active Source RX adapter=%u side=%s sender=%u front=%u back=%u",
                         adapter_id,side==BusSide::Front?"front":"back",frame.source(),front_address,back_address);
                 const bool previous=pacing_receive;pacing_receive=true;
-                const auto pending = hub.receive(side, frame);
+                const auto pending = hub.receive(side, frame, heard ? Hub::ReceiveStep::Frame : Hub::ReceiveStep::Silence);
                 pacing_receive=previous;
                 if (pending) {
                     auto& root=owner;
@@ -1981,6 +1986,7 @@ void HubService::Adapter::discovery_tick(bool received) {
             // Keep the response window bounded even during other CEC traffic.
             if (received || !front.idle() || !back.idle()) discovery.quiet_since = now;
             if (now < discovery.deadline && now - discovery.quiet_since < 1100000) break;
+            if (now - discovery.quiet_since >= 1100000) hub.answers_over(discovery.phase == DiscoveryPhase::BackReplies ? BusSide::Back : BusSide::Front);
             if (discovery.phase == DiscoveryPhase::BackReplies) {
                 hub.determine_front_physical_address(fallback_physical);
                 hub.set_addresses(front_address, back_address, hub.front_physical_address());
@@ -2101,7 +2107,6 @@ esp_err_t HubService::start(const cec::BoardProfile& profile, const std::array<u
         }
         p.native_ports[p.native_port_count++] = {pin.tentacle_id, side, bus, pin.gpio};
     }
-    for (uint8_t id = 0; id < amity::max_tentacles; ++id) if (auto* engine = p.adapter(id)) engine->hub.set_osd_name(p.osd_name);
     return p.start_owner();
 }
 std::vector<AdapterRuntimeState> HubService::adapter_runtime_snapshot() const {
@@ -2262,7 +2267,7 @@ void HubService::set_system_identity(system::ConsortiumId consortium, system::Oc
     if (!impl_->task) { impl_->consortium = consortium; impl_->octopus = octopus; }
 }
 void HubService::set_boot_identity(system::BootId boot) { if (!impl_->task && boot) impl_->local_boot = boot; }
-void HubService::set_osd_name(std::string name) { if (!impl_->task) impl_->osd_name = std::move(name); }
+void HubService::set_osd_name(std::function<std::string()> name) { if (!impl_->task) impl_->osd_name = std::move(name); }
 void HubService::set_coordinator_authority(bool local) {
     if (!impl_->task) impl_->local_coordinator.store(local);
 }

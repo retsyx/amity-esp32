@@ -649,9 +649,7 @@ extern "C" void app_main() {
     ESP_ERROR_CHECK(amity_matter_set_controller_enabled(!passive_member));
     if(membership.consortium_id)consortium_id=membership.consortium_id;
     hub.set_identity(consortium_id, octopus_id);
-    // An Amity restarts when it is added to a main and when it is reset, so its
-    // name changes only here, before its adapters introduce themselves again.
-    hub.set_osd_name(membership.osd_name);
+    hub.set_osd_name([]{return device_settings::hostname_settings().hostname;});
     hub.set_coordinator_authority(!passive_startup);
     const auto boot=amity::system::BootId::parse(system_services::boot_id());
     if(!boot)return;

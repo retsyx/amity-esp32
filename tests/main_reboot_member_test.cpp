@@ -620,7 +620,7 @@ static void context_during_repair(){
     for(unsigned pass=0;pass<200&&!last_step();++pass){while(!last_step()&&fixture_complete_next()){}bench.pump(1);}
     CHECK(last_step(),"the member's repair waits for its last frame");
     // Source moves to another logical address, so its next lookup scans.
-    fixture_time+=121000000;fixture_incoming.push_back({6,{{0x8f,0x84,0x11,0x00,0x04},5}});
+    fixture_time+=121000000;fixture_incoming.push_back({6,{{0x8f,0x87,0,0,0x10},5}});fixture_incoming.push_back({6,{{0x8f,0x84,0x11,0x00,0x04},5}});
     latest_task=bench.member_task;run_idle(2);while(fixture_complete_next(cec::TxResult::Pending,6)){}run_idle(2);
     m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member_id,0,m::Side::front};
     context.generation=bench.delivered.back().generation;context.config_revision=bench.revision;context.selected=true;

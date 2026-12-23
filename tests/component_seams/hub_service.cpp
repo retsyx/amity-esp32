@@ -60,7 +60,7 @@ void HubService::set_system_identity(system::ConsortiumId consortium, system::Oc
     AMITY_SEAM(amity::HubService::set_system_identity, *this, consortium, octopus);
 }
 void HubService::set_boot_identity(system::BootId boot) { AMITY_SEAM(amity::HubService::set_boot_identity, *this, boot); }
-void HubService::set_osd_name(std::string name) { AMITY_SEAM(amity::HubService::set_osd_name, *this, std::move(name)); }
+void HubService::set_osd_name(std::function<std::string()> name) { AMITY_SEAM(amity::HubService::set_osd_name, *this, std::move(name)); }
 void HubService::set_coordinator_authority(bool enabled) {
     AMITY_SEAM(amity::HubService::set_coordinator_authority, *this, enabled);
 }

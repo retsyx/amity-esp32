@@ -85,7 +85,7 @@ bool Hub::execute_owned(const system::OwnedIntent& intent) {
         if(owned_generation_!=intent.generation||previously_selected!=intent.selected||previous.source!=context.source||
            previous.audio!=context.audio||previous.display!=context.display||previous.switch_device!=context.switch_device||
            previous.switch_input!=context.switch_input||previous_source_side!=owner_source_side_||previous_audio_side!=owner_audio_side_){
-            ask_after_switch(BusSide::Front);ask_after_switch(BusSide::Back);
+            activity_began_=now_us_;ask_after_switch(BusSide::Front);ask_after_switch(BusSide::Back);
             for(auto& asked:asked_for_){asked.times=0;asked.taken_back=0;}
             ++activity_generation_;selected_input_={};source_at_={};source_missing_=false;
         }
@@ -142,7 +142,7 @@ bool Hub::source_input_announcement_here(const system::OwnedIntent& intent) cons
 
 bool Hub::announce_owned_input() {
     if(physical_==0xffff)return false;
-    input_selected(BusSide::Front,physical_,true);
+    input_selected(BusSide::Front,physical_,now_us_,true);
     return send(BusSide::Front,15,{0x82,static_cast<uint8_t>(physical_>>8),static_cast<uint8_t>(physical_)});
 }
 
@@ -162,7 +162,14 @@ void Hub::announce(BusSide side) {
     // address and vendor. Preserve both payloads and ordering.
     send(side, 15, {0xa6, 6, static_cast<uint8_t>(front ? 0x10 : 0x80), 0, 0});
     if (pa != 0xffff) send(side, 15, {0x84, static_cast<uint8_t>(pa >> 8), static_cast<uint8_t>(pa), static_cast<uint8_t>(front ? 4 : 0)});
-    send(side, 15, {0x87, 0, 0, 0});
+    send_vendor(side);
+}
+
+// Tells other Amities what this is. An added Amity's activity can be older news
+// than the main's.
+void Hub::send_vendor(BusSide side) {
+    const auto id = transport_.decides_activity() ? system::main_amity_vendor_id : system::added_amity_vendor_id;
+    send(side, 15, {0x87, static_cast<uint8_t>(id >> 16), static_cast<uint8_t>(id >> 8), static_cast<uint8_t>(id)});
 }
 
 bool Hub::update_observation(system::OwnedAdapterSnapshot& report)const {
@@ -176,17 +183,17 @@ bool Hub::update_observation(system::OwnedAdapterSnapshot& report)const {
         assign(observation.side,device.bus==BusSide::Front?system::Side::front:system::Side::back);
         assign(observation.osd_name,device.name);assign(observation.logical_address,device.address);
         assign(observation.physical_address,device.physical_address);assign(observation.device_type,device.type);
-        assign(observation.vendor_id,device.vendor_id);assign(observation.resolved,!device.name.empty());
+        assign(observation.vendor_id,device.vendor_id);assign(observation.resolved,!device.name.empty()&&neighbors_[device.bus==BusSide::Front?0:1][device.address].kind!=Neighbor::Kind::Unknown);
     }
     size_t neighbors=0;
     for(const auto side:{system::Side::front,system::Side::back})for(uint8_t address=0;address<15;++address){
         const auto& neighbor=neighbors_[side==system::Side::front?0:1][address];
         // An adapter may have no physical address to tell.
-        if(neighbor.name==Neighbor::Name::Other||(neighbor.physical_address==0xffff&&neighbor.name!=Neighbor::Name::Amity))continue;
+        if(neighbor.kind==Neighbor::Kind::Other||(neighbor.physical_address==0xffff&&neighbor.kind!=Neighbor::Kind::Amity))continue;
         if(report.neighbors.size()==neighbors){report.neighbors.emplace_back();changed=true;}
         auto& observation=report.neighbors[neighbors++];
         assign(observation.side,side);assign(observation.logical_address,address);
-        assign(observation.physical_address,neighbor.physical_address);assign(observation.amity,neighbor.name==Neighbor::Name::Amity);
+        assign(observation.physical_address,neighbor.physical_address);assign(observation.amity,neighbor.kind==Neighbor::Kind::Amity);
     }
     if(report.neighbors.size()!=neighbors){report.neighbors.resize(neighbors);changed=true;}
     return changed;
@@ -205,7 +212,8 @@ Device *Hub::find_device(const std::string &name, std::optional<BusSide> side) {
        name.size()>42&&name[41]==':'&&name.rfind("@foreign:",0)==0)return nullptr;
     if (!side && owner_source_side_ && name == current().source) side = owner_source_side_;
     if (!side && owner_audio_side_ && name == current().audio) side = owner_audio_side_;
-    for (auto& device : devices_) if (device.name == name && (!side || device.bus == *side)) {
+    // Another Amity can have the name of a device.
+    for (auto& device : devices_) if (device.name == name && (!side || device.bus == *side) && !is_amity(device)) {
         // It can have said something before this adapter can talk to it.
         if (!transport_.awaits_address(device.bus)) return &device;
         pending_resolution_ |= device.bus == BusSide::Front ? 1 : 2;
@@ -228,7 +236,7 @@ bool Hub::send(BusSide side, uint8_t dest, std::initializer_list<uint8_t> data) 
 }
 
 void Hub::source_is_at(BusSide side, uint16_t physical) {
-    source_at_ = {side, physical}; input_selected(side, physical, true);
+    source_at_ = {side, physical}; input_selected(side, physical, now_us_, true);
 }
 
 // The input that the activity's switch is on counts as selected, too. The
@@ -236,13 +244,13 @@ void Hub::source_is_at(BusSide side, uint16_t physical) {
 void Hub::switch_is_at(BusSide side, uint16_t physical) {
     const bool own = current().source.empty();
     const auto known = selected_input_[side == BusSide::Front ? 0 : 1].physical;
-    input_selected(side, own || known == 0xffff ? physical : known, own);
+    input_selected(side, own || known == 0xffff ? physical : known, now_us_, own);
 }
 
-void Hub::input_selected(BusSide side, uint16_t physical, bool own) {
+void Hub::input_selected(BusSide side, uint16_t physical, uint64_t at, bool own) {
     auto &input = selected_input_[side == BusSide::Front ? 0 : 1];
     if (!own && input.own && input.physical != physical) return;
-    input = {physical, now_us_, own || input.own};
+    input = {physical, at, own || input.own};
 }
 
 bool Hub::select_source(const Device &source) {
@@ -325,6 +333,57 @@ void Hub::tick(uint64_t now_us) {
     if (audio_query_pending_ && now_us_ >= audio_query_due_ && !owner_audio_held_) request_audio_status();
 }
 
+// An Amity always tells its vendor ID. A device can leave the question
+// unanswered, and is equipment once it had the time. That ends with a scan, as
+// nothing was on the wire for longer than an answer takes.
+void Hub::answers_over(BusSide side) {
+    const auto wire = side == BusSide::Front ? 0 : 1;
+    for (uint8_t address = 0; address < 15; ++address) {
+        auto &told = neighbors_[wire][address];
+        if (told.kind != Neighbor::Kind::Unknown || !told.since || vendor_requested_[wire][address] < told.since) continue;
+        told_vendor(side, address, 0, false);
+    }
+}
+
+// The answer can also get lost, so the question is asked once more later. This
+// finds whose time is over, and gives receive() what it needs for
+// ReceiveStep::Silence. While a scan or an activity's steps keep the wire busy,
+// an answer can still be on its way.
+bool Hub::unanswered(BusSide side, cec::Frame &frame) const {
+    if (discovering_ || transport_.activity_step_pending()) return false;
+    for (uint8_t address = 0; address < 15; ++address) {
+        const auto &told = neighbors_[side == BusSide::Front ? 0 : 1][address];
+        if (told.answered || !told.since || now_us_ - told.since < (told.asked_again ? answer_time_us : first_answer_time_us)) continue;
+        frame = {{static_cast<uint8_t>(address << 4 | (side == BusSide::Front ? front_ : back_)), 0x8c}, 2};
+        return true;
+    }
+    return false;
+}
+
+bool Hub::is_amity(const Device &device) const {
+    return neighbors_[device.bus == BusSide::Front ? 0 : 1][device.address].kind == Neighbor::Kind::Amity;
+}
+
+// This address told its vendor ID, or that it has none (0), or it did not answer.
+// What waited to know whether it is another Amity goes on.
+void Hub::told_vendor(BusSide side, uint8_t address, uint32_t vendor, bool answered) {
+    const auto wire = side == BusSide::Front ? 0 : 1;
+    auto &told = neighbors_[wire][address];
+    const auto kind = system::is_amity_vendor_id(vendor) ? Neighbor::Kind::Amity : Neighbor::Kind::Other;
+    if (auto *d = discovery_device(side, address)) d->vendor_id = vendor;
+    told.added = vendor == system::added_amity_vendor_id;
+    told.answered = answered;
+    if (std::exchange(told.kind, kind) == kind) return;
+    if (side == BusSide::Back) address_reported(address);
+    resolve_device(side, address, true);
+    if (asked_for_[wire].unknown == address) asked_by(side, address);
+    if (const auto at = std::exchange(told.announced, 0)) {
+        if (kind == Neighbor::Kind::Amity) amity_selected(side, told.physical_address, at);
+        source_thief(side, address, at);
+    }
+    ask_after_switch(side);
+}
+
 void Hub::invalidate_endpoint(BusSide side, uint8_t address) {
     transport_.invalidate_binding(side, address);
     // Raw held state has no retained endpoint. The next repeat or release
@@ -347,12 +406,13 @@ void Hub::begin_discovery(uint8_t sides) {
 
 // Which device that reported in this scan is nearest to the adapter, or 15. A
 // parent precedes its descendants numerically (2.0.0.0 < 2.1.0.0). Another
-// adapter does not count, because the address it tells can be its own default.
+// adapter does not count, because the address it tells can be its own default,
+// nor does one that can still turn out to be an adapter.
 uint8_t Hub::nearest_told() const {
     uint8_t nearest = 15;
     for (uint8_t from = 0; from < 15; ++from) {
         const auto &told = neighbors_[1][from];
-        if (!(told_in_scan_ & (1u << from)) || told.name == Neighbor::Name::Amity || !usable_front_physical_address(told.physical_address)) continue;
+        if (!(told_in_scan_ & (1u << from)) || told.kind != Neighbor::Kind::Other || !usable_front_physical_address(told.physical_address)) continue;
         if (nearest == 15 || told.physical_address < neighbors_[1][nearest].physical_address) nearest = from;
     }
     return nearest;
@@ -366,9 +426,23 @@ void Hub::determine_front_physical_address(uint16_t fallback) {
     // from it here. An explicit settings save selects this observation or its
     // new fallback.
     // finish_discovery() applies the fallback, after the Display side's scan.
-    address_basis_ = detected_physical_ ? AddressBasis::Chosen : AddressBasis::Default;
-    default_physical_ = fallback;
+    choose_address(fallback);
     if (detected_physical_) physical_ = *detected_physical_;
+}
+
+// A device ahead of the one that told the address can still be unknown. If it
+// turns out to be a receiver or switch, address_reported() corrects the address.
+// Without such a device the address is final.
+void Hub::choose_address(uint16_t fallback) {
+    default_physical_ = fallback;
+    address_basis_ = detected_physical_ ? AddressBasis::Chosen : AddressBasis::Default;
+    if (!detected_physical_) return;
+    reporter_ = 15;
+    for (uint8_t from = 0; from < 15; ++from) {
+        const auto &other = neighbors_[1][from];
+        if (other.kind == Neighbor::Kind::Other && other.physical_address == *detected_physical_) reporter_ = from;
+        if (other.kind == Neighbor::Kind::Unknown && behind(*detected_physical_, other.physical_address)) address_basis_ = AddressBasis::Reported;
+    }
 }
 
 // The default is a guess. It is wrong if a device on the Display side has that
@@ -376,14 +450,18 @@ void Hub::determine_front_physical_address(uint16_t fallback) {
 // both on one input drops one. A receiver's own adapters have it on TV input
 // 1. The adapter then tells no address until a device behind it does. Other
 // adapters do not count. They are no equipment, and of several that share a
-// default one can be right.
+// default one can be right. Until it is known which of the two is there, nothing
+// changes.
 bool Hub::apply_default() {
     if (address_basis_ != AddressBasis::Default) return false;
-    const bool taken = std::any_of(std::begin(neighbors_[0]), std::end(neighbors_[0]), [&](const Neighbor &other) {
-        return other.physical_address == default_physical_ && other.name != Neighbor::Name::Amity;
-    });
+    const auto there = [&](Neighbor::Kind kind) {
+        return std::any_of(std::begin(neighbors_[0]), std::end(neighbors_[0]), [&](const Neighbor &other) {
+            return other.physical_address == default_physical_ && other.kind == kind;
+        });
+    };
+    const bool taken = there(Neighbor::Kind::Other);
     // A running scan can still find such a device.
-    if (!taken && physical_ == 0xffff && discovering_) return false;
+    if (!taken && (there(Neighbor::Kind::Unknown) || (physical_ == 0xffff && discovering_))) return false;
     const uint16_t selected = taken ? 0xffff : default_physical_;
     return std::exchange(physical_, selected) != selected;
 }
@@ -399,13 +477,12 @@ void Hub::address_changed() {
 
 // The boot scan heard no address, often because the devices behind the
 // adapter were still starting after a power cut. The first one that tells its
-// address replaces the default, in a later scan or unasked. Its name must be
-// known, as it could be another adapter; one that tells none in a whole scan
-// is a device.
-void Hub::address_reported(uint8_t from, bool scanned) {
+// address replaces the default, in a later scan or unasked. It must be known not
+// to be another adapter.
+void Hub::address_reported(uint8_t from) {
     if (address_basis_ != AddressBasis::Default && address_basis_ != AddressBasis::Reported) return;
     const auto &told = neighbors_[1][from];
-    if (told.name == Neighbor::Name::Amity || (told.name == Neighbor::Name::Unknown && !scanned)) return;
+    if (told.kind != Neighbor::Kind::Other) return;
     if (!usable_front_physical_address(told.physical_address)) return;
     if (address_basis_ == AddressBasis::Reported) {
         if (told.physical_address == physical_) return;
@@ -415,7 +492,7 @@ void Hub::address_reported(uint8_t from, bool scanned) {
         // One that corrects itself can now be behind a device that contradicted
         // it. Other addresses told before can be as outdated as its own was.
         for (uint8_t other = 0; other < 15; ++other)
-            if (const auto &ahead = neighbors_[1][other]; ahead.name == Neighbor::Name::Other &&
+            if (const auto &ahead = neighbors_[1][other]; ahead.kind == Neighbor::Kind::Other &&
                 usable_front_physical_address(ahead.physical_address) && behind(neighbors_[1][from].physical_address, ahead.physical_address)) from = other;
     }
     const auto address = neighbors_[1][from].physical_address;
@@ -425,8 +502,7 @@ void Hub::address_reported(uint8_t from, bool scanned) {
 
 bool Hub::apply_default_front_physical_address(uint16_t fallback) {
     if (address_basis_ == AddressBasis::Unscanned) return false; // Let the pending initial scan choose.
-    default_physical_ = fallback;
-    address_basis_ = detected_physical_ ? AddressBasis::Chosen : AddressBasis::Default;
+    choose_address(fallback);
     if (detected_physical_) return std::exchange(physical_, *detected_physical_) != *detected_physical_;
     return apply_default();
 }
@@ -445,7 +521,7 @@ void Hub::finish_discovery() {
     const Device previous = before ? *before : Device{};
     devices_ = std::move(discovery_);
     discovering_ = false;
-    if (const auto nearest = nearest_told(); nearest != 15) address_reported(nearest, true);
+    if (const auto nearest = nearest_told(); nearest != 15) address_reported(nearest);
     if (apply_default()) address_changed();
     else if (physical_ == 0xffff) announce(BusSide::Front);
     if (!rescanned && !reported) return;
@@ -465,7 +541,8 @@ Device *Hub::discovery_device(BusSide side, uint8_t address) {
 // one that told its name at the same place before.
 std::string Hub::told_name(const Device &device) const {
     if (device.name.empty() && discovering_) for (const auto &before : devices_)
-        if (before.bus == device.bus && before.address == device.address && before.physical_address == device.physical_address) return before.name;
+        if (before.bus == device.bus && before.address == device.address && before.physical_address == device.physical_address &&
+            !system::is_amity_vendor_id(before.vendor_id)) return before.name;
     return device.name;
 }
 
@@ -477,15 +554,18 @@ void Hub::resolve_device(BusSide side, uint8_t address, bool restore_route) {
     auto &devices = discovering_ ? discovery_ : devices_;
     // Python's dictionary replaces the previous record when a known OSD name
     // moves to a new logical address. Physical-address conflicts are bus local.
-    // The adapters of one Amity share its OSD name, and those without a physical
-    // address of their own report the same default, so none of them stands for
-    // another device. Dropping one for another makes its next report introduce
-    // it again, and the answers to its questions do the same to the others.
+    // The adapters of one Amity share its OSD name, another Amity or a device can
+    // have the same one, and adapters without a physical address of their own
+    // report the same default. So no adapter stands for another device, nor does
+    // anything that can still turn out to be one. Dropping one for another makes
+    // its next report introduce it again, and the answers to its questions do the
+    // same to the others.
+    const auto equipment = [&](uint8_t from) { return neighbors_[side == BusSide::Front ? 0 : 1][from].kind == Neighbor::Kind::Other; };
+    if (!equipment(address)) return;
     devices.erase(std::remove_if(devices.begin(), devices.end(), [&](const Device &other) {
-        if (other.bus == side && other.address == address) return false;
-        if (system::is_amity_osd_name(device.name) || system::is_amity_osd_name(other.name)) return false;
-        return (!device.name.empty() && other.name == device.name && other.bus == side) ||
-               (device.physical_address != 0xffff && other.bus == side && other.physical_address == device.physical_address);
+        if (other.bus != side || other.address == address || !equipment(other.address)) return false;
+        return (!device.name.empty() && other.name == device.name) ||
+               (device.physical_address != 0xffff && other.physical_address == device.physical_address);
     }), devices.end());
     if (restore_route && device.name == current().source && !device.name.empty() && device.physical_address != 0xffff) {
         if (!discovering_) { receive_step_=ReceiveStep::Input;pending_resolution_=resume_received(); }
@@ -497,6 +577,9 @@ void Hub::discovered(BusSide side, uint8_t address, uint8_t reported) {
     if (address > 14) return;
     auto &asked = name_requested_[side == BusSide::Front ? 0 : 1][address];
     auto &typed = type_requested_[side == BusSide::Front ? 0 : 1][address];
+    auto &identified = vendor_requested_[side == BusSide::Front ? 0 : 1][address];
+    auto &told = neighbors_[side == BusSide::Front ? 0 : 1][address];
+    if (told.kind == Neighbor::Kind::Unknown && !told.since) told.since = std::max<uint64_t>(now_us_, 1);
     if (const auto *known = discovery_device(side, address)) {
         // A request still inside CEC's 1 s reply time stands. Active Source
         // carries no device type; Report Physical Address does. A scan also
@@ -504,7 +587,9 @@ void Hub::discovered(BusSide side, uint8_t address, uint8_t reported) {
         // address to ask from. At address 0 the name "TV", the type and the HDMI
         // address are then only assumed, and another Amity's adapter can be there.
         const bool scanned = reported == 0, assumed = scanned && address == 0;
-        const bool located = neighbors_[side == BusSide::Front ? 0 : 1][address].physical_address != 0xffff;
+        const bool located = told.physical_address != 0xffff;
+        if (!told.answered && (scanned || reported == 0x82 || reported == 0x84) &&
+            now_us_ - identified >= 1000000 && send(side, address, {0x8c})) identified = now_us_;
         if ((known->name.empty() || (assumed && known->name == "TV")) &&
             (scanned || reported == 0x82 || reported == 0x84) && now_us_ - asked >= 1000000 &&
             send(side, address, {0x46})) asked = now_us_;
@@ -514,16 +599,26 @@ void Hub::discovered(BusSide side, uint8_t address, uint8_t reported) {
     }
     Device d; d.bus = side; d.address = address;
     if (address == 0) { d.name = "TV"; d.resolved = true; d.physical_address = 0; d.type = 0; }
+    if (told.kind == Neighbor::Kind::Amity) d.vendor_id = told.added ? system::added_amity_vendor_id : system::main_amity_vendor_id;
+    // Every scan asks anew. A device that leaves the question unanswered can have
+    // the address of an Amity by now, which stays one only if it answers again.
+    if (told.kind != Neighbor::Kind::Other) { told.answered = told.asked_again = false; told.since = std::max<uint64_t>(now_us_, 1); }
     (discovering_ ? discovery_ : devices_).push_back(d);
     // Ask for every identity field, including one the introducing report
     // carried: during a scan that report may answer a request sent before it.
+    // The vendor ID comes before the name, which an Amity can share with a device.
     if (send(side, address, {0x83})) typed = now_us_;
+    if (send(side, address, {0x8c})) identified = now_us_;
     if (send(side, address, {0x46})) asked = now_us_;
-    send(side, address, {0x8c});
 }
 
 void Hub::vacant(BusSide side, uint8_t address) {
-    if (address < 15) neighbors_[side == BusSide::Front ? 0 : 1][address] = {};
+    if (address >= 15) return;
+    const auto wire = side == BusSide::Front ? 0 : 1;
+    auto &asked = asked_for_[wire];
+    neighbors_[wire][address] = {};
+    if (asked.answered == address) asked.answered = 15;
+    if (asked.unknown == address) asked_by(side, address);
 }
 
 // Whether the current source itself sent this. The activity's steps looked it
@@ -531,12 +626,14 @@ void Hub::vacant(BusSide side, uint8_t address) {
 // the answer to a path that is set up again is never taken for another theft,
 // on any wire that the request was heard on. At any other input the source is
 // known by its name, on its own wire and where another adapter reaches it.
-bool Hub::from_source(BusSide side, const std::string &name, uint16_t physical) {
+// Another Amity can have that name too.
+bool Hub::from_source(BusSide side, bool amity, const std::string &name, uint16_t physical) {
     const bool here = source_at_.side == side && source_at_.physical != 0xffff;
     if (physical != 0xffff && ((here && physical == source_at_.physical) ||
         (physical == asked_for_[side == BusSide::Front ? 0 : 1].physical && transport_.knows_source_at(physical)))) return true;
     auto source = current().source;
     if (source.empty() || !(owner_source_side_ ? *owner_source_side_ == side : transport_.hears(system::EquipmentRole::source, side))) return false;
+    if (amity) return false;
     if (!owner_source_side_) source.erase(0, 42); // Its owner, see execute_owned().
     // One without a name yet is another source if it is at another input.
     if (name.empty()) return !here || physical == 0xffff;
@@ -558,21 +655,30 @@ bool Hub::uses(system::EquipmentRole role, BusSide side, const std::string &name
 // nor switch, the activity is what its audio device plays. What else seems to be
 // connected through a device can be outdated. A display is ahead of everything,
 // so only what it says right after a selection is an answer to it.
-bool Hub::passes_on(BusSide side, const std::string &name, uint16_t physical) const {
+bool Hub::passes_on(BusSide side, const std::string &name, uint16_t physical, uint64_t at) const {
     const auto &input = selected_input_[side == BusSide::Front ? 0 : 1];
-    if (input.physical != 0xffff && (physical ? behind(input.physical, physical) : now_us_ - input.at < answer_time_us)) return true;
+    if (input.physical != 0xffff && (physical ? behind(input.physical, physical) : at < input.at + answer_time_us)) return true;
     using Role = system::EquipmentRole;
     const bool sound_only = current().source.empty() && equipment_[static_cast<size_t>(Role::switch_device)].name.empty();
     return uses(Role::switch_device, side, name) || (sound_only && uses(Role::audio, side, name));
 }
 
 // The last activity may have set the switch after another Amity had selected
-// the current source. Only this adapter knows that, so it asks for it again.
+// the current source. Only this adapter knows that, so it asks for it again. It
+// can learn later that it was an Amity, so what counts is how close together the
+// two were, and this activity's start after them.
 void Hub::ask_after_switch(BusSide side) {
     auto& set = switch_set_[side == BusSide::Front ? 0 : 1];
-    const auto recent = [&](uint64_t at) { return at && now_us_ - at < 1000000; };
+    const auto then = std::max(set.wanted_at, activity_began_);
+    const auto recent = [&](uint64_t at) { return at && at <= then && then - at < 1000000; };
     if (!source_elsewhere_ || !recent(set.at) || !recent(set.wanted_at)) return;
     set.at = 0; ask_for(side, set.wanted);
+}
+
+// Another Amity selected this input, maybe before it was known to be one.
+void Hub::amity_selected(BusSide side, uint16_t physical, uint64_t at) {
+    auto& set = switch_set_[side == BusSide::Front ? 0 : 1];
+    if (at >= set.wanted_at) { set.wanted = physical; set.wanted_at = at; }
 }
 
 // Whether this Amity holds on to its activity's path against another Amity.
@@ -592,42 +698,83 @@ bool Hub::leads_away(BusSide side, uint16_t physical) const {
     return input == 0xffff || (input != physical && !behind(input, physical));
 }
 
+// Whether an activity began or an input was selected after this time. What was
+// on the display then, and is only judged now, has made way for it.
+bool Hub::replaced(BusSide side, uint64_t at) const {
+    const auto wire = side == BusSide::Front ? 0 : 1;
+    return at < std::max({activity_began_, selected_input_[wire].at, asked_for_[wire].at});
+}
+
+// It is known now whether another Amity is at the address that asked for an
+// input last.
+void Hub::asked_by(BusSide side, uint8_t address) {
+    const auto wire = side == BusSide::Front ? 0 : 1;
+    const auto& sender = neighbors_[wire][address];
+    auto& asked = asked_for_[wire];
+    asked.unknown = 15; asked.amity = sender.kind == Neighbor::Kind::Amity; asked.added = sender.added;
+    if (asked.amity) {
+        amity_selected(side, asked.physical, asked.at);
+        if (!replaced(side, asked.at)) {
+            // One that has not heard of this activity yet still asks for the last
+            // one's input, also after this one's was selected.
+            asked.insisted = leads_away(side, asked.physical) && insists(side, asked.added);
+            if (asked.insisted) transport_.path_stolen();
+            if (!current().source.empty()) input_selected(side, asked.physical, asked.at);
+        }
+    }
+    if (asked.answered < 15) source_thief(side, std::exchange(asked.answered, 15), asked.answered_at);
+}
+
 // A source puts itself on the display. Any other than the current one goes to
 // Standby, and the owner sets up the activity's path again.
-void Hub::source_thief(BusSide side, uint8_t address) {
+void Hub::source_thief(BusSide side, uint8_t address, uint64_t at) {
     const bool behind = side == BusSide::Back;
-    const auto name = neighbors_[behind ? 1 : 0][address].name;
+    auto &neighbor = neighbors_[behind ? 1 : 0][address];
+    // What the sender told about itself.
+    const auto* sender = discovery_device(side, address);
+    const auto physical = sender ? sender->physical_address : uint16_t{0xffff};
+    const bool amity = neighbor.kind == Neighbor::Kind::Amity, own_adapter = transport_.own_adapter(address, physical);
+    // Without its vendor ID it can be another Amity's adapter or a source.
+    // told_vendor() goes on once that is known.
+    const auto wait = [&] {
+        if (neighbor.kind != Neighbor::Kind::Unknown || own_adapter) return false;
+        neighbor.announced = std::max<uint64_t>(at, 1);
+        discovered(side, address, 0x04); // Asks one that has not introduced itself.
+        return true;
+    };
+    auto& asked = asked_for_[behind ? 1 : 0];
+    const bool requested = !transport_.decides_activity() && !amity && asked.physical == physical && at < asked.at + answer_time_us;
+    // Another Amity's input, or a source that it asked for, has made way since.
+    if ((amity || (requested && asked.amity)) && replaced(side, at)) return;
     if (selected_ < 0) {
+        if (!behind) return;
         // Another Amity can have heard of an activity's start before this one.
-        if (!behind || (name == Neighbor::Name::Amity && !transport_.decides_activity())) return;
+        if (!transport_.decides_activity() && (amity || (own_adapter && !neighbor.answered) || wait())) return;
 #ifdef ESP_PLATFORM
         ESP_LOGI("amity_hub", "Source policy sender=%u current=standby action=force_standby",address);
 #endif
         send(BusSide::Front,15,{0x36});receive_step_=ReceiveStep::ForceBack;pending_resolution_=resume_received();
         return;
     }
-    // What the sender told about itself.
-    const auto* sender = discovery_device(side, address);
-    const auto physical = sender ? sender->physical_address : uint16_t{0xffff};
     // On its Display side an adapter answers only for the switch input that it
     // selects for the activity. What the display or the switch shows by itself is
     // not its concern, and the switch may say so whenever its input is selected.
     if (!behind && !(selects_upstream_ && same_switch(physical_, physical))) return;
     // The activity's own lookup did not find the source, so this may be it.
+    if (source_missing_ || wait()) return;
     const auto told = sender ? told_name(*sender) : std::string{};
-    if (source_missing_ || from_source(side, told, physical)) return;
+    if (from_source(side, neighbor.kind != Neighbor::Kind::Other, told, physical)) return;
     // An adapter announces an input that its activity needs. This Amity's own
     // are part of the path, and so is another Amity's when it has the source.
-    if (transport_.own_adapter(address, physical)) {
-        if (name != Neighbor::Name::Other) { input_selected(side, physical); return; }
+    if (own_adapter) {
+        if (amity || !neighbor.answered) { input_selected(side, physical, at); return; }
         // A device on another display's wire has the same addresses, or one
         // had them here before the adapter was plugged in ahead of it.
-        send(side, address, {0x46});
+        send(side, address, {0x8c});
     }
-    const bool amity = name == Neighbor::Name::Amity;
-    if (amity && source_elsewhere_) { input_selected(side, physical); return; }
+    if (amity && source_elsewhere_) { input_selected(side, physical, at); return; }
     if (!amity && uses(system::EquipmentRole::switch_device, side, told)) switch_is_at(side, physical);
-    if (!amity && passes_on(side, told, physical)) return;
+    if (!amity && passes_on(side, told, physical, at)) return;
     // Otherwise that Amity's activity is not this one's, and the one that
     // decides is right. The same goes for one that asks for this source again
     // after its input was taken back once: if both insisted, they would take
@@ -636,9 +783,9 @@ void Hub::source_thief(BusSide side, uint8_t address) {
     // An added Amity can have lost the main. One that is connected insists
     // against it, but not for ever, as a loss takes a while to be noticed.
     // The answer to a request that it insisted against already does not count.
-    auto& asked = asked_for_[behind ? 1 : 0];
-    const bool added = amity ? neighbors_[behind ? 1 : 0][address].added : asked.added;
-    const bool requested = !transport_.decides_activity() && !amity && asked.physical == physical && now_us_ - asked.at < answer_time_us;
+    const bool added = amity ? neighbor.added : asked.added;
+    // asked_by() goes on once it is known who asked.
+    if (requested && asked.unknown < 15) { asked.answered = address; asked.answered_at = at; return; }
     if (!amity && !requested) asked.taken_back = 0;
     else if (!(requested && std::exchange(asked.insisted, false)) && !insists(side, added) && (amity || asked.times > 1)) return;
 #ifdef ESP_PLATFORM
@@ -649,12 +796,13 @@ void Hub::source_thief(BusSide side, uint8_t address) {
     // its sound device when the activity has just switched it on, before an input
     // is selected on its wire. Without them the activity would have no picture or
     // sound, so they only lose the input.
+    const auto& input = selected_input_[behind ? 1 : 0];
     const bool own = uses(system::EquipmentRole::display, side, told) ||
-        (selected_input_[behind ? 1 : 0].physical == 0xffff && uses(system::EquipmentRole::audio, side, told));
+        ((input.physical == 0xffff || at < input.at) && uses(system::EquipmentRole::audio, side, told));
     // What another Amity asked for is not turned off either: it can be the
     // source of the next activity, and that Amity turns off what is its own.
     if (behind && !amity && !own && !(requested && asked.amity)) send(side, address, {0x36});
-    transport_.path_stolen();
+    if (!replaced(side, at)) transport_.path_stolen();
 }
 
 uint8_t Hub::resume_received(){
@@ -666,7 +814,7 @@ uint8_t Hub::resume_received(){
         else if(pending_resolution_)return pending_resolution_;
         break;
     case ReceiveStep::ForceBack:send(BusSide::Back,15,{0x36});break;
-    case ReceiveStep::Done:case ReceiveStep::Frame:return 0;
+    case ReceiveStep::Done:case ReceiveStep::Frame:case ReceiveStep::Silence:return 0;
     }
     receive_step_=ReceiveStep::Done;
     return transport_.activity_step_pending()?4:0;
@@ -681,11 +829,11 @@ void Hub::identity(BusSide side, const cec::Frame &frame) {
     case 0x83:
         if (pa != 0xffff) send(side, 15, {0x84, static_cast<uint8_t>(pa >> 8), static_cast<uint8_t>(pa), static_cast<uint8_t>(front ? 4 : 0)});
         break;
-    case 0x8c: send(side, 15, {0x87, 0, 0, 0}); break;
+    case 0x8c: send_vendor(side); break;
     case 0xa5: send(side, 15, {0xa6, 6, static_cast<uint8_t>(front ? 0x10 : 0x80), 0, 0}); break;
     case 0x46: {
         if (src == 15) break;
-        const auto reply = "\x47" + osd_name_;
+        const auto reply = "\x47" + transport_.osd_name().substr(0, 14);
         transport_.send(side, src, reinterpret_cast<const uint8_t *>(reply.data()), reply.size());
         break;
     }
@@ -711,6 +859,19 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
     receive_step_ = step;
     if (frame.size < 2 || frame.size > 16 || frame.source() == (side == BusSide::Front ? front_ : back_)) return 0;
     if (frame.destination() != 15 && frame.destination() != (side == BusSide::Front ? front_ : back_)) return 0;
+    if (step == ReceiveStep::Silence) {
+        const auto wire = side == BusSide::Front ? 0 : 1;
+        auto &silent = neighbors_[wire][frame.source()];
+        silent.since = std::exchange(silent.asked_again, true) ? 0 : now_us_;
+        if (silent.since) {
+            auto &identified = vendor_requested_[wire][frame.source()];
+            if (now_us_ - identified >= 1000000 && send(side, frame.source(), {0x8c})) identified = now_us_;
+            return 0;
+        }
+        told_vendor(side, frame.source(), 0, false);
+        if (side == BusSide::Front && apply_default()) address_changed();
+        return pending_resolution_;
+    }
     if(step!=ReceiveStep::Frame)return resume_received();
     const auto op = frame.data[1];
     const bool active = op == 0x82 && frame.size >= 4 && frame.destination() == 15 && frame.source() < 15 &&
@@ -763,29 +924,25 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
             d->name.clear();
             for (uint8_t i = 2; i < frame.size; ++i) if (frame.data[i]) d->name += static_cast<char>(frame.data[i]);
             const auto reported = d->name;
-            if (auto &told = neighbors_[side == BusSide::Front ? 0 : 1][frame.source()]; !reported.empty()) {
-                told.name = system::is_amity_osd_name(reported) ? Neighbor::Name::Amity : Neighbor::Name::Other;
-                told.added = system::added_amity_osd_name(reported);
-            }
-            if (side == BusSide::Back) address_reported(frame.source());
             if (!old_name.empty() && old_name != reported) invalidate_endpoint(side,frame.source());
             resolve_device(side, frame.source(), listed != reported);
         }
     } else if (op == 0x87 && frame.size >= 5 && frame.destination() == 15 && frame.source() < 15) {
         discovered(side,frame.source(),op);
-        if (auto *d = discovery_device(side, frame.source())) d->vendor_id = (frame.data[2] << 16) | (frame.data[3] << 8) | frame.data[4];
+        told_vendor(side, frame.source(), (frame.data[2] << 16) | (frame.data[3] << 8) | frame.data[4]);
+    } else if (op == 0x00 && frame.size >= 3 && frame.data[2] == 0x8c && frame.destination() != 15 && frame.source() < 15) {
+        told_vendor(side, frame.source(), 0);
     } else if (op == 0x86 && frame.size >= 4 && frame.destination() == 15) {
         const auto physical = static_cast<uint16_t>((frame.data[2] << 8) | frame.data[3]);
         auto& asked = asked_for_[side == BusSide::Front ? 0 : 1];
         if (asked.physical != physical) asked = {};
-        const auto& told = neighbors_[side == BusSide::Front ? 0 : 1][frame.source()];
         asked.physical = physical; asked.at = now_us_; ++asked.times;
-        asked.amity = told.name == Neighbor::Name::Amity; asked.added = told.added;
-        // One that has not heard of this activity yet still asks for the last
-        // one's input, also after this one's was selected.
-        asked.insisted = asked.amity && leads_away(side, physical) && insists(side, asked.added);
-        if (asked.insisted) transport_.path_stolen();
-        if ((asked.amity && !current().source.empty()) || transport_.knows_source_at(physical)) input_selected(side, physical);
+        asked.unknown = 15; asked.amity = asked.added = asked.insisted = false;
+        if (const auto from = frame.source(); from < 15) {
+            if (neighbors_[side == BusSide::Front ? 0 : 1][from].kind != Neighbor::Kind::Unknown) asked_by(side, from);
+            else { asked.unknown = from; discovered(side, from, op); }
+        }
+        if (transport_.knows_source_at(physical)) input_selected(side, physical, now_us_);
     } else if (op == 0x7a && frame.size >= 3 && frame.destination() != 15) {
         auto* d = find_device(key_name(0x41),owner_audio_side_);
         if (d && d->bus == side && d->address == frame.source()) {
@@ -796,13 +953,11 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
         }
     }
     if (side == BusSide::Front && apply_default()) address_changed();
-    if ((active || op == 0x86) && frame.size >= 4 && neighbors_[side == BusSide::Front ? 0 : 1][frame.source()].name == Neighbor::Name::Amity) {
-        auto& set = switch_set_[side == BusSide::Front ? 0 : 1];
-        set.wanted = static_cast<uint16_t>((frame.data[2] << 8) | frame.data[3]); set.wanted_at = now_us_;
-        ask_after_switch(side);
-    }
+    if (active && neighbors_[side == BusSide::Front ? 0 : 1][frame.source()].kind == Neighbor::Kind::Amity)
+        amity_selected(side, static_cast<uint16_t>((frame.data[2] << 8) | frame.data[3]), now_us_);
+    if (active || op == 0x86) ask_after_switch(side);
     // A source announces itself, or tells the display to wake up for it.
-    if (active || (side == BusSide::Back && op == 0x04 && frame.source() < 15 && frame.destination() != 15)) source_thief(side, frame.source());
+    if (active || (side == BusSide::Back && op == 0x04 && frame.source() < 15 && frame.destination() != 15)) source_thief(side, frame.source(), now_us_);
     return pending_resolution_;
 }
 

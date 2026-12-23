@@ -294,7 +294,7 @@ static void cold_switch_resumes_after_single_suppression(){
             if(frame.size==2&&frame.destination()==8&&frame.data[1]==0x36){++standby_attempts;return !dropped;}
             return true;
         };
-        fixture_incoming.push_back({2,{{0x8f,0x82,0x20,0},4}});run_idle(3);
+        fixture_incoming.push_back({2,{{0x8f,0x87,0,0,0x10},5}});fixture_incoming.push_back({2,{{0x8f,0x82,0x20,0},4}});run_idle(3);
         assert(standby_attempts==1&&hub.snapshot().discovering);
         fixture_finish_discovery(hub,generation);run_idle(2);
         assert(standby_attempts==1); // Resumption must not repeat an admitted or dropped36.
@@ -322,7 +322,7 @@ static void audio_query_finishes_after_opaque_lookup(){
     assert(hub.snapshot().current_activity==0&&!hub.snapshot().activity_settling&&queries==1);
     // Preserve the original failed-query continuation, then replace the
     // audio record passively without performing a scan or changing activity.
-    fixture_time+=300000000;fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0,4},5}});run_idle(1);assert(queries==2);
+    fixture_time+=300000000;fixture_incoming.push_back({2,{{0x8f,0x87,0,0,0x10},5}});fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0,4},5}});run_idle(1);assert(queries==2);
     blocked=false;fixture_time+=500001;fixture_sent.clear();const auto generation=hub.snapshot().discovery_generation;
     run_idle(1);assert(hub.snapshot().discovering&&queries==2);
     fixture_finish_discovery(hub,generation);run_idle(2);

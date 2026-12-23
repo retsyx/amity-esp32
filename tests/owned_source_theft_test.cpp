@@ -25,9 +25,13 @@ struct Wire:Transport {
     bool follows_main()const override{return follows;}
     bool send(BusSide side,uint8_t destination,const uint8_t* data,size_t size)override{sent.push_back({side,destination,{data,data+size}});return true;}
 };
-static void device(Hub& hub,BusSide side,uint8_t address,const char* osd){
+// Everything tells its vendor ID before its name.
+static void identified(Hub& hub,BusSide side,uint8_t address,uint32_t vendor=0x10){
+    hub.receive(side,{{static_cast<uint8_t>((address<<4)|15),0x87,static_cast<uint8_t>(vendor>>16),static_cast<uint8_t>(vendor>>8),static_cast<uint8_t>(vendor)},5});
+}
+static void device(Hub& hub,BusSide side,uint8_t address,const char* osd,uint32_t vendor=0x10){
     hub.discovered(side,address);
-    cec::Frame pa{{static_cast<uint8_t>((address<<4)|15),0x84,static_cast<uint8_t>(address==4?0x10:address==8?0x20:0x30),0,4},5};hub.receive(side,pa);
+    cec::Frame pa{{static_cast<uint8_t>((address<<4)|15),0x84,static_cast<uint8_t>(address==4?0x10:address==8?0x20:0x30),0,4},5};hub.receive(side,pa);identified(hub,side,address,vendor);
     cec::Frame label;label.data[0]=static_cast<uint8_t>((address<<4)|(side==BusSide::Back?0:4));label.data[1]=0x47;label.size=2;
     while(*osd)label.data[label.size++]=static_cast<uint8_t>(*osd++);
     hub.receive(side,label);
@@ -93,6 +97,7 @@ static void source_input_comparison(){
         assert(std::exchange(wire.stolen,0)==1&&std::count_if(wire.sent.begin(),wire.sent.end(),[&](const auto& sent){return sent.destination==frame.source()&&sent.data[0]==0x36;})==1);};
     m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.selected=true;context.generation=1;
     context.source=name(member,m::Side::back,"Source");assert(hub.execute_owned(context));
+    for(const uint8_t address:{3,9,11})identified(hub,BusSide::Back,address);
     // Not looked up yet: one without a name could be the source.
     quiet(at(9,0x30));stolen(at(8,0x20));
     auto route=context;route.kind=m::OwnedIntentKind::source_input;route.target=*context.source;assert(hub.execute_owned(route));
@@ -119,7 +124,7 @@ static void source_input_comparison(){
 // one of the same name on another wire is, and so is one beside the path.
 static void what_the_activity_goes_through(){
     Wire wire;Hub hub(wire);hub.set_addresses(4,0);
-    device(hub,BusSide::Back,14,"amity2");device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,5,"Receiver");
+    device(hub,BusSide::Back,14,"den",m::added_amity_vendor_id);device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,5,"Receiver");
     m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.selected=true;
     const auto start=[&]{++context.generation;assert(hub.execute_owned(context));};
     enum class Answer{none,repair,standby};
@@ -134,8 +139,9 @@ static void what_the_activity_goes_through(){
         role=name(member,m::Side::back,"Receiver");start();assert(answer(0x1000)==Answer::none);
         // A scan asks for its name again.
         device(hub,BusSide::Front,5,"Other");hub.begin_discovery(2);assert(answer(0x1000)==Answer::none);assert(thief(0x2000));
-        // Another device at its place, or its name at another place.
+        // Another device at its place, or its name at another place or an Amity's.
         device(hub,BusSide::Back,5,"Other");assert(thief(0x1000));hub.finish_discovery();
+        device(hub,BusSide::Back,5,"Receiver",m::added_amity_vendor_id);hub.begin_discovery(2);identified(hub,BusSide::Back,5);assert(thief(0x3000));hub.finish_discovery();
         device(hub,BusSide::Front,5,"Receiver");hub.begin_discovery(3);assert(thief(0x3000));hub.finish_discovery();
         device(hub,BusSide::Back,6,"Receiver");hub.begin_discovery(2);assert(thief(0x3000));hub.finish_discovery();device(hub,BusSide::Back,5,"Receiver");
         role=name(member,m::Side::front,"Receiver");start();assert(thief(0x1000));
@@ -144,7 +150,7 @@ static void what_the_activity_goes_through(){
     }
     // Just switched on by the activity, it is not turned off again before an
     // input is selected on its wire. Another device is.
-    device(hub,BusSide::Back,14,"amity2");device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,5,"Receiver");
+    device(hub,BusSide::Back,14,"den",m::added_amity_vendor_id);device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,5,"Receiver");
     context.source=name(member,m::Side::back,"Source");
     for(const auto kind:{m::EquipmentRole::audio,m::EquipmentRole::display}){
         auto& role=kind==m::EquipmentRole::audio?context.audio:context.display;
@@ -199,7 +205,7 @@ static void what_the_activity_goes_through(){
         for(const uint8_t adapter:{14,9}){wire.selected=adapter==9?0x1200:0xffff;asks(adapter,0x1200);assert(thief(0x1000));}
         wire.selected=0xffff;
         // A display answers it, for a while.
-        hub.tick(20000000+here*20000000);assert(answer(0)!=Answer::none);if(here)told();else speaks(0x82);assert(answer(0)==Answer::none);
+        hub.tick(20000000+!here*20000000);assert(answer(0)!=Answer::none);if(here)told();else speaks(0x82);assert(answer(0)==Answer::none);
         // Where the source is tells more.
         context.source=name(controller,m::Side::back,"Source");start();if(here)told();else speaks(0x82);assert(answer(0x2000)==Answer::none);
         asks(14,0x1200);assert(answer(0x1000)==Answer::none&&thief(0x2000));if(here)told();else speaks(0x82);assert(answer(0x1000)==Answer::none&&thief(0x2000));
@@ -218,7 +224,7 @@ static void another_amity_disagrees(){
     for(const auto role:{Role::main,Role::connected,Role::lost})for(const bool added:{false,true}){
         if(role==Role::main&&!added)continue;
         Wire wire;Hub hub(wire);hub.set_addresses(4,0);wire.decides=role==Role::main;wire.follows=role==Role::connected;
-        device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,8,"Other");device(hub,BusSide::Back,9,"Third");device(hub,BusSide::Back,14,added?"amity2":"amity");
+        device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,8,"Other");device(hub,BusSide::Back,9,"Third");device(hub,BusSide::Back,14,"den",added?m::added_amity_vendor_id:m::main_amity_vendor_id);
         m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.selected=true;context.source=name(member,m::Side::back,"Source");
         const auto start=[&]{++context.generation;assert(hub.execute_owned(context));auto route=context;route.kind=m::OwnedIntentKind::source_input;route.target=*context.source;assert(hub.execute_owned(route));};
         const auto taken_back=[&](const cec::Frame& frame){wire.sent.clear();hub.receive(BusSide::Back,frame);return std::exchange(wire.stolen,0)==1;};
@@ -244,7 +250,8 @@ static void another_amity_disagrees(){
 // moment, and what one has sent already reaches the shared line late.
 static void news_of_a_choice_is_on_its_way(){
     Wire wire;Hub hub(wire);hub.set_addresses(4,0);hub.tick(10000000);
-    device(hub,BusSide::Front,14,"amity2");device(hub,BusSide::Back,14,"amity2");device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,8,"Other");device(hub,BusSide::Back,9,"Third");device(hub,BusSide::Back,5,"Receiver");device(hub,BusSide::Front,5,"Receiver");
+    for(const auto side:{BusSide::Front,BusSide::Back})device(hub,side,14,"den",m::added_amity_vendor_id);
+    device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,8,"Other");device(hub,BusSide::Back,9,"Third");device(hub,BusSide::Back,5,"Receiver");device(hub,BusSide::Front,5,"Receiver");
     using Data=std::vector<uint8_t>;
     m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.selected=true;
     const auto start=[&]{wire.sent.clear();++context.generation;assert(hub.execute_owned(context));};
@@ -275,7 +282,7 @@ static void news_of_a_choice_is_on_its_way(){
 
     // An added Amity turns off no source that was asked for just before it
     // heard of the activity. That can be the one of the activity after it.
-    wire.decides=false;wire.follows=true;context.switch_device.reset();context.source=name(member,m::Side::back,"Source");device(hub,BusSide::Back,14,"amity");device(hub,BusSide::Back,5,"Receiver");
+    wire.decides=false;wire.follows=true;context.switch_device.reset();context.source=name(member,m::Side::back,"Source");device(hub,BusSide::Back,14,"amity",m::main_amity_vendor_id);device(hub,BusSide::Back,5,"Receiver");
     hub.tick(20000000);start();for(unsigned n=0;n<2;++n)assert(!hears(BusSide::Back,14,0x86,0x2000));start();step(m::OwnedIntentKind::source_input,*context.source);
     assert(hears(BusSide::Back,8,0x82,0x2000)&&standbys()==0);assert(hears(BusSide::Back,9,0x82,0x4000)&&standbys()==1);
     hub.tick(26000000);assert(hears(BusSide::Back,8,0x82,0x2000)&&standbys()==1);
@@ -341,7 +348,7 @@ static void names_added_to_a_selection(){
         else{assert(!sent(2,0x45));assert(volume(false,1)==m::AdmissionCode::accepted);run_idle(4);assert(sent(2,0x45)==1);}
         fixture_sent.clear();fixture_incoming.push_back({2,active(4)});run_idle(6);
         assert(!sent(2,0x36)&&!sent(1,0x82));
-        fixture_incoming.push_back({2,active(8)});run_idle(6);
+        fixture_incoming.push_back({2,{{0x8f,0x87,0,0,0x10},5}});fixture_incoming.push_back({2,active(8)});run_idle(6);
         assert(sent(2,0x36)==1&&sent(1,0x82)==1);
         fixture_tick=100000;
     }

@@ -230,6 +230,7 @@ static void authority_loss_between_source_phases(bool rebind){
     assert(hub.start(two_adapters,physical)==ESP_OK);assert(hub.bind_owned_controller(controller,1,controller_boot)==ESP_OK);fixture_finish_discovery(hub);
     fixture_tick=0;
     fixture_incoming.push_back({6,{{0x4f,0x84,0x12,0x10,4},5}});
+    fixture_incoming.push_back({6,{{0x4f,0x87,0,0,0x10},5}});
     fixture_incoming.push_back({6,{{0x40,0x47,'S','o','u','r','c','e'},8}});
     run_idle(2);fixture_sent.clear();fixture_async_autocomplete=false;
     m::OwnedIntent activity;activity.kind=m::OwnedIntentKind::activity;activity.target.port={group,member,0,m::Side::front};
@@ -331,8 +332,10 @@ static void policy_during_route_uses_the_new_activity(){
     // Announce the TV and two players on adapter 1's back wire.
     fixture_incoming.push_back({1,{{0x0f,0x84,0x00,0x00,0x00},5}});
     fixture_incoming.push_back({6,{{0x4f,0x84,0x11,0x00,4},5}});
+    fixture_incoming.push_back({6,{{0x4f,0x87,0,0,0x10},5}});
     fixture_incoming.push_back({6,{{0x40,0x47,'O','n','e'},5}});
     fixture_incoming.push_back({6,{{0x8f,0x84,0x12,0x00,4},5}});
+    fixture_incoming.push_back({6,{{0x8f,0x87,0,0,0x10},5}});
     fixture_incoming.push_back({6,{{0x80,0x47,'T','w','o'},5}});
     run_idle(4);
     assert(hub.request_activity(0)==ESP_OK);run_one_command();
@@ -524,7 +527,7 @@ static void stale_input_behind_lookup(const std::string& bump){
     // While Set Stream Path is on the wire the source re-announces from logical
     // address 8 with the same physical address, so "Source" is not cached any
     // more. The activity finishes without it; the first press looks it up.
-    fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x04},5}});run_idle(1);
+    fixture_incoming.push_back({2,{{0x8f,0x87,0,0,0x10},5}});fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x04},5}});run_idle(1);
     for(unsigned pass=0;pass<64&&hub.activity_setup_in_progress();++pass){complete_frames();run_idle(2);}
     assert(!hub.activity_setup_in_progress()&&hub.snapshot().current_activity==0);
     const auto scan=hub.snapshot().discovery_generation;
@@ -579,7 +582,7 @@ static void choice_during_source_lookup(const std::string& choice){
         const auto routed=[]{return std::any_of(fixture_pending.begin(),fixture_pending.end(),[](const auto& tx){return tx.gpio==2&&tx.frame.size>1&&tx.frame.data[1]==0x86;});};
         for(unsigned pass=0;pass<64&&!routed();++pass)advance(1);
         assert(routed());
-        fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x04},5}});run_idle(1);
+        fixture_incoming.push_back({2,{{0x8f,0x87,0,0,0x10},5}});fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x04},5}});run_idle(1);
         for(unsigned pass=0;pass<64&&hub.activity_setup_in_progress();++pass)advance(1);
         assert(!hub.activity_setup_in_progress()&&hub.snapshot().current_activity==0);
         const auto scan=hub.snapshot().discovery_generation;
@@ -615,9 +618,10 @@ static void stolen_path_waits_for_lookup(const std::string& meanwhile){
     const std::vector<m::ScopedSelector> selectors{{"display",local_name(m::Side::front,"TV")},{"switch",local_name(m::Side::back,"Source")}};
     assert(hub.configure_scoped(activities,selectors,{},controller,1)==ESP_OK);run_one_command();fixture_finish_discovery(hub);
     assert(hub.request_activity(0)==ESP_OK);run_one_command();finish_recipe(hub,0);
-    fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x04},5}});run_idle(2);
+    fixture_incoming.push_back({2,{{0x8f,0x87,0,0,0x10},5}});fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x04},5}});run_idle(2);
     fixture_tick=0;fixture_time+=130000000;fixture_async_autocomplete=false;fixture_sent.clear();
     const auto scan=hub.snapshot().discovery_generation;const auto generation=hub.activity_generation();
+    fixture_incoming.push_back({2,{{0xbf,0x87,0,0,0x10},5}});
     const auto thief=[]{fixture_incoming.push_back({2,{{0xbf,0x82,0x13,0x00},4}});};
     const auto announced=[]{return count(1,{0x82,0x10,0x00});};
     thief();advance(8);
@@ -664,8 +668,8 @@ static void stolen_path_behind_a_choice(){
     const auto scan=hub.snapshot().discovery_generation;
     const auto announced=[]{return count(1,{0x82,0x10,0x00});};
     assert(hub.press_key(0x41,true));run_one_command();advance(2);assert(count(2,{0x44,0x41})>0);
-    fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x05},5}});
-    fixture_incoming.push_back({2,{{0xbf,0x82,0x13,0x00},4}});run_idle(2);
+    fixture_incoming.push_back({2,{{0x8f,0x87,0,0,0x10},5}});fixture_incoming.push_back({2,{{0x8f,0x84,0x10,0x00,0x05},5}});
+    fixture_incoming.push_back({2,{{0xbf,0x87,0,0,0x10},5}});fixture_incoming.push_back({2,{{0xbf,0x82,0x13,0x00},4}});run_idle(2);
     assert(announced()==1&&hub.request_activity(1)==ESP_OK);run_one_command();
     for(unsigned pass=0;pass<20;++pass){advance(1);assert(hub.snapshot().discovering&&hub.snapshot().current_activity==0&&announced()==1);}
     fixture_async_autocomplete=true;fixture_complete_all();fixture_finish_discovery(hub,scan);run_idle(40);

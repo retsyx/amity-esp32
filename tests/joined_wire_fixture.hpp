@@ -83,9 +83,11 @@ namespace m=amity::system;
 template<class T> T identity(char digit){return *T::parse(std::string(32,digit));}
 inline const auto group=identity<m::ConsortiumId>('1');
 
+enum class VendorId {tells,refuses,ignores};
 struct Device {
     std::string name;uint8_t address;uint16_t physical;uint8_t type;uint32_t vendor=0x10;
     bool on=false,answers_name=true;
+    VendorId answers_vendor=VendorId::tells; // When somebody asks for it.
     bool answers_route=false; // Wakes and announces itself when Set Stream Path selects it.
     unsigned speaks_after=0;  // A switch or display that announces itself after these.
     unsigned standbys=0,power_ons=0;
@@ -136,7 +138,8 @@ inline void hear(Line& line,Device& device,const cec::Frame& heard){
     if(heard.destination()==15)return;
     if(op==0x83)say(device,physical_report(device));
     if(op==0x46&&device.answers_name){auto reply=frame({static_cast<uint8_t>(device.address<<4|heard.source()),0x47});for(const char c:device.name)reply.data[reply.size++]=static_cast<uint8_t>(c);say(device,reply);}
-    if(op==0x8c)say(device,frame({static_cast<uint8_t>(device.address<<4|15),0x87,static_cast<uint8_t>(device.vendor>>16),static_cast<uint8_t>(device.vendor>>8),static_cast<uint8_t>(device.vendor)}));
+    if(op==0x8c&&device.answers_vendor==VendorId::refuses)say(device,frame({static_cast<uint8_t>(device.address<<4|heard.source()),0x00,0x8c,0}));
+    if(op==0x8c&&device.answers_vendor==VendorId::tells)say(device,frame({static_cast<uint8_t>(device.address<<4|15),0x87,static_cast<uint8_t>(device.vendor>>16),static_cast<uint8_t>(device.vendor>>8),static_cast<uint8_t>(device.vendor)}));
 }
 inline void completed(const Port& port,const cec::Frame& sent,cec::TxResult result){
     if(result!=cec::TxResult::Success||sent.size<2)return;
@@ -188,15 +191,17 @@ inline bool quiet(){
     return true;
 }
 
+// Hostnames of the main and the Amities added to it, as the user chose them.
+inline std::function<std::string(unsigned)> hostname=[](unsigned number){return number==1?std::string("amity"):"room-"+std::to_string(number);};
 struct Amity {
     amity::HubService hub;FakeTask* task=nullptr;m::OctopusId id;m::BootId boot;int64_t next_pass=0;
     std::vector<std::pair<int,int>> adapters;
     bool follows=false,reached=true; // Of the further ones: gets the activities, and is connected.
     // Each pair is one adapter's Display-side and Source-side GPIO.
-    // The first is the main. It named the others when they were added.
+    // The first is the main.
     Amity(m::OctopusId owner,m::BootId started,std::vector<std::pair<int,int>> wired,unsigned number):id(owner),boot(started),adapters(std::move(wired)){
         const bool main=number==1;starting_board=static_cast<int>(number-1)%(50/step_us);
-        hub.set_system_identity(group,id);hub.set_boot_identity(boot);hub.set_osd_name(m::amity_osd_name(number));if(!main)hub.set_coordinator_authority(false);
+        hub.set_system_identity(group,id);hub.set_boot_identity(boot);hub.set_osd_name([number]{return hostname(number);});if(!main)hub.set_coordinator_authority(false);
         cec::BoardProfile profile{cec::BoardProfileId::Development4Tentacle,1,amity::max_tentacles,{},-1,-1};
         for(uint8_t slot=0;slot<amity::max_tentacles;++slot){
             const auto pins=slot<adapters.size()?adapters[slot]:std::pair<int,int>{-1,-1};

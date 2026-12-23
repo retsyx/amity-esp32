@@ -16,7 +16,7 @@ public:
     system::BootId boot_identity()const{return boot_;}
     void set_hardware_error(std::string error){if(error.size()>192)error.resize(192);std::atomic_store(&hardware_error_,std::make_shared<const std::string>(std::move(error)));}
     std::string hardware_error()const{auto p=std::atomic_load(&hardware_error_);return p?*p:std::string{};}
-    void set_osd_name(std::string name){local_.set_osd_name(std::move(name));}
+    void set_osd_name(std::function<std::string()> name){local_.set_osd_name(std::move(name));}
     void set_coordinator_authority(bool enabled){local_coordinator_.store(enabled);local_.set_coordinator_authority(enabled);}
     esp_err_t transition_coordinator_authority(bool enabled);
     system::CecPortRef port(BusSide side)const{return {consortium_,octopus_,0,side==BusSide::Front?system::Side::front:system::Side::back};}

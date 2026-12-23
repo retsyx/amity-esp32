@@ -822,7 +822,7 @@ static void transmission_only_rx_does_not_block_a_ready_lookup(){
     fixture_tick=0;fixture_time+=130000000;fixture_async_autocomplete=false;fixture_sent.clear();
     // This real source-theft caller sends its directed Standby first and then
     // waits only for that transmission before restoring the selected input.
-    fixture_incoming.push_back({2,{{0x8f,0x82,0x20,0},4}});run_idle(2);
+    fixture_incoming.push_back({2,{{0x8f,0x87,0,0,0x10},5}});fixture_incoming.push_back({2,{{0x8f,0x82,0x20,0},4}});run_idle(2);
     const auto pending_standby=[](){return std::any_of(fixture_pending.begin(),fixture_pending.end(),[](const auto& tx){return tx.gpio==2&&tx.frame.destination()==8&&tx.frame.size==2&&tx.frame.data[1]==0x36;});};
     assert(pending_standby());
     fixture_send=[](int gpio,const cec::Frame& frame){
@@ -867,7 +867,7 @@ static void raw_keys_resolve_current_role_on_sparse_adapter(){
     fixture_tick=0;fixture_async_autocomplete=false;fixture_sent.clear();
     assert(edge(0x61,true)&&count(4,0x44,0x44)==1);assert(edge(0x61,true)&&count(4,0x44,0x44)==1);
     assert(fixture_complete_next(cec::TxResult::Success,6));
-    fixture_incoming.push_back({6,{{0x8f,0x84,0x20,0,4},5}});
+    fixture_incoming.push_back({6,{{0x8f,0x84,0x20,0,4},5}});fixture_incoming.push_back({6,{{0x8f,0x87,0,0,0x10},5}});
     fixture_incoming.push_back({6,{{0x80,0x47,'S','o','u','r','c','e'},8}});run_idle(2);
     assert(count(4,0x44,0x44)==1&&count(8,0x44,0x44)==1&&count(8,0x44,0x46)==0);
     assert(edge(0x61,false)&&count(4,0x45)==0&&count(8,0x45)==1);
@@ -1074,7 +1074,7 @@ static void source_theft_switch_repair_preserves_audio_hold(){
     auto edge=[&](bool down){m::OwnedIntent input;input.kind=m::OwnedIntentKind::key_edges;input.target.port={group,member,0,m::Side::front};input.generation=1;input.edges[0]={0x41,down};input.edge_count=1;return hub.submit_key_edges(input.edges,input.edge_count,input.generation,auth.link_id,auth.deadline_ms);};
     const auto count=[](uint8_t opcode,uint8_t key=0){return std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){return tx.gpio==2&&tx.frame.destination()==4&&tx.frame.size>1&&tx.frame.data[1]==opcode&&(opcode!=0x44||(tx.frame.size>2&&tx.frame.data[2]==key));});};
     fixture_tick=0;fixture_async_autocomplete=false;fixture_sent.clear();assert(edge(true)&&count(0x44,0x41)==1);run_idle(1);
-    fixture_incoming.push_back({2,{{0x8f,0x82,0x20,0},4}});run_idle(2);
+    fixture_incoming.push_back({2,{{0x8f,0x87,0,0,0x10},5}});fixture_incoming.push_back({2,{{0x8f,0x82,0x20,0},4}});run_idle(2);
     // The display is selected again, then the switch input. The held audio
     // press is independent and can remain outstanding meanwhile.
     for(unsigned pass=0;pass<8&&!count(0x44,0x69);++pass){fixture_complete_next(cec::TxResult::Success,1);run_idle(1);}

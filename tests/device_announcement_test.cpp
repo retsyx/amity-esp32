@@ -88,7 +88,7 @@ static void metadata_can_introduce_a_device(){
         else if(opcode==0x84)receive({{0x8f,0x84,0x20,0,4},5});
         else receive({{0x8f,0x87,0x12,0x34,0x56},5});
         const auto d=peer(hub);assert(d);
-        if(opcode==0x47)assert(d->name=="Player"&&d->resolved);
+        if(opcode==0x47)assert(d->name=="Player"&&!d->resolved); // It can be another Amity still.
         if(opcode==0x84)assert(d->physical_address==0x2000&&d->type==4);
         if(opcode==0x87)assert(d->vendor_id==0x123456);
         // The peer is asked for its full identity, whatever its introducing report carried.
@@ -103,6 +103,8 @@ static void unselected_player_retains_its_observation(){
     fixture_present=false;fixture_sent.clear();const auto generation=hub.snapshot().discovery_generation;
     receive({{0x8f,0x82,0x20,0},4});
     assert(peer(hub)&&peer(hub)->physical_address==0x2000&&hub.snapshot().current_activity==0);
+    assert(first(0x36,8)==fixture_sent.size()); // It can be another Amity still.
+    receive({{0x8f,0x87,0x12,0x34,0x56},5});
     assert(first(0x36,8)<fixture_sent.size()); // Ordinary thief rejection is independent of caching.
     const auto route=first(0x86);assert(route<fixture_sent.size()&&fixture_sent[route].frame.data[2]==0x10&&fixture_sent[route].frame.data[3]==0);
     metadata(hub);assert(peer(hub,4)&&peer(hub,4)->name=="Source");no_enumeration(hub,generation);
@@ -124,7 +126,7 @@ static void foreign_activity_still_caches_local_player(){
     context.source=m::QualifiedDeviceName{{group,controller,0,m::Side::back},"Elsewhere"};
     assert(hub.submit_owned(context,{controller,controller_boot,boot,link,1,0}));
     fixture_sent.clear();const auto generation=hub.snapshot().discovery_generation;
-    receive({{0x8f,0x82,0x20,0},4});
+    receive({{0x8f,0x82,0x20,0},4});receive({{0x8f,0x87,0x12,0x34,0x56},5});
     assert(first(0x36,8)<fixture_sent.size()&&peer(hub)&&peer(hub)->physical_address==0x2000);
     assert(first(0x86)==fixture_sent.size());metadata(hub);no_enumeration(hub,generation);
     const auto reports=hub.owned_snapshots();assert(reports.size()==1);
@@ -152,7 +154,7 @@ static size_t sent(uint8_t op,uint8_t destination=8){
 }
 static void known_peer_is_asked_again_for_a_missing_name(){
     reset_fixture();LocalHubService hub;start(hub);const auto generation=hub.snapshot().discovery_generation;
-    receive({{0x8f,0x82,0x20,0},4});
+    receive({{0x8f,0x82,0x20,0},4});receive({{0x8f,0x87,0x12,0x34,0x56},5});
     assert(peer(hub)&&peer(hub)->name.empty()&&sent(0x46)==1);
     // The reply to Amity's own 0x83 does not repeat the outstanding request.
     fixture_time+=100000;fixture_sent.clear();receive({{0x8f,0x84,0x20,0,4},5});assert(sent(0x46)==0);
@@ -168,6 +170,28 @@ static void known_peer_is_asked_again_for_a_missing_name(){
     metadata(hub);
     fixture_time+=300000000;fixture_sent.clear();receive({{0x8f,0x84,0x20,0,4},5});
     assert(sent(0x46)==0&&peer(hub)->name=="Player");no_enumeration(hub,generation);
+}
+// Without its vendor ID a peer can be another Amity, so that is asked for again
+// like the name, until the peer tells it or that it has none.
+static void known_peer_is_asked_again_for_a_missing_vendor_id(){
+    for(const bool refuses:{false,true}){
+        reset_fixture();LocalHubService hub;start(hub);const auto generation=hub.snapshot().discovery_generation;
+        const auto destination=back_address(hub);
+        receive({{0x8f,0x84,0x20,0,4},5});receive({{static_cast<uint8_t>(0x80|destination),0x47,'P','l','a','y','e','r'},8});
+        assert(peer(hub)&&!peer(hub)->resolved&&sent(0x8c)==1&&first(0x8c,8)<first(0x46,8));
+        fixture_time+=100000;fixture_sent.clear();receive({{0x8f,0x84,0x20,0,4},5});assert(sent(0x8c)==0);
+        // Twice without an answer it is equipment, and still asked.
+        for(const bool twice:{false,true}){
+            fixture_time+=300000000;fixture_sent.clear();
+            receive({{0x8f,0x84,0x20,0,4},5});receive({{0x8f,0x84,0x20,0,4},5});
+            assert(sent(0x8c)==1&&sent(0x46)==0&&peer(hub)->resolved==twice&&peer(hub)->vendor_id==0);
+            only_targeted_identity_and_standby();no_enumeration(hub,generation);
+        }
+        if(refuses)receive({{static_cast<uint8_t>(0x80|destination),0x00,0x8c,0},4});
+        else receive({{0x8f,0x87,0x12,0x34,0x56},5});
+        fixture_time+=300000000;fixture_sent.clear();receive({{0x8f,0x84,0x20,0,4},5});
+        assert(sent(0x8c)==0&&peer(hub)->resolved&&peer(hub)->vendor_id==(refuses?0u:0x123456u));no_enumeration(hub,generation);
+    }
 }
 static void refused_name_request_is_asked_again(){
     reset_fixture();LocalHubService hub;start(hub);const auto generation=hub.snapshot().discovery_generation;
@@ -193,6 +217,7 @@ static void known_peer_is_asked_again_for_a_missing_type(){
     reset_fixture();LocalHubService hub;start(hub);const auto generation=hub.snapshot().discovery_generation;
     // The peer introduces itself by name and never answers Give Physical Address.
     receive({{static_cast<uint8_t>(0x80|back_address(hub)),0x47,'P','l','a','y','e','r'},8});
+    receive({{0x8f,0x87,0x12,0x34,0x56},5});
     assert(peer(hub)&&peer(hub)->name=="Player"&&peer(hub)->type==0xff&&sent(0x83)==1);
     // Active Source carries no device type, so a later one asks again for it;
     // a repeat inside CEC's 1 s reply time does not.
@@ -239,6 +264,7 @@ static void identity_queries_are_not_activity_work(){
     fixture_complete_all();run_idle(4);
     // More than 1 s later the still nameless peer reports again and is asked
     // again for its name.
+    receive({{0x8f,0x87,0x12,0x34,0x56},5});
     fixture_time+=1500000;receive({{0x8f,0x84,0x20,0,4},5});
     assert(pending(0x46)==1&&pending(0x83)==0&&pending(0x8c)==0);
     assert(hub.snapshot().current_activity==-1&&!hub.snapshot().activity_settling);
@@ -273,7 +299,7 @@ int main(){
     scan_asks_a_peer_learned_from_a_late_reply_for_its_identity();
     active_announcement_without_configuration();metadata_can_introduce_a_device();
     unselected_player_retains_its_observation();foreign_activity_still_caches_local_player();malformed_announcements_are_not_cached();
-    known_peer_is_asked_again_for_a_missing_name();refused_name_request_is_asked_again();known_peer_is_asked_again_for_a_missing_type();
+    known_peer_is_asked_again_for_a_missing_name();known_peer_is_asked_again_for_a_missing_vendor_id();refused_name_request_is_asked_again();known_peer_is_asked_again_for_a_missing_type();
     identity_queries_are_not_activity_work();activity_settles_only_after_its_own_work();
     std::puts("Actual worker caches valid player announcements independently of activities/Standby, accepts targeted metadata, preserves observations for later starts, rejects malformed sources, avoids enumeration and never counts identity queries as activity work");
 }

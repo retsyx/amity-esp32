@@ -17,7 +17,6 @@ struct RuntimeStartup {
     enum Role {unclaimed,coordinator,member,prepared,recovery_required};
     Role role=unclaimed;model::ConsortiumId consortium_id;model::OctopusId authority_id;
     uint64_t membership_revision=0;
-    std::string osd_name=model::amity_osd_name(); // A member's own once its join is committed.
     bool passive()const{return role==member||role==prepared||role==recovery_required;}
 };
 // NVS-only startup read before CEC/config; never generates keys or membership.

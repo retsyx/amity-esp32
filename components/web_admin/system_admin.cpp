@@ -262,7 +262,8 @@ esp_err_t snapshot(httpd_req_t* req){
     }
     auto* observations=cJSON_AddArrayToObject(result.get(),"observations");
     for(const auto& device:equipment_observations()){
-        if(!device.osd_name)continue;
+        // Another Amity on the wire is not equipment, but can have its name.
+        if(!device.osd_name||m::is_amity_vendor_id(device.vendor_id))continue;
         auto* item=cJSON_CreateObject();cJSON_AddItemToArray(observations,item);
         cJSON_AddStringToObject(item,"title",device.osd_name->c_str());
         cJSON_AddBoolToObject(item,"resolved",!device.stale);

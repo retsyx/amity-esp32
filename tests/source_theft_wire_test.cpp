@@ -7,6 +7,7 @@
 #include "joined_wire_fixture.hpp"
 #include "scenario_main.hpp"
 #include <set>
+#include <utility>
 using namespace joined;using amity::Activity;
 
 enum {display_line,receiver_line,console_line,player_line};
@@ -133,11 +134,11 @@ static void two_thieves(){
         require_silence(t,"two thieves");
     }
 }
-static bool missed_amity_name(int,const cec::Frame& frame){return frame.size>=7&&frame.data[1]==0x47&&!std::memcmp(frame.data+2,"amity",5);}
-// Adapters recognise each other by the name every one of them gives. Until an
+static bool missed_amity_id(int,const cec::Frame& frame){return frame.size>=5&&frame.data[1]==0x87&&m::is_amity_vendor_id(static_cast<uint32_t>(frame.data[2]<<16|frame.data[3]<<8|frame.data[4]));}
+// Adapters recognise each other by the vendor ID every one of them gives. Until an
 // answer gets through, an adapter's announcement could be anyone's.
-static void adapters_without_names(){
-    missed=missed_amity_name;
+static void adapters_without_ids(){
+    missed=missed_amity_id;
     for(const auto owners:any_owners)for(const int activity:{console,streamer,turntable}){
         Theater t(theater(true));add_amities(t,owners,true);configure(t,owners);t.select(activity);t.run_ms(1000);
         CHECK(in_place(activity));
@@ -145,7 +146,7 @@ static void adapters_without_names(){
             t.run_ms(phase);passed.clear();announce(device("Disc"));t.run_ms(2500);
             EXPECT(in_place(activity)&&routing()<=6,"owners=%d activity=%d phase=%d routing=%u",static_cast<int>(owners),activity,phase,routing());
         }
-        require_silence(t,"adapters without names");
+        require_silence(t,"adapters without ids");
     }
     missed=nullptr;
 }
@@ -276,10 +277,10 @@ static void display_shows_something_else(){
 // A receiver with an output for each display joins their lines into its own, so
 // their adapters meet on their Source side. One of them has the current source,
 // and the others hear it too. What it says when its input is selected must not
-// be another theft to them, whether or not they know each other's names.
+// be another theft to them, whether or not they know each other's vendor IDs.
 static void displays_on_one_receiver(){
-    for(const int displays:{2,3})for(const bool names:{true,false})for(const int chosen:{0,1}){
-        missed=names?nullptr:missed_amity_name;
+    for(const int displays:{2,3})for(const bool ids:{true,false})for(const int chosen:{0,1}){
+        missed=ids?nullptr:missed_amity_id;
         std::vector<Line> wired(static_cast<size_t>(displays)+1);std::vector<std::pair<int,int>> adapters;
         wired[0].devices={{"Receiver",5,0x1000,5},{"Streamer",4,0x1100,4},{"Disc",11,0x1300,4}};for(auto& d:wired[0].devices)d.answers_route=d.type==4;
         for(int n=0;n<displays;++n){
@@ -290,12 +291,12 @@ static void displays_on_one_receiver(){
         t.configure({{"Stream","tv","streamer","receiver","",0}},{{"tv",t.main->name(adapter,m::Side::front,"TV")},{"receiver",t.main->name(adapter,m::Side::back,"Receiver")},{"streamer",t.main->name(adapter,m::Side::back,"Streamer")}});
         t.boot();t.select(0);auto& source=device("Streamer");const auto asleep=source.standbys;
         const auto running=[&]{return lines[0].route==0x1100&&source.on&&source.standbys==asleep;};
-        passed.clear();t.run_ms(20000);EXPECT(running()&&!routing()&&!standbys(),"displays=%d names=%d chosen=%d after the start",displays,names,chosen);
+        passed.clear();t.run_ms(20000);EXPECT(running()&&!routing()&&!standbys(),"displays=%d ids=%d chosen=%d after the start",displays,ids,chosen);
         for(int phase=0;phase<10;phase+=3){
             t.run_ms(phase);passed.clear();announce(source);t.run_ms(2000);
-            EXPECT(running()&&!routing()&&!standbys(),"displays=%d names=%d chosen=%d phase=%d: the source",displays,names,chosen,phase);
+            EXPECT(running()&&!routing()&&!standbys(),"displays=%d ids=%d chosen=%d phase=%d: the source",displays,ids,chosen,phase);
             passed.clear();announce(device("Disc"));t.run_ms(2500);
-            EXPECT(running()&&!device("Disc").on&&each_once(),"displays=%d names=%d chosen=%d phase=%d: a thief",displays,names,chosen,phase);
+            EXPECT(running()&&!device("Disc").on&&each_once(),"displays=%d ids=%d chosen=%d phase=%d: a thief",displays,ids,chosen,phase);
         }
         require_silence(t,"displays on one receiver");
     }
@@ -525,6 +526,16 @@ static void receiver_announces_itself_in_a_scan(){
         }
     }
 }
+// The user gave the Amities the names that their equipment has. They still know
+// which is which, also where one adapter tells the others what it hears.
+static void named_like_equipment(std::array<const char*,3> names,void (*scenario)()){
+    const auto before=std::exchange(hostname,[names](unsigned number){return std::string(names.at(number-1));});scenario();hostname=before;
+}
+static void amities_named_like_equipment(){
+    for(const auto& names:{std::array<const char*,3>{"Receiver","Console","TV"},{"Streamer","Receiver","Disc"}})named_like_equipment(names,one_theft);
+    named_like_equipment({"Streamer","Receiver","Disc"},receiver_announces_its_power_on);
+}
+static void scan_with_such_names(){named_like_equipment({"Streamer","Receiver","Disc"},receiver_announces_itself_in_a_scan);}
 // A console on receiver input 3 has an HDMI input of its own, with a cable box on
 // it. The user starts the cable box and changes their mind. The last request for
 // it can arrive after the new activity's input. The console then takes over.
@@ -743,12 +754,13 @@ static void main_restarts_before_a_choice(){
 }
 
 int main(int argc,char** argv){
-    return amity_test::run(argc,argv,{{"one-theft",one_theft},{"repeated-theft",repeated_theft},{"two-thieves",two_thieves},{"adapters-without-names",adapters_without_names},
+    return amity_test::run(argc,argv,{{"one-theft",one_theft},{"repeated-theft",repeated_theft},{"two-thieves",two_thieves},{"adapters-without-ids",adapters_without_ids},
         {"source-heard-twice",source_heard_twice},{"display-is-the-switch",display_is_the_switch},{"switch-ahead-of-an-adapter",switch_ahead_of_an_adapter},
         {"same-name-on-another-wire",same_name_on_another_wire},{"display-shows-something-else",display_shows_something_else},
         {"displays-on-one-receiver",displays_on_one_receiver},{"adapter-takes-over-an-address",adapter_takes_over_an_address},{"two-players-on-one-input",two_players_on_one_input},
         {"receiver-announces-itself",receiver_announces_itself},{"switch-box-announces-itself",switch_box_announces_itself},
         {"receiver-announces-its-power-on",receiver_announces_its_power_on},{"receiver-announces-itself-in-a-scan",receiver_announces_itself_in_a_scan},
+        {"amities-named-like-equipment",amities_named_like_equipment},{"scan-with-such-names",scan_with_such_names},
         {"request-from-the-last-activity",request_from_the_last_activity},{"everything-answers-the-switch",everything_answers_the_switch},
         {"display-behind-the-adapter-opens-its-menu",display_behind_the_adapter_opens_its_menu},
         {"display-on-the-receivers-line",display_on_the_receivers_line},{"player-with-something-behind-it",player_with_something_behind_it},

@@ -30,7 +30,10 @@ void codecs() {
     assert(!parse_name_json("{}"));
     assert((QualifiedDeviceName{port(), " Apple TV "}.valid()));
     assert((!QualifiedDeviceName{port(), "bad\nname"}.valid()));
-    for (const char* amity : {"amity", "amity2", "amity3", "amity4"}) assert(is_amity_osd_name(amity));
-    for (const char* other : {"", "Amity", "amity1", "amity5", "amity22", "amity 2", "TV"}) assert(!is_amity_osd_name(other));
+    // Two different IDs that nobody can have registered: the first octet has
+    // the bit for local use set, and not the one for a group.
+    static_assert(main_amity_vendor_id != added_amity_vendor_id);
+    for (const auto amity : {main_amity_vendor_id, added_amity_vendor_id}) assert(is_amity_vendor_id(amity) && amity >> 24 == 0 && (amity >> 16 & 3) == 2);
+    for (const auto other : {0x000000u, 0x00f0u, 0xffffffu, main_amity_vendor_id ^ 0x020000u, main_amity_vendor_id - 1, added_amity_vendor_id + 1}) assert(!is_amity_vendor_id(other));
 }
 int main(){codecs();std::cout<<"PASS exact equipment address codecs: stable typed IDs, adapter/side scope, OSD selectors, runtime CEC addresses and strict canonical values\n";}

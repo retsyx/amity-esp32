@@ -15,14 +15,15 @@ For the table below, the front playback address is 4, the back TV address is
 0, and the front physical address is 1.0.0.0 (the Python default and the ESP32
 fallback when no usable back-side address is reported at startup). Headers
 change naturally if address allocation chooses another address. An added Amity
-answers Give OSD Name with the name its main gave it, `amity2` to `amity4`.
+answers Give Device Vendor ID with `a2:17:02`. The OSD name is the current
+hostname, `amity` by default, cut to its first 14 characters.
 
 | Trigger | Front response | Back response |
 | --- | --- | --- |
 | Give OSD Name from front TV / back playback 4 | `40:47:61:6d:69:74:79` | `04:47:61:6d:69:74:79` |
 | Get CEC Version | `40:9e:06` | `04:9e:06` |
 | Give Physical Address | `4f:84:10:00:04` | `0f:84:00:00:00` |
-| Give Device Vendor ID | `4f:87:00:00:00` | `0f:87:00:00:00` |
+| Give Device Vendor ID | `4f:87:a2:17:01` | `0f:87:a2:17:01` |
 | Give Features | `4f:a6:06:10:00:00` | `0f:a6:06:80:00:00` |
 | Give Device Power Status, no activity | `40:90:01` | `04:90:01` |
 | Give Device Power Status, activity source is back 4 | `40:90:00` | `04:90:00` |
@@ -31,10 +32,13 @@ answers Give OSD Name with the name its main gave it, `amity2` to `amity4`.
 | Unsupported directed opcode (`fe`), or Feature Abort | No reply | No reply |
 | Broadcast identity request, or directed reply request from unregistered 15 | No reply | No reply |
 
-Vendor ID zero is a valid configured value; it is not the kernel's sentinel
-for an unavailable vendor ID. Feature arrays are zero-initialized by Python.
-Thus neither RC-menu capabilities nor optional deck/audio features are
-advertised.
+Python reports vendor ID zero. The ESP32 reports an ID from the range for local
+use, by which Amities on one wire know each other. OSD names do not tell them
+apart, as Amities and equipment can have the same one. An adapter therefore asks
+for the vendor ID before the name, and takes nothing for equipment before it told
+or refused its vendor ID, or had the time to answer. Feature arrays are
+zero-initialized by Python. Thus neither RC-menu capabilities nor optional
+deck/audio features are advertised.
 
 Python selects `INITIATOR | FOLLOWER` mode. With a userspace follower present,
 Linux does **not** automatically Feature Abort an unknown directed opcode.
