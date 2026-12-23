@@ -29,6 +29,12 @@ bool usable_front_physical_address(uint16_t address) {
 bool announced_physical_address(uint16_t address) {
     return address == 0 || usable_front_physical_address(address);
 }
+// Whether `address` is an input of the device at `parent`, or further behind it.
+bool behind(uint16_t address, uint16_t parent) {
+    unsigned path = 0xf000;
+    while (parent & ~path) path |= path >> 4;
+    return address != parent && (address & path) == parent;
+}
 std::vector<std::string> names(const Activity &a) {
     std::vector<std::string> result;
     // A device can fill several roles, but each power transition applies once.
@@ -267,25 +273,74 @@ void Hub::begin_discovery(uint8_t sides) {
     // wire retains its device identities even when it was not enumerated.
     for (const auto& device : devices_)
         if (!(sides & (device.bus == BusSide::Front ? 1 : 2))) discovery_.push_back(device);
-    discovered_physical_ = 0xffff;
+    told_in_scan_ = 0;
     discovering_ = true;discovery_sides_ = sides;restore_after_discovery_.clear();
 }
 
+// Which device that reported in this scan is nearest to the adapter, or 15. A
+// parent precedes its descendants numerically (2.0.0.0 < 2.1.0.0). Another
+// adapter does not count, because the address it tells can be its own default.
+uint8_t Hub::nearest_told() const {
+    uint8_t nearest = 15;
+    for (uint8_t from = 0; from < 15; ++from) {
+        const auto &told = neighbors_[1][from];
+        if (!(told_in_scan_ & (1u << from)) || told.name == Neighbor::Name::Amity || !usable_front_physical_address(told.physical_address)) continue;
+        if (nearest == 15 || told.physical_address < neighbors_[1][nearest].physical_address) nearest = from;
+    }
+    return nearest;
+}
+
 void Hub::determine_front_physical_address(uint16_t fallback) {
-    detected_physical_ = discovered_physical_ == 0xffff ? std::nullopt : std::optional<uint16_t>{discovered_physical_};
-    if (physical_ != 0xffff) return;
-    // A parent precedes its descendants numerically (2.0.0.0 < 2.1.0.0).
-    // Later discovery observes topology without changing the selected identity.
-    // An explicit settings save selects this observation or its new fallback.
+    const auto nearest = nearest_told();
+    detected_physical_ = nearest == 15 ? std::nullopt : std::optional<uint16_t>{neighbors_[1][nearest].physical_address};
+    if (address_basis_ != AddressBasis::Unscanned) return;
+    // Later discovery observes topology without changing an address chosen
+    // from it here. An explicit settings save selects this observation or its
+    // new fallback.
+    address_basis_ = detected_physical_ ? AddressBasis::Chosen : AddressBasis::Default;
     physical_ = detected_physical_.value_or(fallback);
 }
 
+void Hub::address_changed() {
+    announce(BusSide::Front);
+    // The current activity leads through the input that this address names: to
+    // its display, or to a receiver whose input this adapter's source is on. A
+    // source on the Display side is on another input.
+    if (owner_source_side_ == BusSide::Front) return;
+    if (!context_.display.empty() || (owner_source_side_ && (physical_ & 0x0f00))) announce_owned_input();
+}
+
+// The boot scan heard no address, often because the devices behind the
+// adapter were still starting after a power cut. The first one that tells its
+// address replaces the default, in a later scan or unasked. Its name must be
+// known, as it could be another adapter; one that tells none in a whole scan
+// is a device.
+void Hub::address_reported(uint8_t from, bool scanned) {
+    if (address_basis_ != AddressBasis::Default && address_basis_ != AddressBasis::Reported) return;
+    const auto &told = neighbors_[1][from];
+    if (told.name == Neighbor::Name::Amity || (told.name == Neighbor::Name::Unknown && !scanned)) return;
+    if (!usable_front_physical_address(told.physical_address)) return;
+    if (address_basis_ == AddressBasis::Reported) {
+        if (told.physical_address == physical_) return;
+        // A receiver or switch that starts after its players is nearer to the
+        // adapter than they are. Any other address only contradicts them.
+        if (from != reporter_ && !behind(physical_, told.physical_address)) return;
+        // One that corrects itself can now be behind a device that contradicted
+        // it. Other addresses told before can be as outdated as its own was.
+        for (uint8_t other = 0; other < 15; ++other)
+            if (const auto &ahead = neighbors_[1][other]; ahead.name == Neighbor::Name::Other &&
+                usable_front_physical_address(ahead.physical_address) && behind(neighbors_[1][from].physical_address, ahead.physical_address)) from = other;
+    }
+    const auto address = neighbors_[1][from].physical_address;
+    address_basis_ = AddressBasis::Reported; reporter_ = from; detected_physical_ = address;
+    if (std::exchange(physical_, address) != address) address_changed();
+}
+
 bool Hub::apply_default_front_physical_address(uint16_t fallback) {
-    if (physical_ == 0xffff) return false; // Let the pending initial scan choose.
+    if (address_basis_ == AddressBasis::Unscanned) return false; // Let the pending initial scan choose.
+    address_basis_ = detected_physical_ ? AddressBasis::Chosen : AddressBasis::Default;
     const auto selected = detected_physical_.value_or(fallback);
-    if (physical_ == selected) return false;
-    physical_ = selected;
-    return true;
+    return std::exchange(physical_, selected) != selected;
 }
 
 void Hub::finish_discovery() {
@@ -302,6 +357,7 @@ void Hub::finish_discovery() {
     const Device previous = before ? *before : Device{};
     devices_ = std::move(discovery_);
     discovering_ = false;
+    if (const auto nearest = nearest_told(); nearest != 15) address_reported(nearest, true);
     if (!rescanned && !reported) return;
     const auto *after = find_device(source);
     if (after && after->physical_address != 0xffff && (reported || !had_source || previous.bus != after->bus ||
@@ -492,6 +548,7 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
         const auto physical=static_cast<uint16_t>((frame.data[2]<<8)|frame.data[3]);
         discovery_device(side,frame.source())->physical_address=physical;
         neighbors_[side==BusSide::Front?0:1][frame.source()].physical_address=physical;
+        if(side==BusSide::Back)address_reported(frame.source());
         resolve_device(side,frame.source(),false);
     } else if (op == 0x84 && frame.size >= 5 && frame.destination() == 15 && frame.source() < 15) {
         discovered(side, frame.source(), op);
@@ -501,11 +558,13 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
         neighbors_[side == BusSide::Front ? 0 : 1][frame.source()].physical_address = physical;
         // Only actual reports during a back scan count; a poll ACK or a
         // synthesized TV record is not physical-address evidence. The first
-        // scan chooses identity; later scans refresh only its observation.
+        // scan chooses identity; later scans refresh only its observation,
+        // unless the first one heard nothing.
         // Collect before name/address deduplication can remove a responder.
-        if (discovering_ && side == BusSide::Back &&
-            usable_front_physical_address(d->physical_address))
-            discovered_physical_ = std::min(discovered_physical_, d->physical_address);
+        if (side == BusSide::Back) {
+            if (discovering_) told_in_scan_ |= 1u << frame.source();
+            address_reported(frame.source());
+        }
         d->type = frame.data[4];
         resolve_device(side, frame.source(), true);
     } else if (op == 0x47 && frame.size >= 3 && frame.destination() != 15 && frame.source() < 15) {
@@ -525,6 +584,7 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
             for (uint8_t i = 2; i < frame.size; ++i) if (frame.data[i]) d->name += static_cast<char>(frame.data[i]);
             const auto reported = d->name;
             if (!reported.empty()) neighbors_[side == BusSide::Front ? 0 : 1][frame.source()].name = system::is_amity_osd_name(reported) ? Neighbor::Name::Amity : Neighbor::Name::Other;
+            if (side == BusSide::Back) address_reported(frame.source());
             if (!old_name.empty() && old_name != reported) invalidate_endpoint(side,frame.source());
             resolve_device(side, frame.source(), listed != reported);
         }

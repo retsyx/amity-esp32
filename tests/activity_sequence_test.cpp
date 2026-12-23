@@ -328,8 +328,11 @@ static void isolated_source_input(bool nested,bool same_adapter,bool front_sourc
     assert(hub.start(profile,physical)==ESP_OK);assert(hub.bind_owned_controller(controller,1,controller_boot)==ESP_OK);fixture_finish_discovery(hub);
     fixture_tick=0;
     const int source_gpio=front_source?5:6;const uint8_t address=front_source?8:4;
-    // Boot had no peers, so the configured Front PA remains independent of
-    // this source's later PA. The announcement must use the adapter's PA.
+    // A switch behind the adapter reports the configured Front PA, which then
+    // remains independent of this source's later PA. The announcement must use
+    // the adapter's PA.
+    fixture_incoming.push_back({6,{{0x5f,0x84,static_cast<uint8_t>(physical[1]>>8),0,6},5}});
+    fixture_incoming.push_back({6,{{0x50,0x47,'S','w','i','t','c','h'},8}});
     fixture_incoming.push_back({source_gpio,{{static_cast<uint8_t>((address<<4)|15),0x84,0x12,0x10,4},5}});
     fixture_incoming.push_back({source_gpio,{{static_cast<uint8_t>((address<<4)|(front_source?4:0)),0x47,'S','o','u','r','c','e'},8}});
     run_idle(2);fixture_sent.clear();fixture_async_autocomplete=false;
@@ -376,8 +379,9 @@ static void selected_display_announces_its_own_input(bool projector,bool source_
          {2,cec::Side::Front,-1},{2,cec::Side::Back,-1},{3,cec::Side::Front,-1},{3,cec::Side::Back,-1}},-1,-1};
     std::array<uint16_t,amity::max_tentacles> physical;physical.fill(0x1000);physical[0]=0x3000;physical[1]=0x2000;
     assert(hub.start(profile,physical)==ESP_OK);assert(hub.bind_owned_controller(controller,1,controller_boot)==ESP_OK);fixture_finish_discovery(hub);
-    // Peers announce after boot so their downstream source PA cannot change
-    // either adapter's already determined upstream display input.
+    // Peers announce after boot. The receiver ahead of the source reports the
+    // display input that its adapter already uses, so the downstream source PA
+    // cannot change it.
     fixture_tick=0;
     const auto announce=[](int gpio,uint8_t address,uint16_t pa,uint8_t type,const char* name){
         fixture_incoming.push_back({gpio,{{static_cast<uint8_t>((address<<4)|15),0x84,static_cast<uint8_t>(pa>>8),static_cast<uint8_t>(pa),type},5}});
@@ -385,7 +389,7 @@ static void selected_display_announces_its_own_input(bool projector,bool source_
         while(*name)identity.data[identity.size++]=static_cast<uint8_t>(*name++);
         fixture_incoming.push_back({gpio,identity});
     };
-    announce(1,0,0,0,"TV");announce(5,0,0,0,"Projector");announce(2,4,0x3100,4,"Source");run_idle(3);
+    announce(1,0,0,0,"TV");announce(5,0,0,0,"Projector");announce(2,5,0x3000,5,"Receiver");announce(2,4,0x3100,4,"Source");run_idle(3);
     m::OwnedIntent activity;activity.kind=m::OwnedIntentKind::activity;activity.target.port={group,owner,0,m::Side::front};activity.selected=true;
     if(display_present)activity.display=named(owner,m::Side::front,projector?"Projector":"TV",projector?1:0);
     if(source_present)activity.source=named(owner,m::Side::back,"Source");

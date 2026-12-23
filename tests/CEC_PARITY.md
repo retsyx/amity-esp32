@@ -53,8 +53,11 @@ The ESP32 now determines its front physical address on every boot: scan the
 back bus, choose its lowest valid non-root reported physical address, or use
 the configured fallback when none is available. The back TV announces first;
 front allocation and announcements wait for this determination. Later rescans
-do not change the result. This topology inference is a heuristic when the
-directly attached device stays silent.
+do not change a reported address. The fallback is temporary: the first address
+that a device behind the adapter reports replaces it, and a device above that
+one still does. Other Amity adapters do not count, as they may report their own
+fallback. This topology inference is a heuristic when the directly attached
+device stays silent.
 
 | Activity/device operation | Expected Python behavior reproduced |
 | --- | --- |
@@ -176,7 +179,9 @@ Validation:
   unsupported/badly addressed messages, and audio feedback under
   ASan and UBSan. Front physical-address tests cover multiple response orders,
   delayed AVR replies, invalid reports, configured fallback, startup ordering,
-  and retaining the result until a fresh boot.
+  and retaining a reported address until a fresh boot.
+  `tests/adapter_address_test.cpp` checks on modelled wires when an address
+  reported later replaces the fallback.
 - `tests/cec_hub_commit_test.cpp` holds completions pending while admitting
   Volume Up and Right, releases Right independently, and verifies volume
   continues. It also covers per-key failures, consumed final-release cleanup,

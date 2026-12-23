@@ -123,6 +123,13 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         LIBS amity_model
         SCENARIOS each-amity-has-its-own every-adapter-has-it display-falls-quiet only-exact-names)
     target_compile_options(osd_name_test PRIVATE -O2) # Hours of modelled wire time.
+    amity_test(adapter_address_test
+        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/adapter_address_test.cpp"
+        INCLUDES ${hub_includes}
+        LIBS amity_model
+        SCENARIOS found-by-a-start announced-later player-before-receiver corrected-report stays-after-detection during-an-activity source-ahead-of-the-adapter
+            on-an-added-amity guess-of-another-adapter)
+    target_compile_options(adapter_address_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(activity_sequence_test
         SOURCES "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${C}/ble_remote/remote_input.cpp"
             "${C}/ble_remote/siri_remote.cpp" "${T}/activity_sequence_test.cpp"

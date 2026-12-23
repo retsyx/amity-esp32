@@ -130,6 +130,9 @@ private:
     void active_source();
     void identity(BusSide side, const cec::Frame &frame);
     void source_thief(const cec::Frame&);
+    void address_reported(uint8_t from, bool scanned = false);
+    uint8_t nearest_told() const;
+    void address_changed();
     uint8_t resume_received();
     void request_audio_status();
     bool recipient_held(const Device&);
@@ -149,8 +152,14 @@ private:
     int selected_ = -1;
     uint32_t activity_generation_ = 0;
     uint8_t front_ = 15, back_ = 15;
-    uint16_t physical_ = 0xffff, discovered_physical_ = 0xffff;
+    uint16_t physical_ = 0xffff;
+    uint16_t told_in_scan_ = 0; // Source-side logical addresses, one bit each.
     std::optional<uint16_t> detected_physical_;
+    // What the Display-side address rests on: no boot scan yet, the saved
+    // default, what a device behind the adapter told since, or a choice that
+    // stands until restart or an explicit save.
+    enum class AddressBasis : uint8_t { Unscanned, Default, Reported, Chosen } address_basis_ = AddressBasis::Unscanned;
+    uint8_t reporter_ = 15; // Who told a Reported address.
     bool playing_ = false, owner_audio_held_ = false;
     bool audio_query_pending_ = false;
     uint64_t now_us_ = 0, audio_query_due_ = 0;

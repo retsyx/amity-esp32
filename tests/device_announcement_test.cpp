@@ -9,7 +9,8 @@ static void reset_fixture(bool present=false){
     fixture_send={};fixture_incoming.clear();fixture_sent.clear();fixture_completed.clear();
 }
 static void start(HubService& hub){
-    assert(fixture_start(hub,1,2)==ESP_OK);assert(hub.bind_owned_controller(fixture_local::owner(),1,fixture_local::id<m::BootId>(3))==ESP_OK);fixture_finish_discovery(hub);
+    // The default is already the HDMI input that the players report.
+    assert(fixture_start(hub,1,2,0x2000)==ESP_OK);assert(hub.bind_owned_controller(fixture_local::owner(),1,fixture_local::id<m::BootId>(3))==ESP_OK);fixture_finish_discovery(hub);
     fixture_tick=0;fixture_time+=300000000;fixture_sent.clear();
 }
 static void receive(cec::Frame frame,int gpio=2){

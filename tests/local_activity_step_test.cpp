@@ -238,8 +238,9 @@ static void authority_loss_between_source_phases(bool rebind){
     m::OwnedAuthorization auth{controller,controller_boot,boot,link,1,0};
     assert(hub.submit_owned(activity,auth));
     // Complete each activity TX until the upstream announcement is pending.
-    for(unsigned pass=0;pass<32&&!count(5,{0x82,0x12,0});++pass){fixture_complete_all();run_idle(1);}
-    assert(count(5,{0x82,0x12,0})==1&&count(6,{0x86,0x12,0x10})==0);
+    // The source told its address after startup, so the adapter uses it too.
+    for(unsigned pass=0;pass<32&&!count(5,{0x82,0x12,0x10});++pass){fixture_complete_all();run_idle(1);}
+    assert(count(5,{0x82,0x12,0x10})==1&&count(6,{0x86,0x12,0x10})==0);
     // The announcement completes; a new controller may bind before the owner
     // resumes the source step's second phase.
     fixture_complete_all();

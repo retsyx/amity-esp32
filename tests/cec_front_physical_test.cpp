@@ -87,9 +87,13 @@ static void core_selection() {
         for (auto physical : reports) hub.receive(BusSide::Back, physical_report(logical++, physical));
         hub.determine_front_physical_address(0x4000); hub.finish_discovery();
         assert(fixture_observe(hub).front_physical_address == 0x4000);
-        hub.begin_discovery(); hub.receive(BusSide::Back, physical_report(5, 0x1000));
-        hub.determine_front_physical_address(0x5000); hub.finish_discovery();
-        assert(fixture_observe(hub).front_physical_address == 0x4000);
+        // The fallback stands in only until a device reports. That address
+        // then stays, like one from the first scan.
+        for (const uint16_t later : {0x1000, 0x3000}) {
+            hub.begin_discovery(); hub.receive(BusSide::Back, physical_report(5 + (later >> 12), later));
+            hub.determine_front_physical_address(0x5000); hub.finish_discovery();
+            assert(fixture_observe(hub).front_physical_address == 0x1000);
+        }
     }
     // Invalid low values must also be rejected when valid candidates exist.
     Capture wire; amity::Hub hub(wire); hub.set_addresses(4, 0, 0xffff); hub.begin_discovery();
@@ -129,15 +133,26 @@ static void live_default_selection() {
     assert(fixture_observe(fallback).front_physical_address == 0x2000);
     assert(!fallback.apply_default_front_physical_address(0x2000));
 
-    // Scanning updates the optional observation without changing selection.
-    // An explicit default save then selects that scanned address first.
+    // The first address reported replaces a default, a saved one too, and
+    // takes precedence over the next one saved.
     fallback.begin_discovery(); fallback.receive(BusSide::Back, physical_report(5, 0x3000));
     fallback.determine_front_physical_address(0x2000); fallback.finish_discovery();
     assert(fallback.detected_front_physical_address() == 0x3000);
-    assert(fixture_observe(fallback).front_physical_address == 0x2000);
-    assert(fallback.apply_default_front_physical_address(0x4000));
     assert(fixture_observe(fallback).front_physical_address == 0x3000);
-    assert(!fallback.apply_default_front_physical_address(0x5000));
+    assert(!fallback.apply_default_front_physical_address(0x4000));
+    assert(fixture_observe(fallback).front_physical_address == 0x3000);
+    // Scanning then updates the optional observation without changing
+    // selection. An explicit default save selects that scanned address first.
+    fallback.begin_discovery(); fallback.receive(BusSide::Back, physical_report(8, 0x2000));
+    fallback.determine_front_physical_address(0x2000); fallback.finish_discovery();
+    assert(fallback.detected_front_physical_address() == 0x2000);
+    assert(fixture_observe(fallback).front_physical_address == 0x3000);
+    assert(fallback.apply_default_front_physical_address(0x5000));
+    assert(fixture_observe(fallback).front_physical_address == 0x2000);
+    fallback.begin_discovery(); fallback.receive(BusSide::Back, physical_report(5, 0x3000));
+    fallback.determine_front_physical_address(0x2000); fallback.finish_discovery();
+    assert(fixture_observe(fallback).front_physical_address == 0x2000);
+    assert(fallback.apply_default_front_physical_address(0x5000));
     fallback.begin_discovery(); fallback.determine_front_physical_address(0x5000); fallback.finish_discovery();
     assert(!fallback.detected_front_physical_address() && fixture_observe(fallback).front_physical_address == 0x3000);
     assert(fallback.apply_default_front_physical_address(0x6000));
@@ -247,6 +262,17 @@ static void service_boot(uint16_t reported, bool ack_only = false, bool delayed_
     else assert(fixture_sent.empty());
 
     fixture_sent.clear(); fixture_delay = {};
+    if (from_default) {
+        // Only a default gives way to a device that reports after the scan.
+        announced_address = 0x1000;
+        fixture_incoming.push_back({2, physical_report(8, 0x1000)});
+        fixture_incoming.push_back({2, {{0x80, 0x47, 'P'}, 3}}); run_idle(1);
+        assert(std::any_of(fixture_sent.begin(), fixture_sent.end(), [](const auto &sent) {
+            return sent.gpio == 1 && carries_physical(sent.frame, 0x84, 0x1000);
+        }));
+        assert(service.adapter_runtime_snapshot()[0].observed_front_physical == 0x1000);
+        fixture_sent.clear();
+    }
     fixture_incoming.push_back({1, physical_query(state.front_address)});
     fixture_incoming.push_back({2, physical_report(8, 0x1000)});
     assert(fixture_select(service,0)); run_one_command();
