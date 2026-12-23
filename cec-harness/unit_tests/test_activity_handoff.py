@@ -513,6 +513,30 @@ class NoWakeTests(unittest.TestCase):
                 component.assert_power(PowerState.STANDBY)
         self.assertFalse(any(component._wire_observers for component in (f.tv, f.avr, f.player)))
 
+    def test_unused_equipment_must_receive_no_wake_through_the_hold(self):
+        for name, opcode, operands, broadcast in self.wakes():
+            with (self.subTest(component=name, opcode=opcode, operands=operands),
+                  self.assertRaisesRegex(AssertionError, "waking command"), self.fixture() as f):
+                target = getattr(f, name)
+                operands = f.player.address.physical.to_bytes(2, "big") if operands is None else operands
+                timer = threading.Timer(2, lambda: self.wire(f, target, opcode, operands,
+                                                             destination=15 if broadcast else None))
+                timer.start()
+                try:
+                    f.observation.assert_never_woken(since=time.monotonic_ns(), hold=self.hold)
+                finally:
+                    timer.join()
+        with self.fixture(observed=("player",)) as f:
+            since = time.monotonic_ns()
+            # The other equipment on its wire is used and put into standby.
+            self.wire(f, f.avr, 0x44, b"\x6d")
+            self.wire(f, f.avr, 0x86, b"\x12\x00", destination=15)
+            self.wire(f, f.avr, 0x36, destination=15)
+            f.observation.assert_never_woken(since=since, hold=self.hold)
+            proof = f.player.power_assertions[-1]
+            self.assertEqual((proof["kind"], proof["hold_ns"]), ("wire_never_woken", self.hold_ns))
+            self.assertGreaterEqual(proof["observation_end_monotonic_ns"], since + self.hold_ns)
+
     def test_each_wake_fails_before_the_sources_standby_and_inside_the_hold(self):
         for name, opcode, operands, broadcast in self.wakes():
             for phase in ("before", "hold"):

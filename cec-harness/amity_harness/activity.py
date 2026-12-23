@@ -807,6 +807,13 @@ class Activity:
         self._log("activity.cleanup.complete", removed_activity=trace["removed_activity"],
                   retained_equipment=list(self.retained_equipment))
 
+    def erased(self):
+        """A factory reset removed this activity and its equipment records."""
+        self._needs_standby = self._created = False
+        self._new_equipment, self.retained_equipment = {}, []
+        self._closed = True
+        self._log("activity.erased")
+
     def __enter__(self):
         return self.create()
 

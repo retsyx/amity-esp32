@@ -269,6 +269,28 @@ class _NoWake(_WireObservation):
         return (isinstance(component, AvrComponent) and frame.destination == component.address.logical
                 and opcode == 0x70 and len(operands) == 2)
 
+    def assert_never_woken(self, *, since, hold):
+        """Reject any waking command from ``since`` until ``hold`` seconds from now."""
+        if (isinstance(hold, bool) or not isinstance(hold, (int, float))
+                or not math.isfinite(hold) or hold <= 0):
+            raise ValueError("A no-wake hold needs a positive finite duration")
+        session, started, ended, wires, frames = self._complete(
+            since, through=time.monotonic_ns() + int(hold * 1_000_000_000))
+        for component, frame in frames:
+            if self._wakes(component, frame):
+                raise AssertionError(f"{component.name} received waking command {frame.raw.hex(':')} "
+                                     "while other equipment was in use")
+        proof = {"kind": "wire_never_woken", "power": "standby", "timestamp_ns": time.monotonic_ns(),
+                 "since_monotonic_ns": started, "hold_ns": int(hold * 1_000_000_000),
+                 "observation_end_monotonic_ns": ended, "observed_wires": sorted(wires),
+                 "idle_receive_since_ns": {str(gpio): session._wire_idle_since_ns[gpio] for gpio in wires}}
+        for component in self.components:
+            with component._power_condition:
+                component._power_checks.append(dict(proof))
+            component._trace("component.never_woken.assert_passed", **proof)
+        self._checked = True
+        return self
+
     def assert_no_wake_after(self, announcement, *, standby, hold):
         """Reject wake-ups from a source's announcement through a Standby hold.
 
@@ -320,5 +342,5 @@ class _NoWake(_WireObservation):
 
 
 def observe_no_wake(*components):
-    """Observe equipment in Standby before a source announces during standby."""
+    """Observe equipment that must stay in Standby, before the action that must not wake it."""
     return _NoWake(components)

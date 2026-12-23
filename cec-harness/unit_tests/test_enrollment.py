@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import ANY, AsyncMock, Mock, patch
@@ -19,7 +20,7 @@ from amity_harness.enrollment import main as enrollment_main
 from amity_harness.enrollment import (EnrollmentError, MatterEnrollment, _credentials,
                                       _commission_enrolled, _commission_factory, _read_credentials, _request, _verify_factory,
                                       _verify_factory_and_release,
-                                      _worker, ensure_enrolled)
+                                      _worker, ensure_enrolled, request_factory_reset)
 from unit_tests.virtual_time import use_virtual_time
 
 
@@ -114,6 +115,36 @@ class EnrollmentTests(unittest.TestCase):
         self.assertTrue(result["enrolled"])
         self.assertEqual(dut._token, "fresh")
         self.assertEqual([r[0] for r in dut.requests], ["/api/login"] * 2 + ["/api/system"])
+
+    def test_main_restarting_from_its_reset_is_commissioned_without_the_button(self):
+        dut = self.dut(ConnectionRefusedError(), {"token": "fresh"}, self.system)
+        commissioner = Mock()
+        ensure_enrolled(dut, commissioner, reopen_setup=False)
+        self.assertEqual(dut.presses, [])
+        commissioner.commission.assert_called_once_with(dut, timeout=ANY)
+
+    def test_factory_reset_waits_until_the_main_is_unreachable(self):
+        dut = self.dut({"rebooting": True})
+        dut._token = "session"
+        answers = [True, True, ConnectionRefusedError()]
+
+        def open_ready(request, timeout):
+            answer = answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return io.BytesIO(json.dumps({"device_id": DEVICE_ID, "ready": True}).encode())
+
+        dut.open = open_ready
+        request_factory_reset(dut, deadline=time.monotonic() + 30)
+        self.assertEqual([(path, data) for path, data, _ in dut.requests], [("/api/factory-reset", {"confirm": True})])
+        self.assertFalse(answers)
+        self.assertIsNone(dut._token)
+
+    def test_unacknowledged_or_unfinished_factory_reset_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "did not acknowledge"):
+            request_factory_reset(self.dut({}), deadline=time.monotonic() + 30)
+        with self.assertRaisesRegex(TimeoutError, "did not finish"):
+            request_factory_reset(self.dut({"rebooting": True}), deadline=time.monotonic() + 5)
 
     def test_existing_authenticated_session_is_never_reused(self):
         dut = self.dut(self.system)

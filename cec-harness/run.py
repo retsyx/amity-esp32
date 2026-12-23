@@ -25,6 +25,8 @@ from functional_tests.matter import test_matter_accessory_local, test_matter_acc
 from functional_tests.matter_pairing import (test_matter_pairing_remote_asleep, test_matter_pairing_one_remote_asleep,
                                              test_matter_setup_at_boot_paired_remote)
 from functional_tests.homekit import test_homekit_accessory_local, test_homekit_accessory_remote
+from functional_tests.home_inputs import test_home_inputs_after_sixteen_activities
+from functional_tests.backup_restore import test_backup_restore_after_factory_reset
 from functional_tests.add_amity import test_add_amity
 from functional_tests.hdmi_scan import test_hdmi_scan
 from functional_tests.usb_reboot import test_usb_reboot
@@ -47,9 +49,10 @@ if __name__ == "__main__":
     raise SystemExit(main({"hdmi_scan": test_hdmi_scan,
                            "usb_reboot": test_usb_reboot,
                            "http_redirect": test_http_redirect,
-                           # Accessory slots are finite and retired by fixture deletion.
                            "matter": (test_matter_accessory_local, test_matter_accessory_remote),
                            "homekit": (test_homekit_accessory_local, test_homekit_accessory_remote),
+                           "saved_configuration": (test_home_inputs_after_sixteen_activities,
+                                                   test_backup_restore_after_factory_reset),
                            "activity_member_reboot": test_activity_member_reboot,
                            "activity_main_reboot": test_activity_main_reboot,
                            "main_absence": test_main_absence,

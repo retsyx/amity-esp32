@@ -81,7 +81,7 @@ def prepare_main():
 def reset_main():
     """Reset a successfully tested main and verify its factory Matter state."""
     from .dut import DUT
-    from .enrollment import MatterEnrollment, _probe_ready, _unreachable
+    from .enrollment import MatterEnrollment, request_factory_reset
 
     config = current_config()
     dut = DUT(config.main_dut)
@@ -91,23 +91,7 @@ def reset_main():
         system = dut.get_system()
         if system.get("octopus_id") != dut.identity.device_id:
             raise AssertionError(f"DUT HTTP identity does not match {dut.name} in TEST-HARNESS.md")
-        response = dut.request("/api/factory-reset", {"confirm": True})
-        if response.get("rebooting") is not True:
-            raise RuntimeError("The main did not acknowledge its factory reset")
-        event("enrollment.reset.scheduled", dut=dut.name, device_id=dut.identity.device_id)
-        dut._token = None
-        dut.close()
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("The main did not finish its factory reset")
-            try:
-                _probe_ready(dut, timeout=min(3, remaining))
-            except Exception as error:
-                if not _unreachable(error):
-                    raise
-                break
-            time.sleep(min(0.5, remaining))
+        request_factory_reset(dut, deadline=deadline)
         commissioner = (config.enrollment_factory or MatterEnrollment)()
         commissioner.verify_factory(dut, timeout=deadline - time.monotonic())
         event("enrollment.reset.complete", dut=dut.name, device_id=dut.identity.device_id)

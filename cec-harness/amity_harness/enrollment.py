@@ -255,12 +255,35 @@ def _probe_ready(dut, *, timeout):
         raise
 
 
-def ensure_enrolled(dut, commissioner, *, timeout=180):
+def request_factory_reset(dut, *, deadline):
+    """Submit the UI's factory reset and wait until the main leaves the network."""
+    response = dut.request("/api/factory-reset", {"confirm": True})
+    if response.get("rebooting") is not True:
+        raise RuntimeError("The main did not acknowledge its factory reset")
+    event("enrollment.reset.scheduled", dut=dut.name, device_id=dut.identity.device_id)
+    dut._token = None
+    dut.close()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("The main did not finish its factory reset")
+        try:
+            _probe_ready(dut, timeout=min(3, remaining))
+        except Exception as error:
+            if not _unreachable(error):
+                raise
+            return
+        time.sleep(min(0.5, remaining))
+
+
+def ensure_enrolled(dut, commissioner, *, timeout=180, reopen_setup=True):
     """Require a factory-reset main and commission it before scenario fixtures.
 
     A short physical setup-button press reopens the initial Matter window even
     when the automatic boot window has expired. It does not erase DUT settings.
-    Factory reset remains an explicit caller action.
+    Pass ``reopen_setup=False`` for a main that is just restarting from its
+    reset: it opens that window itself. Factory reset remains an explicit
+    caller action.
     """
     _positive_seconds(timeout, "Enrollment readiness timeout")
     deadline = time.monotonic() + timeout
@@ -276,7 +299,8 @@ def ensure_enrolled(dut, commissioner, *, timeout=180):
     except Exception as error:
         if not _unreachable(error):
             raise
-        dut.press_fw_reset(0.5)
+        if reopen_setup:
+            dut.press_fw_reset(0.5)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Matter enrollment preparation deadline expired")

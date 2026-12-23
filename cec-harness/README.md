@@ -151,6 +151,15 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   selects published inputs and checks remote keys, playback, volume, mute and
   power with local/member equipment. Unsupported keys and an invalid input
   must be dropped without CEC control frames. Cleanup removes the owned pairing.
+- `functional_tests/home_inputs.py` (`--test saved_configuration`): saves sixteen
+  activities, deletes all but one and creates another. The new activity must have
+  its own input in Matter and HomeKit and start its own player from both; the
+  remaining activity keeps its input, and neither app can select a deleted one.
+- `functional_tests/backup_restore.py` (`--test saved_configuration`): downloads
+  the main's backup, factory-resets the main through its UI, commissions it again
+  over Matter BLE and restores the backup. The restored activities must command
+  their own equipment. The same file is first restored without a reset. Setup
+  that fails or is interrupted is repeated once by cleanup.
 - `functional_tests/soak.py` (`--soak`): an explicit two-hour endurance run on
   every wired adapter of all four DUTs, using the rendered administration UI.
   Excluded from default runs and `--test all`.
@@ -1498,6 +1507,8 @@ configuration and physical control through the replacement adapter,
 `--test matter` for Matter accessory controls with local and member equipment,
 `--test matter_pairing` for Matter pairing and setup at boot beside paired remotes (needs both Bluetooth adapters),
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,
+`--test saved_configuration` for home app inputs after sixteen activities have been created
+and for restoring the main's own backup after a factory reset,
 or `--test all` for all ordinary scenarios. The same credentials, TLS and output
 options apply. Reports with multiple entries have `passed` and `tests`; each
 entry keeps the ordinary single-test report format. Even a successful
