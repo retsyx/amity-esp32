@@ -121,7 +121,7 @@ The single adapter Amity connects between the TV and the receiver.
 
 #### Multi-Adapter Amity
 
-There are many options for connecting a multi-adapter Amity. Generally, there will be at least one between the display and other components, whether with a receiver or without. In addition an adapter can be connected between a receiver and a component to isolate a misbehaving component. In all cases, the 'Display' side of an adapter should be connected towards the display, and the 'Source' side of an adapter should be connected towards the A/V source.
+There are many options for connecting a multi-adapter Amity. There is always at least one between the display and any other component, whether with a receiver or without. In addition an adapter can be connected between a receiver and a component to isolate a misbehaving component. In all cases, the 'Display' side of an adapter should be connected towards the display, and the 'Source' side of an adapter should be connected towards the A/V source.
 
 ### Matter and WiFi enrollment
 
