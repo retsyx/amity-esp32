@@ -81,8 +81,12 @@ public:
     void announce(BusSide side);
     static bool audio_key(uint8_t key);
     // An omitted audio selection uses the display; a missing selected device does not.
-    template<class T> static const T& audio_recipient(const T& audio,const T& display){
-        return audio!=T{}?audio:display;
+    static const std::string& audio_recipient(const std::string& audio,const std::string& display){
+        return audio.empty()?display:audio;
+    }
+    using Recipient=std::optional<system::QualifiedDeviceName>;
+    static const Recipient& audio_recipient(const Recipient& audio,const Recipient& display){
+        return audio?audio:display;
     }
     uint8_t translated_key(uint8_t key) const;
     bool transmit_key(const Device&,uint8_t mapped,bool audio);
