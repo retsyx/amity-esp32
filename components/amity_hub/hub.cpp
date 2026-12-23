@@ -505,13 +505,21 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
         const bool existing=discovery_device(side,frame.source())!=nullptr;
         discovered(side,frame.source(),op);
         if (auto *d = discovery_device(side, frame.source())) {
-            const auto old_name = existing?d->name:std::string{};
+            const auto listed = existing?d->name:std::string{};
+            // Commands go to a device by its name in the cache. A scan takes what
+            // answers at address 0 for "TV" again until it tells its name, so only
+            // a name other than the one in the cache is another device.
+            auto old_name = listed;
+            if (frame.source() == 0 && listed == "TV") {
+                old_name.clear();
+                for (const auto &cached : devices_) if (cached.bus == side && cached.address == 0 && cached.name != "TV") old_name = cached.name;
+            }
             d->name.clear();
             for (uint8_t i = 2; i < frame.size; ++i) if (frame.data[i]) d->name += static_cast<char>(frame.data[i]);
             const auto reported = d->name;
             if (!reported.empty()) neighbors_[side == BusSide::Front ? 0 : 1][frame.source()].name = system::is_amity_osd_name(reported) ? Neighbor::Name::Amity : Neighbor::Name::Other;
             if (!old_name.empty() && old_name != reported) invalidate_endpoint(side,frame.source());
-            resolve_device(side, frame.source(), old_name != reported);
+            resolve_device(side, frame.source(), listed != reported);
         }
     } else if (op == 0x87 && frame.size >= 5 && frame.destination() == 15 && frame.source() < 15) {
         discovered(side,frame.source(),op);

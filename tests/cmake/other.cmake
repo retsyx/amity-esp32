@@ -87,6 +87,12 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SCENARIOS current-at-once display-asks-questions source-announces-itself source-announces-itself-during-lookup one-amity
             two-isolating-adapters two-amities foreign-player no-cec-source)
     target_compile_options(source_policy_wire_test PRIVATE -O2) # Hours of modelled wire time.
+    amity_test(scan_command_test
+        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/scan_command_test.cpp"
+        INCLUDES ${hub_includes}
+        LIBS amity_model
+        SCENARIOS start off held-volume another-tv)
+    target_compile_options(scan_command_test PRIVATE -O2) # Minutes of modelled wire time.
     amity_test(main_reboot_member_test
         SOURCES "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/main_reboot_member_test.cpp"
         INCLUDES ${hub_includes}
