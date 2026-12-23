@@ -212,7 +212,7 @@ class SlotWorker(Worker):
 
     def close(self):
         self.fixture.worker_calls.append(("close", self.adapter))
-        self.connected = self.ready = self.bonded = False
+        self.connected = self.ready = self.bonded = self.advertisement_registered = False
 
 
 class SlotFixture(Fixture):
@@ -307,6 +307,33 @@ class TwoKeyboardTests(unittest.TestCase):
             with self.assertRaisesRegex(KeyboardConflict, "no longer"):
                 first.assert_paired()
             fixture.generation -= 1
+        self.assertEqual(fixture.remotes, [])
+
+    def test_a_restart_between_keyboards_starts_the_generations_again(self):
+        fixture = SlotFixture()
+        with fixture.main.pair_ble_keyboard():
+            pass
+        self.assertEqual(fixture.generation, 2)
+        fixture.boot = fixture.system["boot_id"] = "e" * 32
+        fixture.generation = 0
+        with fixture.main.pair_ble_keyboard() as keyboard:
+            keyboard.assert_paired()
+            fixture.generation += 1
+            with self.assertRaisesRegex(KeyboardConflict, "outside this test"):
+                fixture.main.pair_ble_keyboard()
+            fixture.generation -= 1
+        self.assertEqual((fixture.remotes, fixture.generation), ([], 2))
+
+    def test_an_unexpected_restart_beside_a_paired_keyboard_is_a_conflict(self):
+        fixture = SlotFixture()
+        with fixture.main.pair_ble_keyboard():
+            boot, generation = fixture.boot, fixture.generation
+            fixture.boot = fixture.system["boot_id"] = "e" * 32
+            fixture.generation = 0
+            with self.assertRaisesRegex(KeyboardConflict, "outside this test"):
+                fixture.main.pair_ble_keyboard()
+            fixture.boot = fixture.system["boot_id"] = boot
+            fixture.generation = generation
         self.assertEqual(fixture.remotes, [])
 
     def test_full_slots_refuse_another_pair_and_keep_both_keyboards(self):

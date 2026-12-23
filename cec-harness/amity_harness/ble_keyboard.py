@@ -87,12 +87,13 @@ class _RemoteAdministration:
     """One main's test keyboards and the remote generation they last confirmed.
 
     Every Pair or Unpair advances the main's single remote generation, so the
-    keyboards of one test share their expectation of it.
+    keyboards of one test share their expectation of it. Each boot of the main
+    counts its generations from the start.
     """
 
     def __init__(self):
         self.keyboards = []
-        self.generation = None
+        self.boot = self.generation = None
 
 
 def _administration(bed, dut):
@@ -335,6 +336,7 @@ class PairedKeyboard:
             if not self._restarting or system["consortium_id"] != self.group:
                 raise KeyboardConflict("The original main restarted or changed identity")
             self.boot, self._restarting, self._restarted = system["boot_id"], False, True
+            self._administration.boot = self.boot
             self._note("main_restarted", main_boot=self.boot)
         return system
 
@@ -475,6 +477,10 @@ class PairedKeyboard:
         system = self._system()
         self.boot, self.group = system["boot_id"], system["consortium_id"]
         self._record["main_boot"] = self.boot
+        if self._administration.boot != self.boot and not self._siblings():
+            # The test restarted the main, by an upgrade for example, after its
+            # earlier keyboards were unpaired.
+            self._administration.boot, self._administration.generation = self.boot, None
         state = self._status(deadline)
         self._expected_generation(state)
         if self._foreign(state):
