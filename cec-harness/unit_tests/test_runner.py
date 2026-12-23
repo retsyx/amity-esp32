@@ -385,6 +385,7 @@ class RunnerTests(unittest.TestCase):
                     "test_split_theater_main_source", "test_split_theater_member_source",
                     "test_source_theft_isolated", "test_source_theft_isolated_local",
                     "test_shared_wire", "test_shared_wire_consortium",
+                    "test_shared_wire_theft", "test_shared_wire_theft_consortium",
                     "test_qualified_names", "test_missing_equipment",
                     "test_removal_cascade", "test_removal_replacement", "test_amity_replacement",
                     "test_default_physical_address_local",

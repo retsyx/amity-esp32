@@ -47,7 +47,7 @@ class OnCommandTests(SharedWireCase):
 class TheaterWatchTests(SharedWireCase):
     """Every violation a user would notice is reported, repaired or not."""
 
-    def judged(self, frames, *, on, inputs=None, before=()):
+    def judged(self, frames, *, on, inputs=None, before=(), quiet=False):
         with self.session() as session:
             self.joined(session)
             for component in before:
@@ -56,7 +56,7 @@ class TheaterWatchTests(SharedWireCase):
                 for endpoint, frame in frames:
                     self.pins[endpoint.gpio].hear(frame)
                     time.sleep(0.1)  # Separate pins have no common order.
-                found = watch.violations("step", on=on, inputs=inputs)
+                found = watch.violations("step", on=on, inputs=inputs, quiet=quiet)
             self.close()
         return found
 
@@ -85,6 +85,16 @@ class TheaterWatchTests(SharedWireCase):
                             on=(self.avr,), inputs={self.avr: 2}, before=(self.avr,))
         self.assertTrue(any("switched away by 0f:86:11:00" in text for text in found), found)
         self.assertTrue(any("ended on input 1, expected 2" in text for text in found), found)
+
+    def test_quiet_step_allows_questions_and_answers(self):
+        frames = [(self.outer.back, Frame(0, 5, 0x83)), (self.outer.front, Frame(4, 0, 0x47, b"amity"))]
+        self.assertEqual(self.judged(frames, on=(self.avr,), before=(self.avr,), quiet=True), [])
+
+    def test_quiet_step_reports_a_repeated_command(self):
+        frames = [(self.outer.back, Frame(0, 15, 0x86, b"\x12\x00"))] * 2
+        found = self.judged(frames, on=(self.avr,), before=(self.avr,), quiet=True)
+        self.assertEqual(len(found), 2)
+        self.assertTrue(all("0f:86:12:00 from amity-dut 0 back" in text for text in found), found)
 
 
 if __name__ == "__main__":

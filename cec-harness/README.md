@@ -127,6 +127,7 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/shared_wire.py` (`--test shared_wire`): one TV and one
   receiver, each reached through two adapters of one Amity, and again of two
   Amities; see [Two adapters on one CEC wire](#two-adapters-on-one-cec-wire).
+  `--test shared_wire_theft` has another player take over that receiver.
 - `functional_tests/qualified_names.py`: uses identical equipment names and
   addresses on two owners and requires control on only the selected owner.
 - `functional_tests/missing_equipment.py`: retains a missing source selection,
@@ -1072,6 +1073,15 @@ of the theater, so a Standby which a later power-on repaired still fails.
 `test_shared_wire` needs only the main; `test_shared_wire_consortium` adds
 `amity-dut-2`. Select `--test shared_wire` for both; they also run in
 `--test all`.
+
+`test_shared_wire_theft` and `test_shared_wire_theft_consortium` (`--test
+shared_wire_theft`) use the same theater and a paired BLE remote. A player on
+the receiver takes over from a source behind the receiver's other adapter: it
+is turned off, the receiver returns to the current source and a held button
+still reaches that source. A second theft is repaired like the first, and then
+no command follows (`TheaterWatch.violations(..., quiet=True)`). The current
+source's own announcement, heard by both adapters, an announcement by the
+receiver itself and the TV's own menu are not thefts.
 
 ## Source theft before the AVR
 

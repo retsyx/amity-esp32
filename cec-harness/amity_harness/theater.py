@@ -79,6 +79,10 @@ def _power_command(component, frame):
     return None
 
 
+# Frames that change what equipment does. Questions and answers do not.
+_COMMANDS = frozenset((0x04, 0x0d, 0x36, 0x41, 0x42, 0x44, 0x45, 0x69, 0x70, 0x82, 0x86, 0x9d))
+
+
 def _input_port(component, physical):
     """The HDMI input of ``component`` that leads to ``physical``, if any."""
     own, shift = component.address.physical, 12
@@ -132,11 +136,12 @@ class TheaterWatch:
                         and _input_port(component, component.active_input) == port
                         for component, port in inputs.items()))
 
-    def violations(self, step, *, on, inputs=None):
+    def violations(self, step, *, on, inputs=None, quiet=False):
         """Return what went wrong for the user, empty when nothing did.
 
         ``on`` is the equipment that must be on; all other equipment must be
         in Standby. ``inputs`` maps a TV or receiver to its expected HDMI input.
+        With ``quiet`` Amity must not send any command at all.
         """
         if not self._entered:
             raise RuntimeError("Judge an action inside its active watch")
@@ -162,6 +167,9 @@ class TheaterWatch:
         with self.session._lock:
             frames = sorted(self._frames, key=lambda item: item[1].timestamp_ns)
             found = self._judge(frames, on, inputs)
+            if quiet:
+                found += [f"{row['frame']} from {row['adapter']} after {row['ms']:.0f} ms, but no command was expected"
+                          for row in self._evidence([item for item in frames if item[1].opcode in _COMMANDS])]
         event("theater.step", step=step, level=logging.ERROR if found else logging.INFO,
               since_monotonic_ns=self._started, observation_end_monotonic_ns=ended, violations=found,
               frames=self._evidence(frames))

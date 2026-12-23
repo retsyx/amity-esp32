@@ -3,13 +3,16 @@
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
-from amity_harness import (AvrAttachment, AvrComponent, CecAddress, DUT, PlaybackComponent, PowerState, TestBed,
+from amity_harness import (AvrAttachment, AvrComponent, CecAddress, DUT, Key, PlaybackComponent, PowerState, TestBed,
                            TvComponent)
 from amity_harness.shared_wire import PlaybackAttachment, SharedWire, SharedWires, TvAttachment
-from amity_harness.theater import OnCommand, TheaterFailure, TheaterWatch
+from amity_harness.theater import OnCommand, TheaterFailure, TheaterWatch, views
 
 # Once the equipment reaches its expected state, watch every wire this long.
 HOLD_SECONDS = 3
+# After that, a finished repair sends nothing more for this long.
+QUIET_SECONDS = 5
+KEY_HOLD_MS = 600
 
 
 @contextmanager
@@ -163,3 +166,92 @@ def test_shared_wire():
 
 def test_shared_wire_consortium():
     _shared_wire(remote=True)
+
+
+def _shared_wire_theft(*, remote):
+    """Another player takes over a receiver whose wire has two adapters.
+
+    Amity turns that player off and sets up the current source again, also when
+    the source is reached through the receiver's other adapter. The current
+    source's own announcement, which both adapters hear, is not a theft.
+    """
+    failures = []
+    with _theater(remote=remote) as room, room.main.pair_ble_keyboard() as keyboard:
+        tv, avr, plain, nested, console, _ = room.equipment
+        # The plain player as the nested player's adapter hears it.
+        _, plain_input = views(plain)
+
+        def act(step, action, *, on, inputs=None, hold=HOLD_SECONDS, quiet=False):
+            """Take one action and judge every command that followed it."""
+            with TheaterWatch(room.bed.session, room.equipment, hold=hold) as watch:
+                action()
+                failures.extend(watch.violations(step, on=on, inputs=inputs, quiet=quiet))
+
+        def settled(step, **expected):
+            act(f"{step}: nothing follows", lambda: None, hold=QUIET_SECONDS, quiet=True, **expected)
+
+        def announce(component):
+            announcement = component.activate()
+            assert announcement.ok
+
+        def take_over():
+            """The plain player starts by itself and the receiver follows it."""
+            seen = len(avr.routing_events)
+            announce(plain)
+            assert any(routing["physical_address"] == plain.address.physical and routing["transport"] == "virtual"
+                       and routing["applied"] for routing in avr.routing_events[seen:]), \
+                "The receiver did not follow the player that took over"
+
+        def hold_select(step, source):
+            try:
+                keyboard.press(Key.SELECT, duration_ms=KEY_HOLD_MS).assert_received_by(source)
+            except (AssertionError, TimeoutError) as error:
+                failures.append(f"{step}: Select did not reach {source.name}: {error}")
+
+        create = room.main.create_activity
+        nested_activity = create("Nested player", display=tv, audio=avr, source=nested)
+        console_activity = create("Console", display=room.tv_input, audio=avr, source=console)
+        # The plain player, selected through the receiver's other adapter.
+        other_adapter = create("Plain player, other adapter", display=tv, audio=avr, source=plain_input)
+
+        watching = {"on": (tv, avr, nested), "inputs": {tv: 1, avr: 2}}
+        act("Start the nested player", nested_activity.start, **watching)
+        for attempt in ("first", "second"):
+            step = f"The plain player takes over from the nested player, {attempt} time"
+            act(step, take_over, **watching)
+            settled(step, **watching)
+            hold_select(step, nested)
+        # The TV's own menu or tuner is the user's choice.
+        act("The TV shows its own menu", lambda: announce(tv), hold=QUIET_SECONDS, quiet=True, on=watching["on"])
+        # A receiver may announce its own address. The activity goes through it.
+        act("The receiver announces itself", lambda: announce(avr), hold=QUIET_SECONDS, quiet=True, **watching)
+        act("Turn the nested player off", nested_activity.standby, on=(), hold=0)
+
+        # The receiver is not on the way to this source, so only the TV's
+        # input counts.
+        watching = {"on": (tv, avr, console), "inputs": {tv: 2}}
+        act("Start the console", console_activity.start, **watching)
+        step = "The plain player takes over from the console"
+        act(step, take_over, **watching)
+        settled(step, **watching)
+        hold_select(step, console)
+        act("Turn the console off", console_activity.standby, on=(), hold=0)
+
+        watching = {"on": (tv, avr, plain), "inputs": {tv: 1, avr: 1}}
+        act("Start the plain player through the other adapter", other_adapter.start, **watching)
+        step = "The current player announces itself"
+        act(step, lambda: announce(plain), **watching)
+        settled(step, **watching)
+        hold_select(step, plain_input)
+        act("Turn the plain player off", other_adapter.standby, on=())
+
+    if failures:
+        raise TheaterFailure("; ".join(failures))
+
+
+def test_shared_wire_theft():
+    _shared_wire_theft(remote=False)
+
+
+def test_shared_wire_theft_consortium():
+    _shared_wire_theft(remote=True)
