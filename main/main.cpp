@@ -220,13 +220,23 @@ void start_boot_matter_setup() {
     }
     ESP_LOGE("amity","Could not open Matter setup automatically: %s",esp_err_to_name(result));
 }
+bool station_has_address() {
+    auto* station=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");esp_netif_ip_info_t address{};
+    return station&&esp_netif_is_netif_up(station)&&esp_netif_get_ip_info(station,&address)==ESP_OK&&address.ip.addr;
+}
+// A short press opens Matter setup on a board that waits for its first setup.
+// A main opens it from its admin page, or with a press while it has no address
+// and so no page: a first home can then give it another network. A paired remote
+// only keeps setup from opening by itself.
 // Keep the full Matter fabric/status buffer and activity snapshot off the Add
 // gesture's stack, including when the compiler optimizes these one-call helpers.
 [[gnu::noinline]] void setup_matter(const amity::consortium::RuntimeStatus &group) {
+    if(group.member)return;
     amity_matter_status_t matter{};const auto config=hub.active_configuration();
     const bool configured=config?(!config->activities.empty()||!config->components.empty()):!hub.snapshot().activities.empty();
-    if(amity::consortium::runtime_original_setup_eligible()&&!group.member&&!group.coordinator&&!configured&&
-       amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0)
+    const bool first_setup=amity::consortium::runtime_original_setup_eligible()&&!group.coordinator&&!configured;
+    const bool unreachable_main=group.coordinator&&group.authority_ready&&!station_has_address();
+    if((first_setup||unreachable_main)&&amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0)
         amity_matter_open_commissioning(300);
 }
 void setup_button(bool consortium_setup,void*) {
@@ -552,10 +562,6 @@ void start_original_interfaces() {
         if(home!=ESP_OK&&original_interfaces_enabled.load())ESP_ERROR_CHECK(home);
     }
     startup_memory("HomeKit");
-}
-bool station_has_address() {
-    auto* station=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");esp_netif_ip_info_t address{};
-    return station&&esp_netif_is_netif_up(station)&&esp_netif_get_ip_info(station,&address)==ESP_OK&&address.ip.addr;
 }
 void await_original_work() {
     for(;;){

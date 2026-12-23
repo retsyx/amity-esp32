@@ -246,15 +246,50 @@
       "id": "setup-matter-ignores-eligibility",
       "check": "Matter setup needs an eligible board",
       "file": "main/main.cpp",
-      "find": "if(amity::consortium::runtime_original_setup_eligible()&&!group.member",
-      "replace": "if(!group.member"
+      "find": "first_setup=amity::consortium::runtime_original_setup_eligible()&&!group.coordinator",
+      "replace": "first_setup=!group.coordinator"
     },
     {
       "id": "setup-matter-ignores-configuration",
       "check": "a configured board does not offer Matter setup",
       "file": "main/main.cpp",
-      "find": "&&!group.coordinator&&!configured&&",
-      "replace": "&&!group.coordinator&&(configured||true)&&"
+      "find": "&&!group.coordinator&&!configured;",
+      "replace": "&&!group.coordinator&&(configured||true);"
+    },
+    {
+      "id": "setup-press-ignores-main",
+      "check": "a press opens Matter setup on a main without an address",
+      "file": "main/main.cpp",
+      "find": "const bool unreachable_main=group.coordinator&&group.authority_ready&&!station_has_address();",
+      "replace": "const bool unreachable_main=false;"
+    },
+    {
+      "id": "setup-press-with-address",
+      "check": "a main with an address leaves setup to its admin page",
+      "file": "main/main.cpp",
+      "find": "const bool unreachable_main=group.coordinator&&group.authority_ready&&!station_has_address();",
+      "replace": "const bool unreachable_main=group.coordinator&&group.authority_ready;"
+    },
+    {
+      "id": "setup-press-without-authority",
+      "check": "a main opens setup only with its authority",
+      "file": "main/main.cpp",
+      "find": "const bool unreachable_main=group.coordinator&&group.authority_ready&&!station_has_address();",
+      "replace": "const bool unreachable_main=group.coordinator&&!station_has_address();"
+    },
+    {
+      "id": "setup-press-on-member",
+      "check": "a press never opens Matter setup on a member",
+      "file": "main/main.cpp",
+      "find": "if(group.member)return;\n    amity_matter_status_t",
+      "replace": "amity_matter_status_t"
+    },
+    {
+      "id": "setup-press-ignores-fabrics",
+      "check": "a press opens no setup while a home is paired",
+      "file": "main/main.cpp",
+      "find": "amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0)\n        amity_matter_open_commissioning(300);",
+      "replace": "amity_matter_get_status(&matter)==ESP_OK)\n        amity_matter_open_commissioning(300);"
     },
     {
       "id": "setup-matter-one-fabric",
@@ -267,7 +302,7 @@
       "id": "setup-matter-window-length",
       "check": "Matter setup opens a 300 s window",
       "file": "main/main.cpp",
-      "find": "       amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0)\n        amity_matter_open_commissioning(300);",
+      "find": "amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0)\n        amity_matter_open_commissioning(300);",
       "replace": "amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0)\n        amity_matter_open_commissioning(301);"
     },
     {

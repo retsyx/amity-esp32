@@ -1190,6 +1190,58 @@ void setup_button_matter() {
     CHECK(count("amity_matter_open_commissioning") == 2);
 }
 
+// A short press on a main opens Matter setup only while the main has no network
+// address, read at the press, and no Matter fabric. A paired remote does not
+// prevent it, and a press while setup is open changes nothing.
+void setup_button_main() {
+    install_boot();
+    install_interfaces();
+    original();
+    board.configuration = saved(configuration({"Watch"}));
+    board.remotes = 1;
+    app_main();
+    CHECK(original_interfaces_enabled.load() && board.windows == 0 && !network.up);
+    // Whether a press opens a new window.
+    const auto opens = [] {
+        board.window_open = false;
+        const auto before = board.windows;
+        registered.setup(false, registered.setup_context);
+        CHECK(board.windows - before <= 1 && board.window_open == (board.windows != before));
+        return board.window_open;
+    };
+    CHECK(opens());
+    registered.setup(false, registered.setup_context);
+    CHECK(board.windows == 1 && board.window_open);
+
+    network.up = true;
+    CHECK(opens());
+    network.address = 0x0201a8c0;
+    CHECK(!opens());
+    network.up = false;
+    CHECK(opens());
+    network.station_exists = false;
+    CHECK(opens());
+    network.station_exists = true;
+
+    board.fabrics = 1;
+    CHECK(!opens());
+    board.fabrics = 0;
+    board.status_failures = 1;
+    CHECK(!opens());
+    board.firmware_ready = false;
+    CHECK(!opens());
+    board.firmware_ready = true;
+    board.status.authority_ready = false;
+    CHECK(!opens());
+    board.status = awaiting_setup();
+    member();
+    CHECK(!opens());
+    // The live role decides, whatever else is reported.
+    board.status.coordinator = board.status.authority_ready = board.setup_eligible = true;
+    CHECK(!opens());
+    CHECK(count("amity::radio::reserve_consortium") == 0);
+}
+
 // Add Amity reserves the shared radio, then opens the enrollment window; it
 // releases only the generation it acquired when the window does not open, and
 // never opens Matter.
@@ -2312,6 +2364,7 @@ int main(int argc, char **argv) {
         {"retire-unregistered", retire_unregistered},
         {"retire-in-flight", retire_in_flight},
         {"setup-button-matter", setup_button_matter},
+        {"setup-button-main", setup_button_main},
         {"setup-button-add", setup_button_add},
         {"await-claim", await_claim},
         {"await-member", await_member},

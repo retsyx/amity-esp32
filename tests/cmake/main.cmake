@@ -46,7 +46,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         rollback-group rollback-member-group rollback-membership rollback-configuration rollback-identity
         retire-headless retire-published retire-fence-fails retire-web-fails retire-matter-fails retire-homekit-fails
         retire-errors-ranked retire-later-errors-ranked retire-mdns-removal-fails retire-unregistered retire-in-flight
-        setup-button-matter setup-button-add
+        setup-button-matter setup-button-main setup-button-add
         await-claim await-member await-claim-lost await-prepared await-recovery
         matter-boot-unclaimed matter-boot-configured matter-boot-original matter-boot-fabric matter-boot-original-fabrics
         matter-boot-unclaimed-remote matter-boot-original-remote-asleep matter-boot-original-remote-connected
