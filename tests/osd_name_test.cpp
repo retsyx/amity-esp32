@@ -200,6 +200,64 @@ static void not_known_yet(){
         one.hub.vacant(side,8);one.input(side,8,0x2000);CHECK(one.equipment().empty()&&one.amities().empty());
     }
 }
+// While a scan runs it asks every device itself, once, and once more at its end
+// for what is still missing.
+static void asked_by_the_scan(){
+    using Asked=std::vector<uint8_t>;const Asked all{0x83,0x8c,0x46};
+    for(const auto side:{F,B}){
+        const uint8_t sides=side==F?1:2;
+        const auto questions=[side](Alone& one){Asked out;for(const auto& sent:one.wire.sent)if(sent.side==side&&sent.destination==8)out.push_back(sent.data[0]);one.wire.sent.clear();return out;};
+        const auto other_amity=[side](Alone& one){one.input(side,11,0x3000);one.vendor(side,11,main_id);one.name(side,11,"amity");};
+        {   // Before the scan comes to it, and after.
+            Alone one;one.hub.begin_discovery(sides);other_amity(one);one.input(side,8,0x2000);CHECK(questions(one).empty());
+            one.hub.discovered(side,8);CHECK((questions(one)==Asked{0x8c,0x46,0x83}));
+            for(unsigned n=0;n<3;++n){one.wait(1000000);one.input(side,8,0x2000);}CHECK(questions(one).empty());
+            CHECK(!one.hub.answers_over(side));CHECK((questions(one)==Asked{0x8c,0x46}));
+            one.vendor(side,8,added_id);CHECK(one.hub.answers_over(side)&&questions(one).empty());
+            one.hub.finish_discovery();CHECK(one.equipment().empty()&&(one.amities()==Addresses{8,11}));
+            // Its name got lost twice. The next report is another chance.
+            one.wait(1000000);one.input(side,8,0x2000);CHECK((questions(one)==Asked{0x46}));
+            // In the next scan the Amity's vendor ID gets lost.
+            one.wait(1000000);one.hub.begin_discovery(sides);one.input(side,8,0x2000);one.name(side,8,"den");one.hub.discovered(side,8);CHECK((questions(one)==Asked{0x8c,0x46,0x83}));
+            CHECK(!one.hub.answers_over(side));CHECK((questions(one)==Asked{0x8c}));CHECK(one.hub.answers_over(side));
+            one.hub.finish_discovery();CHECK(one.equipment().empty()&&(one.amities()==Addresses{8,11}));
+        }
+        {   // Neither its answers nor its reports got through.
+            Alone one;one.hub.begin_discovery(sides);one.hub.discovered(side,8);CHECK(questions(one)==all);
+            CHECK(!one.hub.answers_over(side));CHECK((questions(one)==Asked{0x46,0x83}));
+        }
+        for(const bool other:{false,true}){ // Equipment that leaves the question open costs no time without a reason, and none in later scans.
+            Alone one;for(const bool again:{false,true}){
+                one.hub.begin_discovery(sides);if(other)other_amity(one);one.input(side,8,0x2000);one.name(side,8,"Player");one.hub.discovered(side,8);CHECK((questions(one)==Asked{0x8c,0x46,0x83}));
+                if(other&&!again){CHECK(!one.hub.answers_over(side));CHECK((questions(one)==Asked{0x8c}));}
+                CHECK(one.hub.answers_over(side)&&questions(one).empty());one.hub.finish_discovery();
+                CHECK(one.equipment()==Addresses{8});one.wait(1000000);
+            }
+        }
+        {   // It comes only after the scan found nobody at its address.
+            Alone one;one.hub.begin_discovery(sides);one.hub.vacant(side,8);one.input(side,8,0x2000);CHECK(questions(one)==all);
+        }
+        {   // The scan does not come to this side.
+            Alone one;one.hub.begin_discovery(sides^3);one.input(side,8,0x2000);CHECK(questions(one)==all);
+            one.wait(1000000);one.input(side,8,0x2000);CHECK((questions(one)==Asked{0x8c,0x46}));
+        }
+        {   // Asked shortly before the scan. An answer to that is not one to the scan.
+            Alone one;one.input(side,8,0x2000);CHECK(questions(one)==all);
+            one.hub.begin_discovery(sides);one.input(side,8,0x2000);one.name(side,8,"Player");one.hub.discovered(side,8);CHECK((questions(one)==Asked{0x46,0x83}));
+        }
+        for(const bool answered:{false,true}){ // Asked in this scan already, for its input.
+            Alone one;one.hub.begin_discovery(sides);one.active(side,8,0x2000);CHECK(questions(one)==all);
+            if(answered){one.vendor(side,8,0x123456);one.input(side,8,0x2000);one.name(side,8,"Player");one.wait(1000000);}
+            one.hub.discovered(side,8);CHECK(questions(one).empty());
+        }
+        for(const bool active:{false,true})for(const bool known:{false,true}){ // What an input leads to waits for the sender's vendor ID.
+            Alone one;one.hub.begin_discovery(sides);if(known)one.input(side,8,0x2000);
+            const auto request=[&]{if(active)one.active(side,8,0x2000);else one.asks(side,8,0x2000);};
+            request();const auto asked=questions(one);CHECK(std::count(asked.begin(),asked.end(),0x8c)==1);
+            one.wait(1000000);request();CHECK(questions(one).empty());
+        }
+    }
+}
 // Whoever did not answer in a whole scan is equipment from then on. A display in
 // Standby often answers nothing, and the user must be able to choose it.
 static void silent_in_a_whole_scan(int noisy){ // The line that something else keeps busy, or -1.
@@ -221,8 +279,8 @@ static void silent_in_a_scan(){
     for(const int noisy:{-1,0,1})silent_in_a_whole_scan(noisy);
     // Nothing could be asked when it introduced itself, and the scan finds it later, or not.
     {Alone one;one.hub.begin_discovery();one.wire.full=true;one.input(B,8,0x2000);one.wire.full=false;one.hub.discovered(B,8);CHECK(one.count(B,8,0x8c)==1);}
-    Alone one;one.hub.begin_discovery();one.wire.full=true;one.input(B,8,0x2000);one.wire.full=false;one.name(B,8,"Player");
-    one.hub.answers_over(B);one.hub.finish_discovery();CHECK(one.equipment().empty());
+    Alone one;one.hub.begin_discovery();one.wire.full=true;one.input(B,8,0x2000);one.name(B,8,"Player");
+    CHECK(one.hub.answers_over(B));one.wire.full=false;one.hub.finish_discovery();CHECK(one.equipment().empty());
     one.wait(2000000);CHECK(one.count(B,8,0x8c)==1);one.vendor(B,8,added_id);CHECK(one.equipment().empty()&&one.amities()==Addresses{8});
     // A later scan does not hear its vendor ID again.
     one.hub.begin_discovery();one.input(B,8,0x2000);one.name(B,8,"Player");one.hub.finish_discovery();
@@ -629,7 +687,7 @@ static void reported_by_another_amity(){
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"its-hostname",its_hostname},{"every-adapter-has-it",every_adapter_has_it},{"renamed-while-running",renamed_while_running},
         {"becomes-the-main",a_member_becomes_the_main},{"display-falls-quiet",display_falls_quiet},{"asked-before-the-name",asked_before_the_name},{"not-known-yet",not_known_yet},
-        {"silent-in-a-scan",silent_in_a_scan},{"address-of-an-amity-that-left",address_of_an_amity_that_left},{"no-amity-replaces-another",no_amity_replaces_another},{"device-with-the-name-of-an-amity",device_with_the_name_of_an_amity},{"theft-waits-for-the-vendor-id",theft_waits_for_the_vendor_id},
+        {"asked-by-the-scan",asked_by_the_scan},{"silent-in-a-scan",silent_in_a_scan},{"address-of-an-amity-that-left",address_of_an_amity_that_left},{"no-amity-replaces-another",no_amity_replaces_another},{"device-with-the-name-of-an-amity",device_with_the_name_of_an_amity},{"theft-waits-for-the-vendor-id",theft_waits_for_the_vendor_id},
         {"announced-while-off",announced_while_off},{"request-before-the-vendor-id",request_before_the_vendor_id},{"answer-before-the-vendor-id",answer_before_the_vendor_id},{"switch-told-before-the-vendor-id",switch_told_before_the_vendor_id},
         {"address-waits-for-the-vendor-id",address_waits_for_the_vendor_id},{"activity-with-such-a-device",activity_with_such_a_device},{"reported-by-another-amity",reported_by_another_amity}});
 }

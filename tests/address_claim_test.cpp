@@ -151,7 +151,7 @@ static void every_adapter_knows_the_display(){
     }
 }
 // A device tells its vendor, or its type, before the adapter has an address to
-// ask it from. The scan then asks for all that is still missing, and asks once.
+// ask it from. The scan asks for all of it itself nevertheless, and asks once.
 static void introduced_before_the_scan(){
     for(const bool typed:{false,true})for(const bool located:{false,true}){ // Whether the soundbar and the TV told their HDMI addresses.
         Theater t(wiring(1));t.add_main({{1,2}});configure(t);
@@ -159,7 +159,7 @@ static void introduced_before_the_scan(){
         if(located)lines[0].from_devices.push_back(physical_report(lines[0].device(tv_name)));
         while(!lines[0].from_devices.empty()||std::any_of(lines[0].devices.begin(),lines[0].devices.end(),[](const auto& d){return !d.port->queue.empty()||d.port->active;}))t.run_ms(1);
         CHECK(address_of(1)==15);t.boot();
-        CHECK(count(1,{0x45,0x46},0)==1&&count(1,{0x45,0x83},0)==(typed?0:1)&&count(1,{0x40,0x46},0)==1&&count(1,{0x40,0x83},0)==(located?0:1));
+        for(const uint8_t to:{0x45,0x40})for(const uint8_t question:{0x46,0x83})CHECK(count(1,{to,question},0)==1);
         t.select(0);CHECK(lines[0].device(tv_name).on);
     }
 }
@@ -202,6 +202,29 @@ static void display_line_in_use(){
             }
             if(!in_use)undisturbed=fixture_time-start;
             CHECK(fixture_time-start<=undisturbed+500000);
+        }
+    }
+}
+// Every report on a display's line reaches all the adapters there. Each scan still
+// asks every device itself, but only once, or several adapters would keep the
+// line busy for long.
+static void each_device_asked_once(){
+    for(const auto& [first,second]:{std::pair<unsigned,unsigned>{2,0},{3,0},{4,0},{1,1},{2,2},{1,3}})for(const unsigned seed:{1u,2u,3u}){
+        const auto adapters=first+second;std::vector<std::pair<int,int>> pins[2];
+        for(unsigned n=0;n<adapters;++n)pins[n<first?0:1].push_back({static_cast<int>(2*n+1),static_cast<int>(2*n+2)});
+        Theater t(wiring(adapters),seed);t.add_main(pins[0]);if(second)t.add_other(pins[1],2);
+        configure(t);t.run_ms(30000);CHECK(!t.scanning());
+        for(const bool again:{false,true}){
+            if(again){passed.clear();latest_task=t.main->task;CHECK(t.main->hub.discover());t.run_ms(30000);}
+            for(unsigned n=0;n<(again?first:adapters);++n){
+                const auto gpio=static_cast<int>(2*n+1);const auto own=address_of(gpio);CHECK(own!=15);
+                std::set<uint8_t> there{0,5};for(unsigned other=0;other<adapters;++other)if(other!=n)there.insert(address_of(static_cast<int>(2*other+1)));
+                CHECK(there.size()==adapters+1);
+                for(uint8_t to=0;to<15;++to)for(const uint8_t question:{0x83,0x8c,0x46}){
+                    const auto times=count(gpio,{static_cast<uint8_t>(own<<4|to),question},0);
+                    CHECK(times<=1);if(question!=0x8c)CHECK(times==there.count(to));
+                }
+            }
         }
     }
 }
@@ -304,6 +327,26 @@ static void timer_held_up_in_a_scan(){
     cut_poll(t,2,0x04);cut_poll(t,1,0x40);cut_poll(t,1,0x45);
     t.boot();CHECK(found(t,"Player")&&found(t,tv_name)&&found(t,"Soundbar"));
 }
+// What a device answers can get lost. The scan asks once more before it ends,
+// and waits for that answer as well.
+static int losing=0; // The adapter's GPIO, until it has lost one.
+static bool answer_lost(int gpio,const cec::Frame& frame){
+    // The soundbar's name, or the player's HDMI address.
+    const bool lost=gpio==losing&&(gpio==1?frame.source()==5&&frame.data[1]==0x47:frame.source()==4&&frame.data[1]==0x84);
+    if(lost)losing=0;
+    return lost;
+}
+static void answer_lost_in_a_scan(){
+    for(const int gpio:{1,2}){
+        losing=gpio;missed=answer_lost;
+        auto wired=wiring(1);wired[1].devices[0].physical=0x2000;
+        Theater t(std::move(wired));t.add_main({{1,2}});configure(t);
+        while(!t.main->hub.snapshot().discovery_generation)t.run_ms(10);
+        missed=nullptr;CHECK(!losing);
+        CHECK(found(t,"Soundbar")&&found(t,"Player")&&found(t,tv_name));
+        CHECK(count(1,{0x4f,0x84,0x20,0,4},0)==1&&count(1,{0x4f,0x84,0x10,0,4},0)==0);
+    }
+}
 // Several Amities that ask one display at the same time leave a poll no room.
 static void line_busy_in_a_claim(){
     for(const auto& [line,gpio,header]:{std::tuple<size_t,int,uint8_t>{1,2,0x00},{0,1,0x44}}){
@@ -344,8 +387,8 @@ static void polls_repeated_with_an_end(){
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"one-display",one_display},{"display-gets-power",display_gets_power},{"nothing-attached",nothing_attached},
         {"plugged-in-later",plugged_in_later},{"used-while-claiming",used_while_claiming},{"displays-on-one-receiver",displays_on_one_receiver},
-        {"every-adapter-knows-the-display",every_adapter_knows_the_display},{"introduced-before-the-scan",introduced_before_the_scan},{"asked-before-the-address",asked_before_the_address},{"display-line-in-use",display_line_in_use},{"tv-called-tv",tv_called_tv},{"separate-displays",separate_displays},
+        {"every-adapter-knows-the-display",every_adapter_knows_the_display},{"introduced-before-the-scan",introduced_before_the_scan},{"asked-before-the-address",asked_before_the_address},{"display-line-in-use",display_line_in_use},{"each-device-asked-once",each_device_asked_once},{"tv-called-tv",tv_called_tv},{"separate-displays",separate_displays},
         {"falls-quiet",falls_quiet},{"isolating-adapters-fall-quiet",isolating_adapters_fall_quiet},
-        {"timer-held-up-in-a-claim",timer_held_up_in_a_claim},{"timer-held-up-in-a-scan",timer_held_up_in_a_scan},{"line-busy-in-a-claim",line_busy_in_a_claim},{"line-busy-in-a-scan",line_busy_in_a_scan},
+        {"timer-held-up-in-a-claim",timer_held_up_in_a_claim},{"timer-held-up-in-a-scan",timer_held_up_in_a_scan},{"answer-lost-in-a-scan",answer_lost_in_a_scan},{"line-busy-in-a-claim",line_busy_in_a_claim},{"line-busy-in-a-scan",line_busy_in_a_scan},
         {"line-busy-between-two-polls",line_busy_between_two_polls},{"polls-repeated-with-an-end",polls_repeated_with_an_end}});
 }

@@ -131,8 +131,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES ${hub_includes}
         LIBS amity_model
         SCENARIOS one-display display-gets-power nothing-attached plugged-in-later used-while-claiming displays-on-one-receiver
-            every-adapter-knows-the-display introduced-before-the-scan asked-before-the-address display-line-in-use tv-called-tv separate-displays falls-quiet isolating-adapters-fall-quiet
-            timer-held-up-in-a-claim timer-held-up-in-a-scan line-busy-in-a-claim line-busy-in-a-scan line-busy-between-two-polls
+            every-adapter-knows-the-display introduced-before-the-scan asked-before-the-address display-line-in-use each-device-asked-once tv-called-tv separate-displays falls-quiet isolating-adapters-fall-quiet
+            timer-held-up-in-a-claim timer-held-up-in-a-scan answer-lost-in-a-scan line-busy-in-a-claim line-busy-in-a-scan line-busy-between-two-polls
             polls-repeated-with-an-end)
     target_compile_options(address_claim_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(osd_name_test
@@ -140,7 +140,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES ${hub_includes}
         LIBS amity_model
         SCENARIOS its-hostname every-adapter-has-it renamed-while-running becomes-the-main display-falls-quiet asked-before-the-name not-known-yet
-            silent-in-a-scan address-of-an-amity-that-left no-amity-replaces-another device-with-the-name-of-an-amity theft-waits-for-the-vendor-id
+            asked-by-the-scan silent-in-a-scan address-of-an-amity-that-left no-amity-replaces-another device-with-the-name-of-an-amity theft-waits-for-the-vendor-id
             announced-while-off request-before-the-vendor-id answer-before-the-vendor-id switch-told-before-the-vendor-id
             address-waits-for-the-vendor-id activity-with-such-a-device reported-by-another-amity)
     target_compile_options(osd_name_test PRIVATE -O2) # Hours of modelled wire time.

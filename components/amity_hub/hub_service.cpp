@@ -2000,7 +2000,7 @@ void HubService::Adapter::discovery_tick(uint8_t received) {
             // does not hold up the HDMI address that the Source side tells.
             if ((received & 2) || !back.idle() || (discovery.phase == DiscoveryPhase::FinalReplies && (received || !front.idle()))) discovery.quiet_since = now;
             if (now < discovery.deadline && now - discovery.quiet_since < 1100000) break;
-            if (now - discovery.quiet_since >= 1100000) hub.answers_over(discovery.phase == DiscoveryPhase::BackReplies ? BusSide::Back : BusSide::Front);
+            if (now - discovery.quiet_since >= 1100000 && !hub.answers_over(discovery.phase == DiscoveryPhase::BackReplies ? BusSide::Back : BusSide::Front)) { begin_reply_window(discovery.phase == DiscoveryPhase::BackReplies, now); break; }
             if (discovery.phase == DiscoveryPhase::BackReplies) {
                 hub.determine_front_physical_address(fallback_physical);
                 if (discovery.sides & 1) discovery.phase = DiscoveryPhase::ScanFront;

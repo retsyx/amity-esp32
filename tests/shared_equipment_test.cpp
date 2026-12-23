@@ -47,10 +47,11 @@ static void one_tv_one_amity(){
         std::vector<const char*> names(2,lines[0].devices[0].name.c_str());
         const auto configure=[&]{configure_each(t,{{t.main.get(),0},{t.main.get(),1}},names);};configure();
         if(named==bravia_answers_once){
-            // An adapter that the TV has not told its name calls it "TV".
-            const auto told=[]{return std::find_if(passed.begin(),passed.end(),[](const auto& sent){return sent.line==0&&!sent.gpio&&sent.frame.data[1]==0x47;});};
-            while(told()==passed.end())t.run_ms(1);
-            lines[0].devices[0].answers_name=false;names[told()->frame.destination()==address_of(1)?1:0]="TV";configure();
+            // An adapter that the TV has not told its name calls it "TV". Both can
+            // ask within a moment, and the TV answers the first.
+            const auto asked=[]{return std::find_if(passed.begin(),passed.end(),[](const auto& sent){return sent.line==0&&sent.gpio&&!sent.frame.destination()&&sent.frame.data[1]==0x46;});};
+            while(asked()==passed.end())t.run_ms(1);
+            lines[0].devices[0].answers_name=false;names[asked()->gpio==1?1:0]="TV";configure();
         }
         t.boot();
         auto& tv=lines[0].devices[0];

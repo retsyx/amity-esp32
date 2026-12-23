@@ -329,13 +329,31 @@ void Hub::tick(uint64_t now_us) {
 // An Amity always tells its vendor ID. A device can leave the question
 // unanswered, and is equipment once it had the time. That ends with a scan, as
 // nothing was on the wire for longer than an answer takes.
-void Hub::answers_over(BusSide side) {
+// Before that, a scan asks once more for whatever is missing, as an answer can
+// get lost. It then returns false, and the time starts again. Equipment that
+// never tells a vendor ID costs that time only where other Amities are around
+// that it could be taken for.
+bool Hub::answers_over(BusSide side) {
     const auto wire = side == BusSide::Front ? 0 : 1;
+    auto &neighbors = neighbors_[wire];
+    const bool amities = std::any_of(std::begin(neighbors), std::end(neighbors), [](const auto &told) { return told.kind == Neighbor::Kind::Amity; });
+    bool asked = false;
+    const auto ask = [&](uint8_t address, uint8_t what, uint64_t &at) {
+        if (send(side, address, {what})) { at = now_us_; asked = true; }
+    };
+    if (!std::exchange(asked_twice_[wire], true)) for (const auto &device : discovery_) if (device.bus == side) {
+        const auto address = device.address;
+        if (amities && !neighbors[address].answered && neighbors[address].kind != Neighbor::Kind::Other) ask(address, 0x8c, vendor_requested_[wire][address]);
+        if (device.name.empty()) ask(address, 0x46, name_requested_[wire][address]);
+        if (device.type == 0xff) ask(address, 0x83, type_requested_[wire][address]);
+    }
+    if (asked) return false;
     for (uint8_t address = 0; address < 15; ++address) {
         auto &told = neighbors_[wire][address];
         if (told.kind != Neighbor::Kind::Unknown || !told.since || vendor_requested_[wire][address] < told.since) continue;
         told_vendor(side, address, 0, false);
     }
+    return true;
 }
 
 // The answer can also get lost, so the question is asked once more later. This
@@ -393,7 +411,7 @@ void Hub::begin_discovery(uint8_t sides) {
     // wire retains its device identities even when it was not enumerated.
     for (const auto& device : devices_)
         if (!(sides & (device.bus == BusSide::Front ? 1 : 2))) discovery_.push_back(device);
-    told_in_scan_ = 0;
+    told_in_scan_ = scanned_[0] = scanned_[1] = 0; asked_twice_[0] = asked_twice_[1] = false;
     discovering_ = true;discovery_sides_ = sides;restore_after_discovery_.clear();
 }
 
@@ -570,10 +588,19 @@ void Hub::resolve_device(BusSide side, uint8_t address, bool restore_route) {
 
 void Hub::discovered(BusSide side, uint8_t address, uint8_t reported) {
     if (address > 14) return;
-    auto &asked = name_requested_[side == BusSide::Front ? 0 : 1][address];
-    auto &typed = type_requested_[side == BusSide::Front ? 0 : 1][address];
-    auto &identified = vendor_requested_[side == BusSide::Front ? 0 : 1][address];
-    auto &told = neighbors_[side == BusSide::Front ? 0 : 1][address];
+    const auto wire = side == BusSide::Front ? 0 : 1;
+    // A device reports for every adapter on its wire. If each of them asked back,
+    // a scan of several would take twice as long. So while one is running on this
+    // side, it alone asks: each device once for its name, type and HDMI address,
+    // also when an answer to someone else told them. Only a report about an input
+    // on the display cannot wait: what it leads to depends on the vendor ID.
+    const bool scanned = reported == 0, scanning = discovering_ && (discovery_sides_ & (wire ? 2 : 1)), urgent = reported == 0x82 || reported == 0x86;
+    const bool first = scanning && scanned && !(scanned_[wire] & 1u << address);
+    if (scanned) scanned_[wire] |= 1u << address;
+    auto &asked = name_requested_[wire][address];
+    auto &typed = type_requested_[wire][address];
+    auto &identified = vendor_requested_[wire][address];
+    auto &told = neighbors_[wire][address];
     if (told.kind == Neighbor::Kind::Unknown && !told.since) told.since = std::max<uint64_t>(now_us_, 1);
     if (const auto *known = discovery_device(side, address)) {
         // A request still inside CEC's 1 s reply time stands. Active Source
@@ -581,14 +608,13 @@ void Hub::discovered(BusSide side, uint8_t address, uint8_t reported) {
         // finds devices that introduced themselves before this adapter had an
         // address to ask from. At address 0 the name "TV", the type and the HDMI
         // address are then only assumed, and another Amity's adapter can be there.
-        const bool scanned = reported == 0, assumed = scanned && address == 0;
+        const bool assumed = scanned && address == 0, again = scanned || (!scanning && (reported == 0x82 || reported == 0x84));
         const bool located = told.physical_address != 0xffff;
-        if (!told.answered && (scanned || reported == 0x82 || reported == 0x84) &&
+        if (!told.answered && (again || (urgent && identified < told.since)) &&
             now_us_ - identified >= 1000000 && send(side, address, {0x8c})) identified = now_us_;
-        if ((known->name.empty() || (assumed && known->name == "TV")) &&
-            (scanned || reported == 0x82 || reported == 0x84) && now_us_ - asked >= 1000000 &&
+        if ((first || ((known->name.empty() || (assumed && known->name == "TV")) && again && now_us_ - asked >= 1000000)) &&
             send(side, address, {0x46})) asked = now_us_;
-        if ((known->type == 0xff || (assumed && !located)) && (scanned || reported == 0x82) && now_us_ - typed >= 1000000 &&
+        if ((first || ((known->type == 0xff || (assumed && !located)) && again && reported != 0x84 && now_us_ - typed >= 1000000)) &&
             send(side, address, {0x83})) typed = now_us_;
         return;
     }
@@ -599,6 +625,8 @@ void Hub::discovered(BusSide side, uint8_t address, uint8_t reported) {
     // the address of an Amity by now, which stays one only if it answers again.
     if (told.kind != Neighbor::Kind::Other) { told.answered = told.asked_again = false; told.since = std::max<uint64_t>(now_us_, 1); }
     (discovering_ ? discovery_ : devices_).push_back(d);
+    if (scanning && !urgent && !(scanned_[wire] & 1u << address)) return;
+    scanned_[wire] |= 1u << address;
     // Ask for every identity field, including one the introducing report
     // carried: during a scan that report may answer a request sent before it.
     // The vendor ID comes before the name, which an Amity can share with a device.
@@ -611,7 +639,7 @@ void Hub::vacant(BusSide side, uint8_t address) {
     if (address >= 15) return;
     const auto wire = side == BusSide::Front ? 0 : 1;
     auto &asked = asked_for_[wire];
-    neighbors_[wire][address] = {};
+    neighbors_[wire][address] = {}; scanned_[wire] |= 1u << address;
     if (asked.answered == address) asked.answered = 15;
     if (asked.unknown == address) asked_by(side, address);
 }

@@ -241,13 +241,17 @@ static void scan_asks_a_peer_learned_from_a_late_reply_for_its_identity(){
     reset_fixture();LocalHubService hub;start(hub);const auto generation=hub.snapshot().discovery_generation;
     // An explicit scan starts while a Set OSD Name reply to a request sent
     // before it is still on its way. The reply returns the peer to the scan's
-    // list, and the scan still asks that peer for its full identity itself.
+    // list, and the scan still asks that peer for its full identity itself, once.
+    fixture_transmit=[](int gpio,const cec::Frame& f){return f.size==1&&!(gpio==2&&f.destination()==8)?cec::TxResult::Nack:cec::TxResult::Success;};
     assert(hub.discover());run_one_command();assert(hub.snapshot().discovering);
     fixture_sent.clear();
     receive({{static_cast<uint8_t>(0x80|back_address(hub)),0x47,'P','l','a','y','e','r'},8});
-    assert(first(0x83,8)<fixture_sent.size()&&first(0x46,8)<fixture_sent.size()&&first(0x8c,8)<fixture_sent.size());
+    for(unsigned pass=0;!sent(0x8c);++pass){assert(pass<100);run_idle(1);}
+    receive({{0x8f,0x84,0x20,0,4},5});receive({{0x8f,0x87,0x12,0x34,0x56},5});
     fixture_finish_discovery(hub,generation);
-    assert(peer(hub)&&peer(hub)->name=="Player");
+    assert(sent(0x83)==1&&sent(0x8c)==1&&sent(0x46)==1);
+    assert(peer(hub)&&peer(hub)->name=="Player"&&peer(hub)->physical_address==0x2000&&peer(hub)->resolved);
+    fixture_transmit={};
 }
 static size_t pending(uint8_t op,uint8_t destination=8){
     return static_cast<size_t>(std::count_if(fixture_pending.begin(),fixture_pending.end(),[&](const auto& p){

@@ -120,14 +120,14 @@ public:
     enum class ReceiveStep : uint8_t { Frame, Silence, Input, ForceBack, Done };
     uint8_t receive(BusSide side, const cec::Frame &frame, ReceiveStep step = ReceiveStep::Frame);
     ReceiveStep receive_step() const { return receive_step_; }
-    void answers_over(BusSide side);
+    bool answers_over(BusSide side);
     bool unanswered(BusSide side, cec::Frame &frame) const;
     // Learn a new peer and ask for its full identity. `reported` is the
     // introducing report (0x82, 0x84, 0x47 or 0x87; 0 for none). A known
     // peer's later announcement (0x82 or 0x84) asks again for an OSD name it
     // never supplied, the identity a lookup matches, and for a vendor ID, which
     // tells it from an Amity. Its Active Source also asks again for a device type
-    // it never reported, which equipment choices need.
+    // it never reported, which equipment choices need. A running scan asks by itself.
     void discovered(BusSide side, uint8_t address, uint8_t reported = 0);
     // Nobody acknowledged a poll of this address.
     void vacant(BusSide side, uint8_t address);
@@ -237,6 +237,9 @@ private:
     uint8_t front_ = 15, back_ = 15;
     uint16_t physical_ = 0xffff;
     uint16_t told_in_scan_ = 0; // Source-side logical addresses, one bit each.
+    // By side: the addresses that the running scan has reached or asked, one bit
+    // each, and whether it has asked again for what was missing.
+    uint16_t scanned_[2]{}; bool asked_twice_[2]{};
     std::optional<uint16_t> detected_physical_;
     // What the Display-side address rests on: no boot scan yet, the saved
     // default, what a device behind the adapter told since or while one ahead of
