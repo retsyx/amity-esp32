@@ -636,11 +636,12 @@ void Hub::source_thief(BusSide side, uint8_t address) {
     ESP_LOGI("amity_hub", "Source policy side=%s sender=%u current=%d source=%s amity=%d action=restore",
         behind?"back":"front",address,selected_,current().source.c_str(),amity);
 #endif
-    // The activity has just switched its own equipment on, and that can announce
-    // itself. As long as no input is selected on its wire, it only loses the
-    // display. Turning it off would leave the activity without it.
-    const bool own = selected_input_[behind ? 1 : 0].physical == 0xffff &&
-        (uses(system::EquipmentRole::audio, side, told) || uses(system::EquipmentRole::display, side, told));
+    // The activity's own display can announce itself, as for its menu, and so can
+    // its sound device when the activity has just switched it on, before an input
+    // is selected on its wire. Without them the activity would have no picture or
+    // sound, so they only lose the input.
+    const bool own = uses(system::EquipmentRole::display, side, told) ||
+        (selected_input_[behind ? 1 : 0].physical == 0xffff && uses(system::EquipmentRole::audio, side, told));
     // What another Amity asked for is not turned off either: it can be the
     // source of the next activity, and that Amity turns off what is its own.
     if (behind && !amity && !own && !(requested && asked.amity)) send(side, address, {0x36});

@@ -103,6 +103,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             switch-ahead-of-an-adapter same-name-on-another-wire display-shows-something-else
             displays-on-one-receiver adapter-takes-over-an-address two-players-on-one-input receiver-announces-itself
             receiver-announces-its-power-on receiver-announces-itself-in-a-scan request-from-the-last-activity everything-answers-the-switch
+            display-behind-the-adapter-opens-its-menu
             switch-box-announces-itself display-on-the-receivers-line player-with-something-behind-it during-a-start
             quick-second-choice second-choice-for-another-amity second-choice-of-three-amities during-a-scan while-off
             selection-arrives-late member-is-out-of-reach one-of-two-members-is-lost thief-after-a-request main-restarts-before-a-choice)

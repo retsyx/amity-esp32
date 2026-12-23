@@ -154,6 +154,14 @@ static void what_the_activity_goes_through(){
         role=name(member,m::Side::front,"Receiver",1);start();assert(thief(0x3000));
         wire.heard=kind;assert(answer(0x3000)==Answer::repair);wire.heard.reset();role.reset();
     }
+    // Once an input is selected, that is over for the sound device. A display can
+    // announce itself at any time, for its own menu.
+    for(const auto kind:{m::EquipmentRole::audio,m::EquipmentRole::display}){
+        auto& role=kind==m::EquipmentRole::audio?context.audio:context.display;const bool display=kind==m::EquipmentRole::display;
+        role=name(member,m::Side::back,"Receiver");start();auto route=context;route.kind=m::OwnedIntentKind::source_input;route.target=*context.source;assert(hub.execute_owned(route));
+        for(unsigned n=0;n<2;++n)assert(answer(0x3000)==(display?Answer::repair:Answer::standby));
+        role.reset();
+    }
     // On the way to the source, wherever that is known from. The sound can come
     // from a device beside it.
     context.audio=name(member,m::Side::back,"Receiver");start();

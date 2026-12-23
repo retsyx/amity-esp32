@@ -489,6 +489,25 @@ static void everything_answers_the_switch(){
             }
         }
 }
+// The activity's display is on the receiver's other output, and its user opens
+// its menu. It stays on, and the activity gets its input back. An added Amity
+// knows the display only if it is saved as its own.
+static void display_behind_the_adapter_opens_its_menu(){
+    for(const auto owners:any_owners)for(const bool with_source:{false,true})for(const bool known_through_b:{false,true}){
+        if(known_through_b&&owners==Owners::member_has_display)continue;
+        auto wired=theater(false);wired[receiver_line].devices.push_back({"Bedroom",0,0,0});Theater t(std::move(wired));add_amities(t,owners);
+        t.configure({{"Bedroom","bedroom",with_source?"streamer":"","receiver",with_source?"":"receiver",static_cast<uint8_t>(with_source?0:5)}},
+            {{"receiver",on_a(t,owners,m::Side::back,"Receiver")},{"streamer",on_a(t,owners,m::Side::back,"Streamer")},
+             {"bedroom",known_through_b?on_b(t,owners,m::Side::front,"Bedroom"):on_a(t,owners,m::Side::back,"Bedroom")}});
+        t.boot();t.select(0);
+        for(int again=0;again<2;++again){
+            t.run_ms(9000);passed.clear();announce(device("Bedroom"));t.run_ms(4000);
+            EXPECT(device("Bedroom").on&&device("Receiver").on&&!standbys()&&lines[receiver_line].route==(with_source?0x1100:0x1500),
+                "owners=%d with_source=%d known_through_b=%d",static_cast<int>(owners),with_source,known_through_b);
+        }
+        require_silence(t,"display behind the adapter opens its menu");
+    }
+}
 // The user scans while the receiver announces itself. The scan has cleared its
 // name, by which it is known as the activity's switch or audio device.
 static void receiver_announces_itself_in_a_scan(){
@@ -731,6 +750,7 @@ int main(int argc,char** argv){
         {"receiver-announces-itself",receiver_announces_itself},{"switch-box-announces-itself",switch_box_announces_itself},
         {"receiver-announces-its-power-on",receiver_announces_its_power_on},{"receiver-announces-itself-in-a-scan",receiver_announces_itself_in_a_scan},
         {"request-from-the-last-activity",request_from_the_last_activity},{"everything-answers-the-switch",everything_answers_the_switch},
+        {"display-behind-the-adapter-opens-its-menu",display_behind_the_adapter_opens_its_menu},
         {"display-on-the-receivers-line",display_on_the_receivers_line},{"player-with-something-behind-it",player_with_something_behind_it},
         {"during-a-start",during_a_start},{"quick-second-choice",quick_second_choice},{"second-choice-for-another-amity",[]{second_choice_for_another_amity(false);}},{"second-choice-of-three-amities",[]{second_choice_for_another_amity(true);}},{"during-a-scan",during_a_scan},{"while-off",while_off},
         {"selection-arrives-late",selection_arrives_late},{"member-is-out-of-reach",member_is_out_of_reach},{"one-of-two-members-is-lost",one_of_two_members_is_lost},
