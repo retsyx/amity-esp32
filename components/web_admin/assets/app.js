@@ -77,8 +77,9 @@ function requestId(){return crypto.randomUUID().replaceAll('-','');}
 async function readActivities(){return window.amityInterface.project(await request('activity-editor'));}
 async function readStatus(){return window.amityInterface.projectStatus(await request('activity-editor/status'));}
 // Starts a saved activity, or standby for null, against the status it was chosen from.
-async function selectActivity(activityId){
- return window.amityInterface.wait(await request('activity-editor/activity',{request_id:requestId(),activity_id:activityId,expected_config_revision:config.expected_config_revision,expected_state_revision:String(state.state_revision||'0'),expected_boot_id:state.boot_id}));
+// Adding an Amity or equipment raises the configuration revision too, so callers read it afresh.
+async function selectActivity(activityId,configRevision){
+ return window.amityInterface.wait(await request('activity-editor/activity',{request_id:requestId(),activity_id:activityId,expected_config_revision:configRevision,expected_state_revision:String(state.state_revision||'0'),expected_boot_id:state.boot_id}));
 }
 function button(text,handler){const b=document.createElement('button');b.textContent=text;b.addEventListener('click',run(handler));return b;}
 function cancelOnBackdrop(dialog,cancel){
@@ -270,7 +271,6 @@ async function persistActivities(editor=null){
   const submitted=window.amityInterface.submission({...latest,activities});
   const result=await window.amityInterface.wait(await request('activity-editor',submitted));window.amityInterface.accept(result,submitted.activities);
   const applied=await readActivities(),saved=applied.activities;
-  config.expected_config_revision=applied.expected_config_revision;config.expected_presentation_revision=applied.expected_presentation_revision;
   if(editor){
    if(editor.target){Object.keys(target).forEach(key=>delete target[key]);Object.assign(target,structuredClone(editor.activity));}
    else {config.activities.push(target);editor.target=target;}
@@ -284,7 +284,7 @@ async function persistActivities(editor=null){
 async function startActivity(activity,draft=activity){
  if(activityLocked()||!matchesSaved(draft,activity))return;
  const index=savedEntry(activity).index;activityActionPending=true;standbyFrom=null;updateActivityButtons();
- try{await currentSavedConfiguration();await selectActivity(savedActivities[index]?.activity_id);message('');await refresh();}finally{activityActionPending=false;updateActivityButtons();}
+ try{const latest=await currentSavedConfiguration();await selectActivity(savedActivities[index]?.activity_id,latest.expected_config_revision);message('');await refresh();}finally{activityActionPending=false;updateActivityButtons();}
 }
 function modalAction(action){return async event=>{
  event.preventDefault();if(activityLocked())return;
@@ -578,7 +578,7 @@ $('discardActivities').addEventListener('click',()=>{if(activityLocked())return;
 // until the request fails or a start from this page supersedes it.
 $('standby').addEventListener('click',run(async()=>{
  standbyFrom=state.current_activity;updateActivityButtons();
- try{await selectActivity(null);}catch(e){standbyFrom=null;updateActivityButtons();throw e;}
+ try{await selectActivity(null,(await readStatus()).expected_config_revision);}catch(e){standbyFrom=null;updateActivityButtons();throw e;}
  message('');await refresh();
 }));
 $('discover').addEventListener('click',run(async()=>{
@@ -634,8 +634,8 @@ $('restore').addEventListener('change',run(async e=>{
   if(file.size>16384)throw Error('Backup must be no more than 16 KiB.');
   const contents=await file.text();
   if(!confirm('Replace saved configuration with this backup? If replacing a failed main Amity, confirm that the old main is powered off and disconnected.'))return;
-  const configuration=JSON.parse(contents),boot=(await readStatus()).boot_id;
-  const result=await window.amityInterface.wait(await request('activity-editor/restore',{request_id:requestId(),expected_config_revision:config.expected_config_revision,expected_presentation_revision:config.expected_presentation_revision,expected_boot_id:boot,confirm:true,previous_controller_isolated:true,configuration}));
+  const configuration=JSON.parse(contents),boot=(await readStatus()).boot_id,latest=await currentSavedConfiguration();
+  const result=await window.amityInterface.wait(await request('activity-editor/restore',{request_id:requestId(),expected_config_revision:latest.expected_config_revision,expected_presentation_revision:latest.expected_presentation_revision,expected_boot_id:boot,confirm:true,previous_controller_isolated:true,configuration}));
   window.amityInterface.accept(result);
   const warning=result.warning||(result.unresolved||[]).join(' ');await enter();message(warning||'Configuration restored.',!!warning);
  }finally{e.target.value='';}

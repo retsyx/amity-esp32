@@ -132,8 +132,7 @@ window.amityInterface=(()=>{
    try{
     const latest=await currentSavedConfiguration();
     const result=await completed('activity-editor/components',{expected_config_revision:latest.expected_config_revision,expected_presentation_revision:latest.expected_presentation_revision,...chosen});
-    const document=await readActivities();
-    config.expected_config_revision=document.expected_config_revision;config.expected_presentation_revision=document.expected_presentation_revision;
+    await readActivities();
     const choice=choices.find(c=>c.value==='component:'+result.component_id)||choices.find(c=>(c.roles||[]).includes(role)&&c.qualified_name&&c.qualified_name.octopus_id===chosen.octopus_id&&c.qualified_name.tentacle_id===chosen.tentacle_id&&c.qualified_name.side===chosen.side&&c.qualified_name.osd_name===chosen.osd_name);
     if(!choice)throw Error('The component was saved. Reload the equipment list before selecting it.');
     selected(attachment(choice));renderDeviceNames();d.close();message('Component saved.');

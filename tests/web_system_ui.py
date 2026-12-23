@@ -81,7 +81,10 @@ def main(argv=None):
                       '/api/remotes': remote, '/api/matter': dict(fabrics=[]), '/api/homekit': dict(available=False),
                       '/api/membership/admission': fixture['admission']}
             if self.path in values:
-                return self.reply(deepcopy(values[self.path]))
+                value = deepcopy(values[self.path])
+                if value is not None and self.path == '/api/activity-editor/status':
+                    value.update({key: editor[key] for key in ('expected_config_revision', 'expected_presentation_revision')})
+                return self.reply(value)
             if self.path.startswith('/api/operations/'):
                 operation = fixture['operations'][self.path.rsplit('/', 1)[-1]]
                 operation['polls'] += 1
@@ -155,6 +158,9 @@ def main(argv=None):
                 assert body['name'] in ('a', 'n' * 32, 'amity-office')
                 if fixture['fail_add']:
                     return self.reply(dict(error='Adding this Amity could not start.'), 409)
+                # Adding an Amity saves it in the configuration.
+                for revision in ('config_revision', 'presentation_revision'):
+                    fixture['config'][revision] = editor['expected_'+revision] = str(int(editor['expected_'+revision])+1)
                 kind = 'add'
             elif self.path == '/api/membership/remove':
                 assert set(body) == {'request_id', 'octopus_id', 'confirm', 'expected_membership_revision', 'expected_target_boot_id', 'expected_config_revision', 'expected_presentation_revision', 'affected_activity_ids'}
@@ -722,6 +728,38 @@ def main(argv=None):
                 fixture['config'].update(saved_configuration)
                 system.clear()
                 system.update(saved_management_system)
+            # The page stays open while an Amity is added: every activity
+            # control must still work without a reload.
+            fixture['fail_add'] = False
+            page.locator('#addAmity').click()
+            dialog = page.locator('dialog:visible')
+            dialog.get_by_label('Name', exact=True).fill('amity-office')
+            dialog.get_by_role('button', name='Add', exact=True).click()
+            expect(page.locator('#message')).to_have_text('Amity added.')
+            requests = lambda: [body for path, body in fixture['posts'] if path == '/api/activity-editor/activity']
+            before_add = len(requests())
+            page.locator('[data-tab=activities]').click()
+            start = page.locator('#activityList [data-start]').first
+            expect(start).to_have_text('Start')
+            start.click()
+            expect(page.locator('#activityList .active')).to_have_count(1)
+            expect(start).to_have_text('Repair')
+            start.click()
+            expect(start).to_be_enabled()
+            # Another session's edit cannot keep the equipment on.
+            unchanged = deepcopy(editor['activities'])
+            editor['activities'][1]['name'] = 'Renamed in another session'
+            editor['expected_config_revision'] = str(int(editor['expected_config_revision'])+1)
+            page.locator('#standby').click()
+            expect(page.locator('#activityList .active')).to_have_count(0)
+            editor['activities'] = unchanged
+            started = editor['activities'][0]['activity_id']
+            assert [body['activity_id'] for body in requests()[before_add:]] == [started, started, None]
+            page.locator('[data-tab=advanced]').click()
+            page.once('dialog', confirm_restore)
+            page.locator('#restore').set_input_files(upload)
+            expect(page.locator('#message')).to_contain_text('Configuration restored.')
+            passed('Start, Repair, Standby and Restore work after adding an Amity without reloading the page')
             assert not errors, errors
             passed('no browser script errors')
             browser.close()
