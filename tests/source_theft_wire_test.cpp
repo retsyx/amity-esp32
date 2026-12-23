@@ -467,6 +467,28 @@ static void receiver_announces_its_power_on(){
         EXPECT(display.on&&display.standbys==asleep&&lines[receiver_line].route==0x1100,"owners=%d phase=%d: a display",static_cast<int>(owners),phase);
     }
 }
+// Every device answers what selects an input, and the activity has no source to
+// tell its input from. Its switch is told one, and what is ahead of that input
+// has to be known all the same, or the answers and the repairs never end.
+static void everything_answers_the_switch(){
+    struct Shape{const char *source,*through,*audio,*display;bool box;};
+    for(const auto& shape:{Shape{"","box","receiver","tv",true},{"","receiver","receiver","bedroom",false},{"","receiver-b","receiver","tv",false},{"","receiver-b","","bedroom",false},{"absent","receiver","","tv",false}})
+        for(const auto owners:any_owners)for(const unsigned after:{0u+active_source_heard,0u+(input_command|active_source_heard),0u+(set_stream_path|input_command|active_source_heard|switched_on)}){
+            auto wired=theater(false);auto& on_receiver=wired[receiver_line].devices;on_receiver.push_back({"Bedroom",0,0,0});if(shape.box)on_receiver.push_back({"Box",9,0x1500,3});
+            for(auto& line:wired)for(auto& device:line.devices)if(device.type!=4)device.speaks_after=after;
+            if(shape.box)on_receiver.back().speaks_after|=input_command;
+            Theater t(std::move(wired));add_amities(t,owners);
+            t.configure({{"Vinyl",shape.display,shape.source,shape.audio,shape.through,5}},{{"tv",on_a(t,owners,m::Side::front,"TV")},{"receiver",on_a(t,owners,m::Side::back,"Receiver")},{"receiver-b",on_b(t,owners,m::Side::front,"Receiver")},
+                {"box",on_a(t,owners,m::Side::back,"Box")},{"bedroom",on_a(t,owners,m::Side::back,"Bedroom")},{"absent",on_b(t,owners,m::Side::back,"Absent")}});
+            t.boot();
+            for(const char* speaker:{"","Receiver","Bedroom","Disc"}){
+                if(!*speaker){t.select(off);for(auto& line:lines)for(auto& device:line.devices)device.on=false;t.select(0);}
+                else announce(device(speaker));
+                t.run_ms(4000);char what[160];std::snprintf(what,sizeof(what),"source=%s switch=%s audio=%s display=%s owners=%d after=%u speaker=%s",shape.source,shape.through,shape.audio,shape.display,static_cast<int>(owners),after,speaker);
+                require_silence(t,what);EXPECT(device("Receiver").on,"%s",what);
+            }
+        }
+}
 // The user scans while the receiver announces itself. The scan has cleared its
 // name, by which it is known as the activity's switch or audio device.
 static void receiver_announces_itself_in_a_scan(){
@@ -670,7 +692,7 @@ int main(int argc,char** argv){
         {"displays-on-one-receiver",displays_on_one_receiver},{"adapter-takes-over-an-address",adapter_takes_over_an_address},{"two-players-on-one-input",two_players_on_one_input},
         {"receiver-announces-itself",receiver_announces_itself},{"switch-box-announces-itself",switch_box_announces_itself},
         {"receiver-announces-its-power-on",receiver_announces_its_power_on},{"receiver-announces-itself-in-a-scan",receiver_announces_itself_in_a_scan},
-        {"request-from-the-last-activity",request_from_the_last_activity},
+        {"request-from-the-last-activity",request_from_the_last_activity},{"everything-answers-the-switch",everything_answers_the_switch},
         {"display-on-the-receivers-line",display_on_the_receivers_line},{"player-with-something-behind-it",player_with_something_behind_it},
         {"during-a-start",during_a_start},{"quick-second-choice",quick_second_choice},{"during-a-scan",during_a_scan},{"while-off",while_off},
         {"selection-arrives-late",selection_arrives_late},{"member-is-out-of-reach",member_is_out_of_reach},{"one-of-two-members-is-lost",one_of_two_members_is_lost},

@@ -108,6 +108,7 @@ bool Hub::execute_owned(const system::OwnedIntent& intent) {
     case system::OwnedIntentKind::source_input:
         return select_source(*device);
     case system::OwnedIntentKind::switch_input: {
+        switch_is_at(device->bus, device->physical_address);
         const uint8_t data[] = {0x44,0x69,intent.input}; return finite_press(*device,data,sizeof(data));
     }
     case system::OwnedIntentKind::query_audio: {
@@ -216,6 +217,14 @@ bool Hub::send(BusSide side, uint8_t dest, std::initializer_list<uint8_t> data) 
 
 void Hub::source_is_at(BusSide side, uint16_t physical) {
     source_at_ = {side, physical}; input_selected(side, physical, true);
+}
+
+// The input that the activity's switch is on counts as selected, too. The
+// source's own is better, if the activity has one and it is known.
+void Hub::switch_is_at(BusSide side, uint16_t physical) {
+    const bool own = current().source.empty();
+    const auto known = selected_input_[side == BusSide::Front ? 0 : 1].physical;
+    input_selected(side, own || known == 0xffff ? physical : known, own);
 }
 
 void Hub::input_selected(BusSide side, uint16_t physical, bool own) {
@@ -574,6 +583,7 @@ void Hub::source_thief(BusSide side, uint8_t address) {
     }
     const bool amity = name == Neighbor::Name::Amity;
     if (amity && source_elsewhere_) { input_selected(side, physical); return; }
+    if (!amity && uses(system::EquipmentRole::switch_device, side, told)) switch_is_at(side, physical);
     if (!amity && passes_on(side, told, physical)) return;
     // Otherwise that Amity's activity is not this one's, and the one that
     // decides is right. The same goes for one that asks for this source again

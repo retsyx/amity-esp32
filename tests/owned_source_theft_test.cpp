@@ -177,6 +177,28 @@ static void what_the_activity_goes_through(){
     // Another adapter of this Amity has it, and has not told its name here yet.
     context.source=name(member,m::Side::back,"Source",1);start();asks(9,0x1100);assert(thief(0x1000));
     wire.selected=0x1100;asks(9,0x1100);assert(answer(0x1000)==Answer::none);
+    // The activity's switch is on an input as well, whether this adapter told it
+    // which or another one did. What is ahead of that passes the sound on.
+    wire.selected=0xffff;context.audio=name(member,m::Side::back,"Receiver");context.input=5;
+    const auto told=[&]{auto step=context;step.kind=m::OwnedIntentKind::switch_input;step.target=*context.switch_device;assert(hub.execute_owned(step));};
+    const auto speaks=[&](uint8_t op){hub.receive(BusSide::Back,{{0x8f,op,0x23,0,5},static_cast<uint8_t>(op==0x84?5:4)});};
+    device(hub,BusSide::Back,8,"Switch");speaks(0x84);context.switch_device=name(member,m::Side::back,"Switch");
+    for(const bool here:{true,false}){
+        context.source.reset();start();assert(answer(0x2000)==Answer::repair);
+        wire.selected=0x1200;asks(9,0x1200); // Still for the last activity.
+        if(here)told();else speaks(0x82);
+        assert(answer(0x2000)==Answer::none&&thief(0x1000)&&thief(0x2400));
+        for(const uint8_t adapter:{14,9}){wire.selected=adapter==9?0x1200:0xffff;asks(adapter,0x1200);assert(thief(0x1000));}
+        wire.selected=0xffff;
+        // A display answers it, for a while.
+        hub.tick(20000000+here*20000000);assert(answer(0)!=Answer::none);if(here)told();else speaks(0x82);assert(answer(0)==Answer::none);
+        // Where the source is tells more.
+        context.source=name(controller,m::Side::back,"Source");start();if(here)told();else speaks(0x82);assert(answer(0x2000)==Answer::none);
+        asks(14,0x1200);assert(answer(0x1000)==Answer::none&&thief(0x2000));if(here)told();else speaks(0x82);assert(answer(0x1000)==Answer::none&&thief(0x2000));
+    }
+    // It has not told its place.
+    device(hub,BusSide::Back,5,"Receiver");hub.receive(BusSide::Back,{{0x8f,0x84,0xff,0xff,5},5});context.source.reset();start();told();assert(answer(0x2000)!=Answer::none);
+    context.audio.reset();
     // Without a source nobody selects an input like that.
     wire.selected=0xffff;context.source.reset();context.switch_device=name(member,m::Side::back,"Other");start();asks(14,0x1100);asks(9,0x1100);assert(thief(0x1000));
 }

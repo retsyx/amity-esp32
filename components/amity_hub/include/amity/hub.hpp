@@ -154,6 +154,7 @@ private:
     bool from_source(BusSide side, const std::string& name, uint16_t physical);
     bool passes_on(BusSide side, const std::string& name, uint16_t physical) const;
     void source_is_at(BusSide side, uint16_t physical);
+    void switch_is_at(BusSide side, uint16_t physical);
     void input_selected(BusSide side, uint16_t physical, bool own = false);
     bool uses(system::EquipmentRole role, BusSide side, const std::string& name) const;
     std::string told_name(const Device& device) const;
