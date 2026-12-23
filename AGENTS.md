@@ -15,6 +15,7 @@
 
 - There are no separate inputs that detect whether an HDMI adapter is attached. The absence of an adapter
 is implied by the CEC line never going high when idle. An absent adapter produces no CEC responses. Do not add another availability gate based on a sensor, saved selection, cache observation or an assumed physical topology.
+- **The TV is always mediated through Amity.** Only the TV and the Display sides of tentacles are on the TV's CEC wire. Receivers, switches and players are always behind a tentacle.
 
 ## Activities
 
