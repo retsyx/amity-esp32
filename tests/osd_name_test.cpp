@@ -123,7 +123,9 @@ struct Wire:amity::Transport {
     std::vector<Sent> sent;unsigned stolen=0;bool busy=false,full=false;
     bool decides=true,follows=false; // This is the main, or is connected to it.
     std::optional<uint16_t> own; // Where this Amity's other adapter is.
+    std::optional<uint16_t> source; // Where that one selected the source.
     bool own_adapter(uint8_t,uint16_t physical)const override{return physical==own;}
+    bool knows_source_at(uint16_t physical)const override{return physical==source;}
     bool send(BusSide side,uint8_t destination,const uint8_t* data,size_t size)override{if(!full)sent.push_back({side,destination,{data,data+size}});return !full;}
     bool activity_step_pending()const override{return busy;}
     void path_stolen()override{++stolen;}
@@ -429,6 +431,12 @@ static void request_before_the_vendor_id(){
     CHECK(one.wire.stolen==3);
     {   // What it asked for is this activity's. What it announces after that is not.
         Alone other;playing(other);other.asks(B,14,0x1000);passes(other,100000);other.active(B,14,0x2000);passes(other,100000);other.vendor(B,14,added_id);CHECK(other.wire.stolen==1);
+    }
+    // Another adapter of this Amity asks for the source, and is new here. It may
+    // have no address to tell.
+    for(const auto role:roles)for(const bool tells:{true,false}){
+        Alone own;as(own,role);playing(own,false,1);own.wire.source=0x2000;if(tells)own.wire.own=0x1200;
+        own.asks(B,14,0x2000);if(tells)own.input(B,14,0x1200);own.vendor(B,14,role==Role::main?main_id:added_id);own.asks(B,14,0x2000);CHECK(!own.wire.stolen);
     }
     {   // While another Amity has the source, its request tells where that is.
         Alone other;as(other,Role::connected);other.input(B,5,0x2000);other.vendor(B,5,maker);begins(other,Begins::source_elsewhere);

@@ -100,6 +100,7 @@ struct HubService::Adapter : Transport {
     bool own_adapter(uint8_t address, uint16_t physical) const override;
     bool hears(system::EquipmentRole role, BusSide side) const override;
     bool knows_source_at(uint16_t physical) const override;
+    uint16_t reported_at(const system::QualifiedDeviceName& equipment) const override;
     bool receive();
     bool discovery_pending() const;
     void begin_claim(BusSide side);
@@ -1784,6 +1785,11 @@ bool HubService::Adapter::knows_source_at(uint16_t physical) const {
         for(uint8_t id=0;id<amity::max_tentacles;++id)if(const auto* other=owner.adapter(id))
             if(other!=this&&other->hub.source_input()==physical)return true;
         return false;
+    }
+// Only the main has the reports of the other Amities.
+uint16_t HubService::Adapter::reported_at(const system::QualifiedDeviceName& equipment) const {
+        xSemaphoreTake(owner.lock,portMAX_DELAY);const auto found=owner.lookup_owned_locked(equipment);xSemaphoreGive(owner.lock);
+        return found?found->physical_address:uint16_t{0xffff};
     }
 // The main and the source's own Amity compare what both adapters hear now. Any
 // other Amity relies on what the main told it with the activity.

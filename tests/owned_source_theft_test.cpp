@@ -17,9 +17,11 @@ struct Wire:Transport {
     struct Item{BusSide side;uint8_t destination;std::vector<uint8_t> data;};
     std::vector<Item> sent;unsigned stolen=0;bool decides=true,follows=false;
     uint16_t selected=0xffff; // By another adapter, for the source.
+    uint16_t reported=0xffff; // Where the main knows the other Amity's source.
     std::optional<m::EquipmentRole> heard;
     void path_stolen()override{++stolen;}
     bool knows_source_at(uint16_t physical)const override{return physical==selected;}
+    uint16_t reported_at(const m::QualifiedDeviceName& equipment)const override{return equipment==name(controller,m::Side::back,"Other",1)?reported:0xffff;}
     bool hears(m::EquipmentRole role,BusSide side)const override{return role==heard&&side==BusSide::Back;}
     bool decides_activity()const override{return decides;}
     bool follows_main()const override{return follows;}
@@ -269,6 +271,12 @@ static void news_of_a_choice_is_on_its_way(){
     assert(!hears(BusSide::Front,14,0x86,0x2000)); // Nor is an input that the activity does not use.
     hears(BusSide::Back,4,0x82,0x1230);for(const uint16_t ahead:{0x1000,0x1200})assert(!hears(BusSide::Back,14,0x86,ahead));assert(hears(BusSide::Back,14,0x86,0x1100));
     context.source=name(controller,m::Side::back,"Source",1);start();assert(!hears(BusSide::Back,14,0x86,0x2000)); // The source's own Amity knows better.
+    // Another adapter of this Amity asks for the activity's source, once at each start.
+    for(const bool main:{true,false}){
+        wire.decides=main;wire.follows=!main;context.source=name(member,m::Side::front,"Source",1);start();
+        wire.selected=0x1100;assert(!hears(BusSide::Back,14,0x86,0x1100)&&hears(BusSide::Back,14,0x86,0x2000)&&!hears(BusSide::Back,14,0x86,0x1100));wire.selected=0xffff;
+    }
+    wire.decides=true;wire.follows=false;
     context.selected=false;context.source.reset();start();assert(!hears(BusSide::Back,14,0x86,0x2000));context.selected=true;
     // The display's own source, and the switch of an activity without one.
     context.display=name(member,m::Side::front,"TV");context.source=name(member,m::Side::front,"Receiver");hub.set_addresses(4,0,0x3100);start();
@@ -277,6 +285,9 @@ static void news_of_a_choice_is_on_its_way(){
     context.source=name(member,m::Side::back,"Source");start();assert(hub.announce_owned_input());
     for(unsigned n=0;n<2;++n)assert(hears(BusSide::Front,14,0x86,0x3200));
     assert(!hears(BusSide::Front,14,0x86,0x3100));
+    // The switch is known through this adapter, and its source through the other one.
+    context.source=name(member,m::Side::back,"Source",1);context.switch_device=name(member,m::Side::front,"Receiver");context.input=5;start();
+    wire.selected=0x3200;assert(!hears(BusSide::Front,14,0x86,0x3200)&&hears(BusSide::Front,14,0x86,0x3300));wire.selected=0xffff;
     context.source.reset();context.display.reset();context.switch_device=name(member,m::Side::back,"Receiver");context.input=5;start();
     step(m::OwnedIntentKind::switch_input,*context.switch_device);assert(!hears(BusSide::Back,14,0x86,0x3000)&&hears(BusSide::Back,14,0x86,0x1100));
 
@@ -294,11 +305,12 @@ static void news_of_a_choice_is_on_its_way(){
     wire.decides=true;hears(BusSide::Back,14,0x82,0x2000);assert(standbys()==2);wire.decides=false;context.selected=true;
 
     // Only the adapter that told the switch its input knows that this was after
-    // another Amity had selected the next activity's source. It asks again.
+    // another Amity had selected the next activity's source. It asks again. The
+    // main knows if that was for an activity that is over by now.
     uint64_t now=30000000;
     enum class Heard{before_both,between,after};
-    for(const auto heard:{Heard::before_both,Heard::between,Heard::after})for(const uint8_t op:{0x82,0x86})for(const auto side:{BusSide::Back,BusSide::Front})for(const bool late:{false,true}){
-        hub.tick(now+=10000000);const Data path{0x86,0x20,0};
+    for(const auto heard:{Heard::before_both,Heard::between,Heard::after})for(const uint8_t op:{0x82,0x86})for(const auto side:{BusSide::Back,BusSide::Front})for(const bool late:{false,true})for(const uint16_t at:{0xffff,0x2000,0x2100,0x3000}){
+        hub.tick(now+=10000000);const Data path{0x86,0x20,0};wire.reported=at;const bool outdated=at==0x3000;
         const auto elsewhere=[&]{context.switch_device.reset();context.source=name(controller,m::Side::back,"Other",1);start();};
         const auto selects=[&]{hears(side,14,op,0x2000);assert(heard==Heard::after||wire.sent.empty());};
         if(heard==Heard::before_both)selects();
@@ -307,10 +319,12 @@ static void news_of_a_choice_is_on_its_way(){
         step(m::OwnedIntentKind::switch_input,*context.switch_device);
         hub.tick(now+=late?1000000:900000);
         elsewhere();if(heard==Heard::after)selects();
-        assert(late?wire.sent.empty():asked_again(side,path));
-        // Once is enough.
+        assert(late||outdated?wire.sent.empty():asked_again(side,path));
+        // Once is enough. The source's own input can still be selected.
         hears(side,14,op,0x2000);assert(wire.sent.empty());
+        hears(side,14,op,0x3000);assert(late||!outdated?wire.sent.empty():asked_again(side,{0x86,0x30,0}));
     }
+    wire.reported=0xffff;
     // Its own source needs no such request, nor does one that no Amity selected.
     hub.tick(now+=10000000);
     for(const bool here:{false,true}){

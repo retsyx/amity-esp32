@@ -88,6 +88,8 @@ public:
     virtual bool hears(system::EquipmentRole, BusSide) const { return false; }
     // Another adapter of this Amity knows the current source at this HDMI input.
     virtual bool knows_source_at(uint16_t) const { return false; }
+    // The HDMI input of this equipment as its own Amity reported it, or 0xffff.
+    virtual uint16_t reported_at(const system::QualifiedDeviceName&) const { return 0xffff; }
 };
 // One adapter's device resolver and CEC translation, called by its owner task.
 class Hub {
@@ -190,7 +192,8 @@ private:
     std::optional<BusSide> owner_source_side_, owner_audio_side_;
     // The current source is reached through another Amity. This adapter
     // selects an input of the switch ahead of it, not of its own display.
-    bool source_elsewhere_ = false, selects_upstream_ = false;
+    std::optional<system::QualifiedDeviceName> source_elsewhere_;
+    bool selects_upstream_ = false;
     // The HDMI input that this adapter selected for the current source, or where
     // it last heard it. The activity's own lookup may have found no source.
     struct SourceAt { BusSide side = BusSide::Back; uint16_t physical = 0xffff; } source_at_;

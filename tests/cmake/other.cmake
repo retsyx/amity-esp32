@@ -99,14 +99,14 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/source_theft_wire_test.cpp"
         INCLUDES ${hub_includes}
         LIBS amity_model
-        SCENARIOS one-theft repeated-theft two-thieves adapters-without-ids source-heard-twice display-is-the-switch
+        SCENARIOS one-theft repeated-theft two-thieves adapters-without-ids source-heard-twice path-through-two-adapters display-is-the-switch
             switch-ahead-of-an-adapter same-name-on-another-wire display-shows-something-else
             displays-on-one-receiver adapter-takes-over-an-address two-players-on-one-input receiver-announces-itself
             receiver-announces-its-power-on receiver-announces-itself-in-a-scan amities-named-like-equipment
             scan-with-such-names request-from-the-last-activity everything-answers-the-switch
             display-behind-the-adapter-opens-its-menu
             switch-box-announces-itself display-on-the-receivers-line player-with-something-behind-it during-a-start
-            quick-second-choice second-choice-for-another-amity second-choice-of-three-amities during-a-scan while-off
+            quick-second-choice second-choice-for-another-amity second-choice-of-three-amities third-amity-is-late during-a-scan while-off
             source-answers-before-the-news off-before-the-source-answers
             selection-arrives-late member-is-out-of-reach one-of-two-members-is-lost thief-after-a-request main-restarts-before-a-choice)
     target_compile_options(source_theft_wire_test PRIVATE -O2) # Hours of modelled wire time.

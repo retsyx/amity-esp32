@@ -70,7 +70,7 @@ bool Hub::execute_owned(const system::OwnedIntent& intent) {
         }
         if(intent.display&&intent.display->port.octopus_id==intent.target.port.octopus_id&&intent.display->port.tentacle_id==intent.target.port.tentacle_id)context.display=intent.display->osd_name;
         if(intent.switch_device&&intent.switch_device->port.octopus_id==intent.target.port.octopus_id&&intent.switch_device->port.tentacle_id==intent.target.port.tentacle_id){context.switch_device=intent.switch_device->osd_name;context.switch_input=intent.input;}
-        source_elsewhere_=intent.source&&intent.source->port.octopus_id!=intent.target.port.octopus_id;
+        source_elsewhere_=intent.source&&intent.source->port.octopus_id!=intent.target.port.octopus_id?intent.source:std::nullopt;
         // As the path's steps do: Set Stream Path or the switch input on this
         // side, or this adapter's own input when its source is behind it.
         selects_upstream_=(owner_source_side_&&(*owner_source_side_==BusSide::Front||intent.display))||
@@ -666,12 +666,14 @@ bool Hub::passes_on(BusSide side, const std::string &name, uint16_t physical, ui
 // The last activity may have set the switch after another Amity had selected
 // the current source. Only this adapter knows that, so it asks for it again. It
 // can learn later that it was an Amity, so what counts is how close together the
-// two were, and this activity's start after them.
+// two were, and this activity's start after them. If the source is known to be at
+// another input, that Amity selected one for an activity that is over.
 void Hub::ask_after_switch(BusSide side) {
     auto& set = switch_set_[side == BusSide::Front ? 0 : 1];
     const auto then = std::max(set.wanted_at, activity_began_);
     const auto recent = [&](uint64_t at) { return at && at <= then && then - at < 1000000; };
     if (!source_elsewhere_ || !recent(set.at) || !recent(set.wanted_at)) return;
+    if (const auto at = transport_.reported_at(*source_elsewhere_); at != 0xffff && at != set.wanted && !behind(at, set.wanted)) return;
     set.at = 0; ask_for(side, set.wanted);
 }
 
@@ -690,10 +692,11 @@ bool Hub::insists(BusSide side, bool added) {
     return true;
 }
 
-// Whether an input that another Amity asks for is off a path that this one
-// selects: that to its source, or to its switch if there is no source.
+// Whether an input that an Amity asks for is off a path that this one selects:
+// that to its source, or to its switch if there is no source. Another adapter of
+// this Amity can be the one that asks for the source.
 bool Hub::leads_away(BusSide side, uint16_t physical) const {
-    if (selected_ < 0 || source_elsewhere_ || (side == BusSide::Front && !(selects_upstream_ && same_switch(physical_, physical)))) return false;
+    if (selected_ < 0 || source_elsewhere_ || transport_.knows_source_at(physical) || (side == BusSide::Front && !(selects_upstream_ && same_switch(physical_, physical)))) return false;
     const auto input = selected_input_[side == BusSide::Front ? 0 : 1].physical;
     return input == 0xffff || (input != physical && !behind(input, physical));
 }

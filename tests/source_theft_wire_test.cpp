@@ -183,6 +183,28 @@ static void source_heard_twice(){
     }
 }
 
+// The source is known through one adapter, and another adapter of the same Amity
+// hears its request. Both belong to the path, which is set up once at a start.
+static void path_through_two_adapters(){
+    enum class Known{source_through_b,switch_through_b,through_one_without_an_address};
+    for(const auto known:{Known::source_through_b,Known::switch_through_b,Known::through_one_without_an_address})for(const bool added:{false,true})for(const bool answers:{true,false}){
+        auto wired=theater(true);for(auto& device:wired[receiver_line].devices)device.answers_route=answers&&device.type==4;
+        const bool without=known==Known::through_one_without_an_address;if(without)wired[console_line].devices=wired[player_line].devices={};
+        if(added){wired.emplace_back();wired.back().gpios={9,10};}
+        Theater t(std::move(wired));const std::vector<std::pair<int,int>> path{{1,2},{5,6},{7,8}};
+        if(added){t.add_main({{9,10}});t.add_member(path);}else t.add_main(path);
+        const auto& owner=added?*t.member:*t.main;const uint8_t other=without?2:1;const bool as_switch=known==Known::switch_through_b;
+        t.configure({{"Stream","tv","streamer","receiver",as_switch?"switch":"",static_cast<uint8_t>(as_switch?1:0)},{"Vinyl","tv","","receiver","receiver",5}},
+            {{"tv",owner.name(0,m::Side::front,"TV")},{"receiver",owner.name(0,m::Side::back,"Receiver")},{"switch",owner.name(other,m::Side::front,"Receiver")},
+             {"streamer",as_switch?owner.name(0,m::Side::back,"Streamer"):owner.name(other,m::Side::front,"Streamer")}});
+        t.boot();CHECK(owner.hub.adapter_runtime_snapshot().at(other).effective_front_physical.has_value()==!without);
+        for(const int from:{-1,1}){
+            t.select(from);t.select(0);
+            EXPECT(routing()==2&&each_once()&&lines[display_line].route==0x1000&&lines[receiver_line].route==0x1100&&device("Streamer").on,"known=%d added=%d answers=%d from=%d routing=%u",static_cast<int>(known),added,answers,from,routing());
+        }
+    }
+}
+
 // The picture comes from TV input 3, which the TV itself selects. A player
 // behind an adapter wakes: the adapter announces, then the TV selects.
 static void display_is_the_switch(){
@@ -632,6 +654,25 @@ static void second_choice_for_another_amity(bool three){
     }
     std::printf("%u second choices, most messages that select an input: %u\n",starts,most);
 }
+// The turntable, then the player at a third Amity, and right after that the
+// console at the second one. The third Amity still selects the player's input
+// when the main, which has set the receiver to the turntable, is on the console.
+static void third_amity_is_late(){
+    constexpr int player=3;
+    for(const int delay_ms:{30,80,150})for(const bool answers:{false,true}){
+        auto wired=theater(true);for(auto& line:wired)for(auto& d:line.devices)d.answers_route=answers&&d.type==4;
+        Theater t(std::move(wired));t.link_delay_us=delay_ms*1000;t.add_main({{1,2}});t.add_member({{5,6}});auto& third=t.add_other({{7,8}},3,true);
+        t.configure({{"Game","tv","console","receiver","",0},{"Stream","tv","streamer","receiver","",0},{"Vinyl","tv","","receiver","receiver",5},{"Play","tv","player","receiver","",0}},
+            {{"tv",t.main->name(0,m::Side::front,"TV")},{"receiver",t.main->name(0,m::Side::back,"Receiver")},{"streamer",t.main->name(0,m::Side::back,"Streamer")},
+             {"console",t.member->name(0,m::Side::back,"Console")},{"player",third.name(0,m::Side::back,"Player")}});
+        t.boot();t.scan();
+        for(const int first:{250,400,800})for(const int then:{140,180,220}){
+            t.select(off);t.run_ms(1000+4*delay_ms);passed.clear();
+            for(const auto& [activity,ms]:{std::pair{static_cast<int>(turntable),first},std::pair{player,then},std::pair{static_cast<int>(console),4000}}){latest_task=t.main->task;CHECK(t.main->hub.request_activity(activity)==ESP_OK);t.run_ms(ms);}
+            EXPECT(in_place(console)&&!device("Player").on,"delay=%d answers=%d first=%d then=%d",delay_ms,answers,first,then);
+        }
+    }
+}
 // A theft at every moment of a scan of all wires.
 static void during_a_scan(){
     for(const auto owners:any_owners)for(const int activity:{console,turntable}){
@@ -786,7 +827,7 @@ static void main_restarts_before_a_choice(){
 
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"one-theft",one_theft},{"repeated-theft",repeated_theft},{"two-thieves",two_thieves},{"adapters-without-ids",adapters_without_ids},
-        {"source-heard-twice",source_heard_twice},{"display-is-the-switch",display_is_the_switch},{"switch-ahead-of-an-adapter",switch_ahead_of_an_adapter},
+        {"source-heard-twice",source_heard_twice},{"path-through-two-adapters",path_through_two_adapters},{"display-is-the-switch",display_is_the_switch},{"switch-ahead-of-an-adapter",switch_ahead_of_an_adapter},
         {"same-name-on-another-wire",same_name_on_another_wire},{"display-shows-something-else",display_shows_something_else},
         {"displays-on-one-receiver",displays_on_one_receiver},{"adapter-takes-over-an-address",adapter_takes_over_an_address},{"two-players-on-one-input",two_players_on_one_input},
         {"receiver-announces-itself",receiver_announces_itself},{"switch-box-announces-itself",switch_box_announces_itself},
@@ -795,7 +836,7 @@ int main(int argc,char** argv){
         {"request-from-the-last-activity",request_from_the_last_activity},{"everything-answers-the-switch",everything_answers_the_switch},
         {"display-behind-the-adapter-opens-its-menu",display_behind_the_adapter_opens_its_menu},
         {"display-on-the-receivers-line",display_on_the_receivers_line},{"player-with-something-behind-it",player_with_something_behind_it},
-        {"during-a-start",during_a_start},{"quick-second-choice",quick_second_choice},{"second-choice-for-another-amity",[]{second_choice_for_another_amity(false);}},{"second-choice-of-three-amities",[]{second_choice_for_another_amity(true);}},{"during-a-scan",during_a_scan},{"while-off",while_off},
+        {"during-a-start",during_a_start},{"quick-second-choice",quick_second_choice},{"second-choice-for-another-amity",[]{second_choice_for_another_amity(false);}},{"third-amity-is-late",third_amity_is_late},{"second-choice-of-three-amities",[]{second_choice_for_another_amity(true);}},{"during-a-scan",during_a_scan},{"while-off",while_off},
         {"source-answers-before-the-news",source_answers_before_the_news},{"off-before-the-source-answers",off_before_the_source_answers},
         {"selection-arrives-late",selection_arrives_late},{"member-is-out-of-reach",member_is_out_of_reach},{"one-of-two-members-is-lost",one_of_two_members_is_lost},
         {"thief-after-a-request",thief_after_a_request},{"main-restarts-before-a-choice",main_restarts_before_a_choice}});
