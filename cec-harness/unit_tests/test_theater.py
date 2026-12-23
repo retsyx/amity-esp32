@@ -47,7 +47,7 @@ class OnCommandTests(SharedWireCase):
 class TheaterWatchTests(SharedWireCase):
     """Every violation a user would notice is reported, repaired or not."""
 
-    def judged(self, frames, *, on, inputs=None, before=(), quiet=False):
+    def judged(self, frames, *, on, inputs=None, before=(), **judgement):
         with self.session() as session:
             self.joined(session)
             for component in before:
@@ -56,7 +56,7 @@ class TheaterWatchTests(SharedWireCase):
                 for endpoint, frame in frames:
                     self.pins[endpoint.gpio].hear(frame)
                     time.sleep(0.1)  # Separate pins have no common order.
-                found = watch.violations("step", on=on, inputs=inputs, quiet=quiet)
+                found = watch.violations("step", on=on, inputs=inputs, **judgement)
             self.close()
         return found
 
@@ -96,6 +96,33 @@ class TheaterWatchTests(SharedWireCase):
         self.assertEqual(len(found), 2)
         self.assertTrue(all("0f:86:12:00 from amity-dut 0 back" in text for text in found), found)
 
+    def replaced(self, *late):
+        """The player was chosen first, then the receiver's input 2 alone."""
+        frames = [(self.outer.back, Frame(0, 3, 0x44, b"\x6d")), (self.outer.back, Frame(0, 15, 0x86, b"\x11\x00")),
+                  (self.outer.back, Frame(0, 3, 0x36)), (self.nested.front, Frame(4, 15, 0x82, b"\x12\x00")), *late]
+        return self.judged(frames, on=(self.avr,), inputs={self.avr: 2}, before=(self.avr,), replaced=(self.player,))
+
+    def test_replaced_choice_may_have_started_its_equipment(self):
+        self.assertEqual(self.replaced(), [])
+
+    def test_late_input_of_the_replaced_choice_may_be_taken_back(self):
+        self.assertEqual(self.replaced((self.outer.back, Frame(0, 15, 0x86, b"\x13\x00")),
+                                       (self.nested.front, Frame(4, 15, 0x82, b"\x12\x00"))), [])
+
+    def test_late_input_of_the_replaced_choice_must_not_stay(self):
+        found = self.replaced((self.outer.back, Frame(0, 15, 0x86, b"\x13\x00")))
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("ended on input 3, expected 2", found[0])
+
+    def test_equipment_of_the_replaced_choice_must_end_off(self):
+        found = self.replaced((self.outer.back, Frame(0, 3, 0x44, b"\x6d")))
+        self.assertEqual(len(found), 1, found)
+        self.assertRegex(found[0], "Shared Player .* ended on")
+
+    def test_replaced_choice_must_not_turn_off_what_stays_on(self):
+        found = self.replaced((self.outer.back, Frame(0, 5, 0x36)), (self.outer.back, Frame(0, 5, 0x44, b"\x6d")))
+        self.assertEqual(len(found), 1, found)
+        self.assertRegex(found[0], "Shared AVR .* must be on but received 05:36")
 
 if __name__ == "__main__":
     unittest.main()

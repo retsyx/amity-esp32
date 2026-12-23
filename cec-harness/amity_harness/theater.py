@@ -136,16 +136,19 @@ class TheaterWatch:
                         and _input_port(component, component.active_input) == port
                         for component, port in inputs.items()))
 
-    def violations(self, step, *, on, inputs=None, quiet=False):
+    def violations(self, step, *, on, inputs=None, quiet=False, replaced=()):
         """Return what went wrong for the user, empty when nothing did.
 
         ``on`` is the equipment that must be on; all other equipment must be
         in Standby. ``inputs`` maps a TV or receiver to its expected HDMI input.
-        With ``quiet`` Amity must not send any command at all.
+        With ``quiet`` Amity must not send any command at all. ``replaced`` is
+        the equipment of a choice that the user replaced while it was starting.
+        It may have been turned on, and inputs selected for it, so for that
+        equipment and for all inputs only the end counts.
         """
         if not self._entered:
             raise RuntimeError("Judge an action inside its active watch")
-        on, inputs = frozenset(on), dict(inputs or {})
+        on, inputs, replaced = frozenset(on), dict(inputs or {}), frozenset(replaced)
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
             self.session.assert_healthy()
@@ -166,7 +169,7 @@ class TheaterWatch:
             time.sleep(0.02)
         with self.session._lock:
             frames = sorted(self._frames, key=lambda item: item[1].timestamp_ns)
-            found = self._judge(frames, on, inputs)
+            found = self._judge(frames, on, inputs, replaced)
             if quiet:
                 found += [f"{row['frame']} from {row['adapter']} after {row['ms']:.0f} ms, but no command was expected"
                           for row in self._evidence([item for item in frames if item[1].opcode in _COMMANDS])]
@@ -185,7 +188,7 @@ class TheaterWatch:
                              "adapter": f"{view.dut.name} {view.tentacle} {view.direction}", "frame": frame.raw.hex(":")})
         return rows
 
-    def _judge(self, frames, on, inputs):
+    def _judge(self, frames, on, inputs, replaced):
         found = []
 
         def sent(view, frame):
@@ -206,7 +209,8 @@ class TheaterWatch:
                         and not any(command == "standby" for command, _, _ in commands)):
                     found.append(f"{name} never received Standby")
                 found += [f"{name} must be off but received {sent(view, frame)}"
-                          for command, view, frame in commands if command in ("on", "toggle")]
+                          for command, view, frame in commands
+                          if command in ("on", "toggle") and component not in replaced]
                 if component.power != PowerState.STANDBY:
                     found.append(f"{name} ended on")
             if component in inputs:
@@ -214,7 +218,7 @@ class TheaterWatch:
                           for view, frame in seen if frame.destination == 15 and frame.opcode in (0x82, 0x86)
                           and len(frame.operands) == 2]
                 first = next((index for index, (port, _, _) in enumerate(routes) if port == inputs[component]), None)
-                if first is not None:
+                if first is not None and not replaced:
                     found += [f"{name} was on input {inputs[component]} but was switched away by {sent(view, frame)}"
                               for port, view, frame in routes[first + 1:] if port not in (None, inputs[component])]
                 actual = None if component.active_input is None else _input_port(component, component.active_input)

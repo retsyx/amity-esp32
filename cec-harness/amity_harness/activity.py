@@ -55,8 +55,10 @@ class ActivityAction:
 class PendingActivity:
     """One admitted UI selection whose original operation can be awaited later."""
 
-    def __init__(self, action, finish):
+    def __init__(self, action, finish, *, activity=None, document=None):
         self._action, self._finish, self._result = action, finish, None
+        # The activity that was chosen, and the configuration it was chosen from.
+        self.activity, self.document = activity, document
 
     def action(self):
         return self._action
@@ -519,18 +521,22 @@ class Activity:
         scan.validate_owners(equipment)
         return scan
 
-    def _action(self, kind, *, check_health=True, pending=False, scan=None):
+    def _action(self, kind, *, check_health=True, pending=False, scan=None, view=None):
         if self._closed or not self._created:
             raise RuntimeError("The test activity is not available")
-        if check_health:
-            self._validate_owners()
         deadline = time.monotonic() + self.timeout
-        document, state = self._view(check_health=check_health)
+        # A given view was already checked for the choice which this one replaces.
+        if view is None:
+            if check_health:
+                self._validate_owners()
+            document, state = self._view(check_health=check_health)
+        else:
+            document, state = view
         matches = [index for index, row in enumerate(document["activities"]) if row.get("activity_id") == self.activity_id]
         if kind == "start":
             if len(matches) != 1:
                 raise AssertionError("The created activity is missing or ambiguous")
-            if not self._saved_selections_match(document):
+            if view is None and not self._saved_selections_match(document):
                 raise AssertionError("The test activity equipment changed before start")
         payload = {"request_id": uuid4().hex, "activity_id": self.activity_id if kind == "start" else None,
                    "expected_config_revision": document["expected_config_revision"],
@@ -556,7 +562,7 @@ class Activity:
             raise
         finish = lambda: self._finish_action(kind, action, document, matches, deadline, trace,
                                              check_health=check_health, pending=pending)
-        return PendingActivity(action, finish) if pending else finish()
+        return PendingActivity(action, finish, activity=self, document=document) if pending else finish()
 
     def _finish_action(self, kind, action, document, matches, deadline, trace, *, check_health, pending):
         try:
@@ -608,6 +614,41 @@ class Activity:
 
     def standby(self):
         return self._action("standby")
+
+    def start_instead(self, pending, *, after=0):
+        """Choose this activity ``after`` seconds after one that is still starting.
+
+        Like the web page, read the current status between the two choices. That
+        read bounds how soon the second one can follow. Returns once this
+        activity has settled and the replaced request has ended.
+        """
+        return self._replace("start", pending, after)
+
+    def standby_instead(self, pending, *, after=0):
+        """Choose Off ``after`` seconds after an activity that is still starting."""
+        return self._replace("standby", pending, after)
+
+    def _replace(self, kind, pending, after):
+        first, replaced = pending.action(), pending.activity
+        if pending._result is not None or replaced.dut is not self.dut or first.boot != self.boot:
+            raise RuntimeError("Replace a choice of this main that is still starting")
+        state = self.dut.get_state()
+        time.sleep(max(0, first.started_ns / 1e9 + after - time.monotonic()))
+        action = self._action(kind, view=(pending.document, state))
+        # A second choice ends the first one's request, whether or not that
+        # activity was complete by then.
+        operation = self.dut.request("/api/operations/" + first.request_id)
+        if operation.get("operation_id") != first.request_id or operation.get("stage") not in {"complete", "rejected"}:
+            raise AssertionError("The replaced activity request has not ended")
+        first.operation = operation
+        replaced._last_start_terminal = True
+        if replaced is not self:
+            replaced._needs_standby = False
+        pending._result = first
+        self._log("activity.replaced", phase=kind, request_id=action.request_id, replaced_activity_id=replaced.activity_id,
+                  replaced_stage=operation["stage"], was_settling=state.get("activity_settling"),
+                  after_ms=round((action.started_ns - first.started_ns) / 1e6))
+        return action
 
     def assert_active(self):
         """Assert this exact saved activity is active on the scanned DUT boot."""

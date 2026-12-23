@@ -3,6 +3,7 @@
 from copy import deepcopy
 from pathlib import Path
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -300,6 +301,76 @@ class PendingActivityTests(unittest.TestCase):
                 raise ValueError("physical evidence failed")
         activity.close()
         self.assertEqual([post["activity_id"] for post in f.selection_posts()], [activity.activity_id, None])
+
+
+class QuickFixture(PendingFixture):
+    """Admit a second selection only from the current status, as the UI does."""
+
+    def __init__(self):
+        super().__init__()
+        self.ends_as = "rejected"
+        self.times = []
+
+    def request(self, path, data=None, **kwargs):
+        first = self.start_request
+        if path == "/api/activity-editor/activity" and data is not None:
+            if data["expected_state_revision"] != str(self.state_revision):
+                raise AmityHTTPError(409, "Playback changed")
+            self.times.append(time.monotonic())
+        result = super().request(path, data, **kwargs)
+        if path == "/api/activity-editor/activity" and data is not None and first is not None:
+            self.operations[first]["stage"] = self.ends_as
+        return result
+
+
+class ReplacedActivityTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = use_virtual_time(self)
+        self.f = QuickFixture()
+        self.first, self.second = self.f.activity("First"), self.f.activity("Second")
+        self.f.calls.clear()
+
+    def paths(self):
+        return [path for path, _ in self.f.calls]
+
+    def test_second_choice_follows_after_one_status_read(self):
+        pending = self.first.start_pending()
+        submitted = len(self.f.calls)
+        action = self.second.start_instead(pending, after=0.35)
+        self.assertEqual(self.paths()[submitted:],
+                         ["/api/activity-editor/activity", "/api/operations/" + pending.action().request_id])
+        self.assertEqual([post["activity_id"] for post in self.f.selection_posts()],
+                         [self.first.activity_id, self.second.activity_id])
+        self.assertAlmostEqual(self.f.times[1] - self.f.times[0], 0.35, places=2)
+        self.assertEqual(action.activity_id, self.second.activity_id)
+        self.assertEqual(pending.action().operation["stage"], "rejected")
+        self.second.assert_active()
+        # Only the running activity still needs Standby at cleanup.
+        self.second.close()
+        self.first.close()
+        self.assertEqual([post["activity_id"] for post in self.f.selection_posts()][2:], [None])
+        self.assertEqual([row["name"] for row in self.f.rows], ["Existing activity"])
+
+    def test_off_replaces_a_start(self):
+        pending = self.first.start_pending()
+        self.first.standby_instead(pending)
+        self.assertEqual([post["activity_id"] for post in self.f.selection_posts()], [self.first.activity_id, None])
+        self.assertEqual(self.f.state()["current_activity"], -1)
+        self.first.close()
+        self.assertEqual(len(self.f.selection_posts()), 2)
+
+    def test_replaced_request_must_end(self):
+        self.f.ends_as = "admitted"
+        pending = self.first.start_pending()
+        with self.assertRaisesRegex(AssertionError, "has not ended"):
+            self.second.start_instead(pending)
+
+    def test_finished_choice_cannot_be_replaced(self):
+        pending = self.first.start_pending()
+        pending.wait()
+        with self.assertRaisesRegex(RuntimeError, "still starting"):
+            self.second.start_instead(pending)
+        self.assertEqual(len(self.f.selection_posts()), 1)
 
 
 if __name__ == "__main__":

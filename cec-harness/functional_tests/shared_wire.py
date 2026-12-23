@@ -13,6 +13,9 @@ HOLD_SECONDS = 3
 # After that, a finished repair sends nothing more for this long.
 QUIET_SECONDS = 5
 KEY_HOLD_MS = 600
+# Seconds between two quick choices. 0 is as soon as the web page allows, about
+# 200 ms on the bench.
+QUICK_CHOICES = (0, 0.35, 0.6)
 
 
 def _forget_addresses(main, *players):
@@ -263,3 +266,56 @@ def test_shared_wire_theft():
 
 def test_shared_wire_theft_consortium():
     _shared_wire_theft(remote=True)
+
+
+def test_shared_wire_quick_choice():
+    """A second choice replaces an activity that is still starting.
+
+    The sources belong to different Amities, and both reach the TV and the
+    receiver. Whatever the first choice still sends, the TV and the receiver
+    end on the second one's inputs and only its equipment stays on.
+    """
+    failures = []
+    with _theater(remote=True) as room:
+        tv, avr, plain, nested, console, _ = room.equipment
+        create = room.main.create_activity
+        # The member serves the plain player, the main the other two.
+        activities = {plain: create("Plain player", display=tv, audio=avr, source=plain),
+                      nested: create("Nested player", display=tv, audio=avr, source=nested),
+                      console: create("Console", display=room.tv_input, audio=avr, source=console)}
+        inputs = {plain: {tv: 1, avr: 1}, nested: {tv: 1, avr: 2}, console: {tv: 2}, None: {}}
+
+        def act(step, action, source, *, hold=2, **judgement):
+            """Take one action and judge every command until the end of the hold."""
+            on = () if source is None else (tv, avr, source)
+            with TheaterWatch(room.bed.session, room.equipment, hold=hold) as watch:
+                action()
+                failures.extend(watch.violations(step, on=on, inputs=inputs[source], **judgement))
+
+        def choose(first, second, after):
+            pending = activities[first].start_pending()
+            if second is None:
+                activities[first].standby_instead(pending, after=after)
+            else:
+                activities[second].start_instead(pending, after=after)
+
+        def quick(first, second, after, *, running="Off"):
+            step = (f"From {running}: {first.name}, then {'Off' if second is None else second.name} "
+                    f"{f'{after * 1000:.0f} ms later' if after else 'at once'}")
+            act(step, lambda: choose(first, second, after), second, replaced=(tv, avr, first))
+            act(f"{step}: nothing follows", lambda: None, second, hold=3, quiet=True)
+
+        for after in QUICK_CHOICES:
+            for first, second in ((plain, nested), (nested, plain)):
+                quick(first, second, after)
+                act("Turn everything off", activities[second].standby, None, hold=0)
+
+        act("Start the console", activities[console].start, console, hold=0)
+        running = console
+        for first, second, after in ((plain, nested, 0), (plain, console, 0.35), (nested, plain, 0.35), (nested, None, 0)):
+            quick(first, second, after, running=running.name)
+            running = second
+        quick(plain, None, 0.35)
+
+    if failures:
+        raise TheaterFailure("; ".join(failures))

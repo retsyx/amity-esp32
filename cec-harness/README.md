@@ -128,6 +128,8 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   receiver, each reached through two adapters of one Amity, and again of two
   Amities; see [Two adapters on one CEC wire](#two-adapters-on-one-cec-wire).
   `--test shared_wire_theft` has another player take over that receiver.
+  `--test shared_wire_quick_choice` replaces an activity that is still starting
+  with one whose source belongs to the other Amity.
 - `functional_tests/qualified_names.py`: uses identical equipment names and
   addresses on two owners and requires control on only the selected owner.
 - `functional_tests/missing_equipment.py`: retains a missing source selection,
@@ -1085,6 +1087,16 @@ still reaches that source. A second theft is repaired like the first, and then
 no command follows (`TheaterWatch.violations(..., quiet=True)`). The current
 source's own announcement, heard by both adapters, an announcement by the
 receiver itself and the TV's own menu are not thefts.
+
+`test_shared_wire_quick_choice` uses the two-Amity theater. The second choice,
+another activity or Off, follows the first at once, after 350 ms or after
+600 ms, from Off and from a running activity
+(`Activity.start_instead()`, `standby_instead()`). It goes through the web
+page's endpoint, because a remote's buttons are discarded while an activity
+starts. Like the page, it needs one status read first, so "at once" is about
+200 ms on the bench; the `activity.replaced` event records the actual spacing.
+With `replaced`, `TheaterWatch` accepts what the first choice already sent and
+judges its equipment and the inputs by where they end.
 
 ## Source theft before the AVR
 
