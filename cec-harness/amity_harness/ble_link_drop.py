@@ -30,13 +30,14 @@ OPCODE_DISCONNECT = 0x0406
 ROLE_PERIPHERAL = 0x01
 REMOTE_USER_TERMINATED = 0x13
 HCI_CMSG_TSTAMP = 0x0002
-# Disconnection Complete, Command Status and LE Meta events only.
-EVENT_MASK = ((1 << EVENT_DISCONNECTION_COMPLETE) | (1 << EVENT_COMMAND_STATUS), 1 << (EVENT_LE_META - 32))
+EVENTS = (EVENT_DISCONNECTION_COMPLETE, EVENT_COMMAND_STATUS, EVENT_LE_META)
 DISCONNECT_TIMEOUT_NS = 5_000_000_000
 
 
-def hci_filter():
-    return struct.pack("<IIIH2x", 1 << HCI_EVENT, *EVENT_MASK, 0)
+def hci_filter(packets=(HCI_EVENT,), events=EVENTS):
+    """Admit only these packet types and, among events, only these event codes."""
+    mask = sum(1 << code for code in events)
+    return struct.pack("<IIIH2x", sum(1 << kind for kind in packets), mask & 0xFFFFFFFF, mask >> 32, 0)
 
 
 def _address(raw):
@@ -70,15 +71,16 @@ def disconnect_command(handle):
 class HciSocket:
     """Raw HCI events with kernel receive timestamps (CLOCK_REALTIME)."""
 
-    def __init__(self, index):
+    def __init__(self, index, wanted=None):
+        wanted = hci_filter() if wanted is None else wanted
         self.socket = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
         try:
-            self.socket.setsockopt(socket.SOL_HCI, socket.HCI_FILTER, hci_filter())
+            self.socket.setsockopt(socket.SOL_HCI, socket.HCI_FILTER, wanted)
             self.socket.setsockopt(socket.SOL_HCI, socket.HCI_TIME_STAMP, 1)
             self.socket.bind((index,))
             # Without CAP_NET_RAW the kernel silently removes LE events.
             applied = self.socket.getsockopt(socket.SOL_HCI, socket.HCI_FILTER, 16)
-            if struct.unpack_from("<IIIH", applied) != struct.unpack_from("<IIIH", hci_filter()):
+            if struct.unpack_from("<IIIH", applied) != struct.unpack_from("<IIIH", wanted):
                 raise PermissionError("Reading LE connection events requires CAP_NET_RAW")
         except BaseException:
             self.socket.close()

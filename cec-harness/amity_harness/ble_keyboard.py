@@ -215,6 +215,21 @@ class LocalKeyboard:
     def forget_peer(self):
         return self._rpc("forget_peer")
 
+    def forget_key(self, *, withhold):
+        return self._rpc("forget_key", {"withhold": withhold})
+
+    def restore_key(self):
+        return self._rpc("restore_key")
+
+    def return_without_key(self, usage):
+        return self._rpc("return_without_key", {"usage": usage})
+
+    def without_key(self):
+        return self._rpc("without_key")
+
+    def stop_without_key(self):
+        return self._rpc("stop_without_key")
+
     def drop_links(self, count):
         # Each drop waits for the DUT's next link; the reply follows the last.
         return self._rpc("drop_links", {"count": count},
@@ -276,6 +291,8 @@ class PairedKeyboard:
         self._pair_pending = self._unpair_pending = None
         self._pair_generation = None
         self._restarting = self._restarted = False
+        # Back on the air after forgetting its key; see lost_remote.py.
+        self._without_key = False
         self._record = {"kind": "ble_keyboard", "device_id": dut.identity.device_id, "checks": []}
         if not hasattr(bed, "control_observations"):
             bed.control_observations = []
@@ -858,7 +875,7 @@ class PairedKeyboard:
     def unpair(self):
         """Remove this owned pair while retaining its advertisement for another pairing."""
         self._advertised()
-        if not self._created or self._disconnected:
+        if not self._created or self._disconnected and not self._without_key:
             raise RuntimeError("Unpair a connected owned keyboard before reusing its advertisement")
         deadline = time.monotonic() + self.timeout
         completed = self._unpair(deadline, check_health=True)
@@ -889,6 +906,7 @@ class PairedKeyboard:
         result = self.worker.forget_peer()
         if not isinstance(result, dict) or result.get("cleared") is not True:
             raise KeyboardConflict("The Pi did not confirm removal of its owned disconnected peer")
+        self._without_key = False
         self._advertised()
         return self
 

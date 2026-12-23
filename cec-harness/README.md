@@ -148,6 +148,9 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   and reconnection after links dropped before the main reports them. A second
   keyboard on the Pi's second Bluetooth adapter checks two remotes at once, and
   repeated adding and removing against the remote battery HomeKit and Matter publish.
+- `functional_tests/lost_remote.py` (`--test lost_remote`): a paired remote comes
+  back without its key and must control nothing until it is unpaired and paired
+  again; see [A remote that lost its pairing](#a-remote-that-lost-its-pairing).
 - `functional_tests/matter.py` (`--test matter`): selects published activity
   inputs, checks keypad, playback, volume, mute and standby commands on local
   and member CEC wires, and verifies unsupported keys and an invalid input
@@ -1389,6 +1392,38 @@ The worker releases buttons, unregisters its services and advertisement, restore
 the Pi's pairing setting and removes its new peer bond on exit. It does not
 restart Bluetooth or remove preexisting Pi bonds.
 
+## A remote that lost its pairing
+
+A paired remote can come back without its key: it was paired elsewhere, lost its
+memory, or another device imitates its address. `--test lost_remote` requires the
+main to refuse it. `RemoteWithoutKey(keyboard, scan)` takes the key of a sleeping
+keyboard and puts the keyboard back on the air, where it presses one button over
+and over. BlueZ removes the bond for good, or, with `imitated=True`, a root helper
+only withholds the key from the Pi's kernel and gives it back afterwards, so the
+same address first belongs to an imitator and then to the real remote again.
+
+For at least 15 seconds after the main first asks for the key, no press may
+reach the source and the main may send no CEC command at all. A raw HCI listener
+records each of the main's links, some of which end too quickly for BlueZ's own
+state. It must show that the main asked for the saved key, or nothing is proved,
+and that it neither started another pairing nor encrypted the link. The admin
+page, opened in Chromium, must say which remote lost its pairing, and no other.
+
+- A single remote first sleeps, wakes and works with its key: the control. It
+  then forgets its pairing and is refused. Unpair and Pair must make it work again,
+  including after another sleep.
+- An imitator of the sleeping remote is refused. The remote itself must then
+  reconnect with its own key, without another pairing. BlueZ still considers this
+  keyboard paired and asks for security before the main does, the other order of
+  that exchange; a pass needs at least one such link. BlueZ also declines a second
+  pairing here, so a main that starts one fails on the air, not by a key press.
+- With two remotes, each in turn forgets its pairing. The other must keep working,
+  and reconnect after a sleep, while the main refuses the first.
+
+A failure names the refused remote as the cause even when its presses spoil
+another check first. The case of a main that lost its own copy of the key is not
+covered: nothing in the admin page causes it.
+
 ## Matter pairing with sleeping remotes
 
 A paired remote spends most of its time asleep: disconnected and not
@@ -1570,6 +1605,7 @@ configuration and physical control through the replacement adapter,
 `--test default_physical_address` for four local/member scanned/fallback cases,
 `--test hostname` for local and two-board hostname changes across reboots,
 `--test ble_keyboard` for six real BLE keyboard cases (requires an unpaired main),
+`--test lost_remote` for paired remotes that come back without their key (needs both Bluetooth adapters),
 `--test matter` for Matter accessory controls with local and member equipment,
 `--test matter_pairing` for Matter pairing and setup at boot beside paired remotes (needs both Bluetooth adapters),
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,

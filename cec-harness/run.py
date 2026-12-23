@@ -22,6 +22,8 @@ from functional_tests.default_physical_address import (
 from functional_tests.ble_keyboard import (test_ble_keyboard_lifecycle, test_ble_keyboard_local,
                                          test_ble_keyboard_remote, test_ble_keyboard_early_link_loss,
                                          test_ble_keyboard_two_remotes, test_ble_keyboard_battery_cycles)
+from functional_tests.lost_remote import (test_remote_forgot_pairing, test_remote_imitated,
+                                          test_two_remotes_one_forgot_pairing)
 from functional_tests.matter import test_matter_accessory_local, test_matter_accessory_remote
 from functional_tests.matter_pairing import (test_matter_pairing_remote_asleep, test_matter_pairing_one_remote_asleep,
                                              test_matter_setup_at_boot_paired_remote)
@@ -93,6 +95,8 @@ if __name__ == "__main__":
                            "ble_keyboard": (test_ble_keyboard_lifecycle, test_ble_keyboard_local, test_ble_keyboard_remote,
                                             test_ble_keyboard_early_link_loss, test_ble_keyboard_two_remotes,
                                             test_ble_keyboard_battery_cycles),
+                           "lost_remote": (test_remote_forgot_pairing, test_remote_imitated,
+                                           test_two_remotes_one_forgot_pairing),
                            # Last: it replaces the bench's own Matter pairing.
                            "matter_pairing": (test_matter_pairing_remote_asleep, test_matter_pairing_one_remote_asleep,
                                               test_matter_setup_at_boot_paired_remote)},

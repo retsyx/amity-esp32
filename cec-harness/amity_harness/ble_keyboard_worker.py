@@ -32,6 +32,14 @@ CONNECTED_ADVERTISING_MS = (1280, 1280)
 LINK_DROP_HELPER = Path(__file__).resolve().with_name("ble_link_drop.py")
 LINK_DROP_TIMEOUT = 20
 MAX_LINK_DROPS = 5
+# Helpers for a keyboard that returns without its key: the same interpreter
+# watches its links, and root takes its key from the kernel for a while.
+LINK_WATCH_HELPER = LINK_DROP_HELPER.with_name("ble_link_watch.py")
+KEY_WITHHOLD_HELPER = LINK_DROP_HELPER.with_name("ble_key_withhold.py")
+# Down and up time of a button pressed over and over: a tap, not a held key.
+REPEATED_PRESS_SECONDS = .15
+
+
 def _adapter_lock(adapter):
     return Path(tempfile.gettempdir()) / ("amity-ble-" + adapter + ".lock")
 
@@ -119,6 +127,30 @@ class KeyboardWorker:
         self.keyboard_slots = _keyboard_slots(getattr(backend, "keyboard_slots", 6))
         self.opened = self.closed = False
         self.reports = encode_reports([], 0, self.keyboard_slots)
+        self._pressing, self.presses = None, 0
+
+    async def _press_repeatedly(self, usage):
+        """Tap one button until cancelled, whether or not anyone listens."""
+        while True:
+            for keys in ([usage], []):
+                report = encode_reports(keys, 0, self.keyboard_slots)[1]
+                await self.backend.publish(1, report)
+                self.reports[1] = report
+                self.presses += bool(keys)
+                await asyncio.sleep(REPEATED_PRESS_SECONDS)
+
+    async def _stop_pressing(self):
+        task, self._pressing = self._pressing, None
+        if task is None:
+            return
+        task.cancel()
+        result, = await asyncio.gather(task, return_exceptions=True)
+        released = encode_reports([], 0, self.keyboard_slots)[1]
+        if self.reports[1] != released:
+            await self.backend.publish(1, released)
+            self.reports[1] = released
+        if isinstance(result, Exception):
+            raise result
 
     async def dispatch(self, operation, arguments):
         if operation == "open":
@@ -167,6 +199,39 @@ class KeyboardWorker:
             await self.backend.forget_peer()
             self.reports = encode_reports([], 0, self.keyboard_slots)
             return {"cleared": True}
+        if operation == "forget_key":
+            _keys(arguments, ("withhold",))
+            if type(arguments["withhold"]) is not bool:
+                raise ValueError("Choose whether the key returns")
+            if self.reports != encode_reports([], 0, self.keyboard_slots):
+                raise RuntimeError("Release every key before forgetting the bond")
+            await self.backend.forget_key(withhold=arguments["withhold"])
+            return {"forgotten": True}
+        if operation == "restore_key":
+            _keys(arguments, ())
+            return {"restored": await self.backend.restore_key()}
+        if operation == "return_without_key":
+            _keys(arguments, ("usage",))
+            encode_reports([arguments["usage"]], 0, self.keyboard_slots)
+            if self._pressing is not None:
+                raise RuntimeError("The keyboard has already returned without its key")
+            await self.backend.watch_links()
+            await self.backend.advertise()
+            self.presses = 0
+            self._pressing = asyncio.create_task(self._press_repeatedly(arguments["usage"]))
+            return {"advertising_monotonic_ns": time.monotonic_ns()}
+        if operation == "without_key":
+            _keys(arguments, ())
+            if self._pressing is None:
+                raise RuntimeError("The keyboard has not returned without its key")
+            if self._pressing.done():
+                await self._stop_pressing()
+                raise RuntimeError("The keyboard stopped pressing its button")
+            return {"presses": self.presses, "links": self.backend.links()}
+        if operation == "stop_without_key":
+            _keys(arguments, ())
+            await self._stop_pressing()
+            return {"presses": self.presses, "links": await self.backend.stop_watching()}
         if operation == "drop_links":
             _keys(arguments, ("count",))
             count = arguments["count"]
@@ -180,6 +245,8 @@ class KeyboardWorker:
             return await self.backend.drop_links(status["peer_address"], count)
         if operation != "report":
             raise ValueError("Unsupported BLE keyboard RPC operation")
+        if self._pressing is not None:
+            raise RuntimeError("The keyboard is already pressing a button")
         _keys(arguments, ("keyboard", "consumer"))
         reports = encode_reports(arguments["keyboard"], arguments["consumer"], self.keyboard_slots)
         status = await self.backend.status()
@@ -199,6 +266,10 @@ class KeyboardWorker:
         errors = []
         try:
             released = encode_reports([], 0, self.keyboard_slots)
+            try:
+                await self._stop_pressing()
+            except Exception as error:
+                errors.append(error)
             if self.opened:
                 try:
                     status = await self.backend.status()
@@ -252,6 +323,9 @@ class BlueZKeyboard:
         self._before_devices = {}
         self._before_connected = set()
         self._closed = False
+        self._bond_forgotten = False
+        self._watch = self._watching = self._withheld = None
+        self._links = {}
 
     async def _call(self, path, interface, member, signature="", body=None):
         from dbus_next import Message, MessageType
@@ -498,6 +572,94 @@ class BlueZKeyboard:
             raise RuntimeError("Only a disconnected keyboard with an owned peer can wake")
         await self._readvertise(False)
 
+    async def forget_key(self, *, withhold):
+        """Lose the sleeping peer's key: for good, or withheld until restore_key().
+
+        Without withhold, BlueZ removes the bond as a remote with an empty
+        memory would. The peer still belongs to this keyboard either way.
+        """
+        objects = await self._objects()
+        peer = objects.get(self.peer, {}).get("org.bluez.Device1", {}) if self.peer else {}
+        if (self._advertising or self._withheld is not None or peer.get("Adapter") != self.adapter
+                or peer.get("Connected") is not False or peer.get("Bonded") is not True
+                or self._before_devices.get(self.peer, {}).get("Bonded") is True):
+            raise RuntimeError("Only a sleeping keyboard with its own bond can forget its key")
+        self._peer_address = peer["Address"]
+        if not withhold:
+            await self._call(self.adapter, "org.bluez.Adapter1", "RemoveDevice", "o", [self.peer])
+            self._bond_forgotten = True
+            return
+        # sudo grants harness runs unshare; see setup.py.
+        self._withheld = await asyncio.create_subprocess_exec(
+            "sudo", "-n", "unshare", "--mount", "--propagation", "private", sys.executable, "-I",
+            str(KEY_WITHHOLD_HELPER), "--adapter", self.adapter.rsplit("/", 1)[-1], "--peer", self._peer_address,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        line = await asyncio.wait_for(self._withheld.stdout.readline(), 10)
+        if not line or json.loads(line) != {"withheld": True}:
+            await self.restore_key()
+            raise RuntimeError("The kernel kept the keyboard's key")
+
+    async def restore_key(self):
+        """End forget_key(withhold=True); False if the peer has paired again meanwhile."""
+        helper, self._withheld = self._withheld, None
+        if helper is None:
+            raise RuntimeError("The keyboard's key is not withheld")
+        helper.stdin.close()
+        output = await asyncio.wait_for(helper.stdout.read(), 10)
+        status = await asyncio.wait_for(helper.wait(), 5)
+        records = [json.loads(line) for line in output.splitlines()]
+        if status or not records or type(records[-1].get("restored")) is not bool:
+            raise RuntimeError("The kernel did not confirm the keyboard's restored key")
+        return records[-1]["restored"]
+
+    async def watch_links(self):
+        """Record what the peer does on each of its next links, until stop_watching()."""
+        if self._watch is not None or self.peer is None:
+            raise RuntimeError("Watch a keyboard's own peer once")
+        self._links = {}
+        self._watch = await asyncio.create_subprocess_exec(
+            str(Path(sys.executable).with_name("python-hci")), "-I", str(LINK_WATCH_HELPER),
+            "--adapter", self.adapter.rsplit("/", 1)[-1], "--peer", self._peer_address,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        line = await asyncio.wait_for(self._watch.stdout.readline(), 5)
+        if not line or json.loads(line) != {"watching": True}:
+            raise RuntimeError("The link watch did not start")
+        self._watching = asyncio.create_task(self._read_links(self._watch.stdout))
+
+    async def _read_links(self, output):
+        while line := await output.readline():
+            link = json.loads(line)["link"]
+            self._links[link["number"]] = link
+
+    def links(self):
+        if self._watching is None or self._watching.done():
+            raise RuntimeError("The link watch ended")
+        return list(self._links.values())
+
+    async def stop_watching(self):
+        helper, self._watch = self._watch, None
+        reading, self._watching = self._watching, None
+        if helper is None:
+            return []
+        helper.stdin.close()
+        try:
+            if reading is not None:
+                await asyncio.wait_for(reading, 5)
+            status = await asyncio.wait_for(helper.wait(), 5)
+        except BaseException:
+            helper.kill()
+            await helper.wait()
+            raise
+        if status:
+            raise RuntimeError("The link watch failed")
+        return list(self._links.values())
+
+    async def _remove_peer(self):
+        # A keyboard that forgot its bond may never have paired again.
+        if self._bond_forgotten and self.peer not in await self._objects():
+            return
+        await self._call(self.adapter, "org.bluez.Adapter1", "RemoveDevice", "o", [self.peer])
+
     async def forget_peer(self):
         """Forget only this fixture's disconnected peer, retaining all registrations."""
         if not self._advertising or not self._application or self.peer is None:
@@ -512,7 +674,7 @@ class BlueZKeyboard:
             if peer.get("Adapter") != self.adapter or peer.get("Connected") is not False:
                 raise RuntimeError("The owned keyboard peer must be disconnected before removal")
             await self._call(self.adapter, "org.bluez.Adapter1", "RemoveDevice", "o", [self.peer])
-        self.peer = None
+        self.peer, self._bond_forgotten = None, False
         released = encode_reports([], 0, self.keyboard_slots)
         for number, characteristic in self.characteristics.items():
             # BlueZ owns subscription lifetime, including retained CCC state.
@@ -533,10 +695,14 @@ class BlueZKeyboard:
         try:
             if self.bus is not None:
                 await attempt(self.disconnect)
+                await attempt(self.stop_watching)
+                if self._withheld is not None:
+                    # Before its bond is removed, so no key outlives it.
+                    await attempt(self.restore_key)
                 if self.peer:
                     previous = self._before_devices.get(self.peer, {})
                     if previous.get("Bonded") is not True and previous.get("Paired") is not True:
-                        await attempt(lambda: self._call(self.adapter, "org.bluez.Adapter1", "RemoveDevice", "o", [self.peer]))
+                        await attempt(self._remove_peer)
                 if self._application:
                     await attempt(lambda: self._call(self.adapter, "org.bluez.GattManager1", "UnregisterApplication", "o", [self.path]))
                 if self._pairable_changed:
