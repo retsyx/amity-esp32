@@ -135,11 +135,12 @@ static void every_adapter_knows_the_display(){
 // A device tells its vendor, or its type, before the adapter has an address to
 // ask it from. The scan then asks for all that is still missing, and asks once.
 static void introduced_before_the_scan(){
-    for(const bool typed:{false,true}){
+    for(const bool typed:{false,true})for(const bool located:{false,true}){ // Whether the soundbar and the TV told their HDMI addresses.
         Theater t(wiring(1));t.add_main({{1,2}});configure(t);t.run_ms(500);CHECK(address_of(1)==15);
         lines[0].from_devices={frame({0x0f,0x87,0,0,0x10}),typed?physical_report(lines[0].device("Soundbar")):frame({0x5f,0x87,0,0,0x10})};
+        if(located)lines[0].from_devices.push_back(physical_report(lines[0].device(tv_name)));
         t.boot();
-        CHECK(count(1,{0x45,0x46},0)==1&&count(1,{0x45,0x83},0)==(typed?0:1)&&count(1,{0x40,0x46},0)==1);
+        CHECK(count(1,{0x45,0x46},0)==1&&count(1,{0x45,0x83},0)==(typed?0:1)&&count(1,{0x40,0x46},0)==1&&count(1,{0x40,0x83},0)==(located?0:1));
         t.select(0);CHECK(lines[0].device(tv_name).on);
     }
 }

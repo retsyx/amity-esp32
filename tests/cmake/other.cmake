@@ -104,7 +104,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/shared_equipment_test.cpp"
         INCLUDES ${hub_includes}
         LIBS amity_model
-        SCENARIOS one-tv-one-amity one-tv-two-amities several-adapters receiver-ahead-and-behind tv-and-projector
+        SCENARIOS one-tv-one-amity one-tv-two-amities several-adapters receiver-ahead-and-behind started-soon-after tv-and-projector
             two-rooms what-shows-one-wire identical-receivers twice-in-one-activity repeated member-returns off-while-member-away adapter-moves remembered
             evidence-lost edited remembered-name-not-saved on-again-soon selected-twice main-restarts chosen-before-member-is-back member-removed)
     target_compile_options(shared_equipment_test PRIVATE -O2) # Hours of modelled wire time.

@@ -99,19 +99,24 @@ static void several_adapters(){
 // One adapter sits ahead of the receiver and another isolates a player behind
 // it, so the receiver is on the first one's Source side and on the second
 // one's Display side.
+static std::vector<Line> around_a_receiver(){
+    std::vector<Line> wired(3);
+    wired[0].gpios={1};wired[0].devices={{"TV",0,0,0}};
+    wired[1].gpios={2,5};wired[1].devices={{"Receiver",5,0x1000,5},{"Streamer",4,0x1100,4}};
+    wired[2].gpios={6};wired[2].devices={{"Console",4,0x1200,4}};
+    return wired;
+}
+static void configure_around(Theater& t,bool split){
+    const auto inner=[&](m::Side side,const char* osd){return m::QualifiedDeviceName{{group,split?t.member_id:t.main_id,static_cast<uint8_t>(split?0:1),side},osd};};
+    t.configure({{"Stream","tv","streamer","receiver","",0},{"Game","tv","console","behind","",0},{"Listen","","streamer","receiver","",0},{"Quiet","tv","console","","",0}},
+        {{"tv",t.main->name(0,m::Side::front,"TV")},{"receiver",t.main->name(0,m::Side::back,"Receiver")},{"streamer",t.main->name(0,m::Side::back,"Streamer")},
+         {"console",inner(m::Side::back,"Console")},{"behind",inner(m::Side::front,"Receiver")}});
+}
 static void receiver_ahead_and_behind(){
     for(const bool split:{false,true}){
-        std::vector<Line> wired(3);
-        wired[0].gpios={1};wired[0].devices={{"TV",0,0,0}};
-        wired[1].gpios={2,5};wired[1].devices={{"Receiver",5,0x1000,5},{"Streamer",4,0x1100,4}};
-        wired[2].gpios={6};wired[2].devices={{"Console",4,0x1200,4}};
-        Theater t(std::move(wired));
+        Theater t(around_a_receiver());
         if(split){t.add_main({{1,2}});t.add_member({{5,6}});}else t.add_main({{1,2},{5,6}});
-        const Amity& inner=split?*t.member:*t.main;const uint8_t adapter=split?0:1;
-        t.configure({{"Stream","tv","streamer","receiver","",0},{"Game","tv","console","behind","",0},{"Listen","","streamer","receiver","",0},{"Quiet","tv","console","","",0}},
-            {{"tv",t.main->name(0,m::Side::front,"TV")},{"receiver",t.main->name(0,m::Side::back,"Receiver")},{"streamer",t.main->name(0,m::Side::back,"Streamer")},
-             {"console",inner.name(adapter,m::Side::back,"Console")},{"behind",inner.name(adapter,m::Side::front,"Receiver")}});
-        t.boot();t.scan(); // The isolating adapter learns the receiver's name.
+        configure_around(t,split);t.boot();t.scan(); // The isolating adapter learns the receiver's name.
         auto& receiver=lines[1].devices[0];
         for(const int activity:{0,1,0,1,2,1,0}){CHECK(standbys(receiver,[&]{t.select(activity);})==0);CHECK(receiver.on);CHECK(lines[0].devices[0].on==(activity!=2));}
         // An activity without the receiver still turns it off, by either name.
@@ -119,6 +124,17 @@ static void receiver_ahead_and_behind(){
         t.select(1);CHECK(receiver.on);
         CHECK(standbys(receiver,[&]{t.select(3);})>=1&&!receiver.on);
         t.select(1);CHECK(turned_off(t,receiver));
+    }
+}
+// The added Amity can begin to listen in the middle of the main's introduction
+// and miss the address in it. It must still find out who is there.
+static void started_soon_after(){
+    for(int gap=200;gap<=600;gap+=20){
+        Theater t(around_a_receiver());t.add_main({{1,2}});configure_around(t,true);t.run_ms(gap);
+        t.add_member({{5,6}});configure_around(t,true);t.boot();
+        auto& receiver=lines[1].devices[0];
+        for(const int activity:{0,1,0,1}){CHECK(standbys(receiver,[&]{t.select(activity);})==0);CHECK(receiver.on);}
+        CHECK(turned_off(t,receiver));
     }
 }
 // Every address and name on the two wires is the same. Nothing but the
@@ -464,7 +480,7 @@ static void member_removed(){
 }
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"one-tv-one-amity",one_tv_one_amity},{"one-tv-two-amities",one_tv_two_amities},{"several-adapters",several_adapters},
-        {"receiver-ahead-and-behind",receiver_ahead_and_behind},{"tv-and-projector",tv_and_projector},{"two-rooms",two_rooms},{"what-shows-one-wire",what_shows_one_wire},{"identical-receivers",identical_receivers},
+        {"receiver-ahead-and-behind",receiver_ahead_and_behind},{"started-soon-after",started_soon_after},{"tv-and-projector",tv_and_projector},{"two-rooms",two_rooms},{"what-shows-one-wire",what_shows_one_wire},{"identical-receivers",identical_receivers},
         {"twice-in-one-activity",twice_in_one_activity},{"repeated",repeated},{"member-returns",member_returns},{"off-while-member-away",off_while_member_away},
         {"adapter-moves",adapter_moves},{"remembered",remembered},{"evidence-lost",evidence_lost},{"edited",edited},{"remembered-name-not-saved",remembered_name_not_saved},{"on-again-soon",on_again_soon},{"selected-twice",selected_twice},{"main-restarts",main_restarts},{"chosen-before-member-is-back",chosen_before_member_is_back},{"member-removed",member_removed}});
 }

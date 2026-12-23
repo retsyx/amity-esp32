@@ -347,12 +347,14 @@ void Hub::discovered(BusSide side, uint8_t address, uint8_t reported) {
         // A request still inside CEC's 1 s reply time stands. Active Source
         // carries no device type; Report Physical Address does. A scan also
         // finds devices that introduced themselves before this adapter had an
-        // address to ask from. "TV" is then only assumed as the name of a TV.
-        const bool scanned = reported == 0;
-        if ((known->name.empty() || (scanned && address == 0 && known->name == "TV")) &&
+        // address to ask from. At address 0 the name "TV", the type and the HDMI
+        // address are then only assumed, and another Amity's adapter can be there.
+        const bool scanned = reported == 0, assumed = scanned && address == 0;
+        const bool located = neighbors_[side == BusSide::Front ? 0 : 1][address].physical_address != 0xffff;
+        if ((known->name.empty() || (assumed && known->name == "TV")) &&
             (scanned || reported == 0x82 || reported == 0x84) && now_us_ - asked >= 1000000 &&
             send(side, address, {0x46})) asked = now_us_;
-        if (known->type == 0xff && (scanned || reported == 0x82) && now_us_ - typed >= 1000000 &&
+        if ((known->type == 0xff || (assumed && !located)) && (scanned || reported == 0x82) && now_us_ - typed >= 1000000 &&
             send(side, address, {0x83})) typed = now_us_;
         return;
     }
