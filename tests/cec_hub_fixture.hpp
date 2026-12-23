@@ -129,8 +129,6 @@ struct PendingFrame {
 };
 static bool fixture_async_autocomplete = true;
 static std::deque<PendingFrame> fixture_pending;
-[[maybe_unused]] static bool fixture_complete_next(cec::TxResult result = cec::TxResult::Pending, int gpio = 0);
-[[maybe_unused]] static void fixture_complete_all(cec::TxResult result = cec::TxResult::Pending);
 
 static std::function<esp_err_t(int)> fixture_start_bus;
 static std::vector<int> fixture_stopped_buses;
@@ -208,6 +206,8 @@ int64_t esp_timer_get_time() { return fixture_time += fixture_tick; }
 }
 // A test with its own wire model defines CEC_HUB_FIXTURE_OWN_BUS and cec::Bus.
 #ifndef CEC_HUB_FIXTURE_OWN_BUS
+[[maybe_unused]] static bool fixture_complete_next(cec::TxResult result = cec::TxResult::Pending, int gpio = 0);
+[[maybe_unused]] static void fixture_complete_all(cec::TxResult result = cec::TxResult::Pending);
 namespace cec {
 struct Bus::Impl { int gpio = 0; uint8_t address = 15; std::deque<Frame> received; };
 Bus::Bus() : impl_(new Impl) {}
