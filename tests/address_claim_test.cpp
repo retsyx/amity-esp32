@@ -105,6 +105,24 @@ static void used_while_claiming(){
         t.select(-1);CHECK(!lines[0].device(tv_name).on);
     }
 }
+// A receiver with an output for each display joins them all into its line, so
+// the adapters ahead of it meet there on their Source side. There are only two
+// addresses for them. One that finds neither free keeps silent on that line.
+static void displays_on_one_receiver(){
+    for(const unsigned displays:{2u,3u,4u})for(const int gap:{10,25,60}){
+        submission_gap_us=gap;std::vector<Line> wired(displays+1);std::vector<std::pair<int,int>> adapters;
+        wired[0].devices={{"Receiver",5,0x1000,5},{"Player",4,0x1100,4}};
+        for(int n=0;n<static_cast<int>(displays);++n){
+            adapters.push_back({2*n+1,2*n+2});wired[0].gpios.push_back(2*n+2);
+            wired[static_cast<size_t>(n+1)].gpios={2*n+1};wired[static_cast<size_t>(n+1)].devices={{tv_name,0,0,0}};
+        }
+        Theater t(std::move(wired));t.add_main(adapters);configure(t);t.boot();
+        std::multiset<uint8_t> used;for(const auto& [display,receiver]:adapters){CHECK(address_of(display)==4);used.insert(address_of(receiver));}
+        CHECK(used.count(0)==1&&used.count(14)==1&&used.size()==used.count(15)+2);
+        t.run_ms(45000);passed.clear();t.run_ms(20000);CHECK(passed.empty());
+        t.select(0);CHECK(lines[0].device("Player").on&&lines[1].device(tv_name).on);
+    }
+}
 // One activity per adapter, each with the display, a soundbar beside it and
 // the player behind the adapter.
 static void check_every_adapter(Theater& t,unsigned adapters){
@@ -277,7 +295,7 @@ static void polls_repeated_with_an_end(){
 }
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"one-display",one_display},{"display-gets-power",display_gets_power},{"nothing-attached",nothing_attached},
-        {"plugged-in-later",plugged_in_later},{"used-while-claiming",used_while_claiming},
+        {"plugged-in-later",plugged_in_later},{"used-while-claiming",used_while_claiming},{"displays-on-one-receiver",displays_on_one_receiver},
         {"every-adapter-knows-the-display",every_adapter_knows_the_display},{"introduced-before-the-scan",introduced_before_the_scan},{"tv-called-tv",tv_called_tv},{"separate-displays",separate_displays},
         {"falls-quiet",falls_quiet},{"isolating-adapters-fall-quiet",isolating_adapters_fall_quiet},
         {"timer-held-up-in-a-claim",timer_held_up_in_a_claim},{"timer-held-up-in-a-scan",timer_held_up_in_a_scan},{"line-busy-in-a-claim",line_busy_in_a_claim},{"line-busy-in-a-scan",line_busy_in_a_scan},

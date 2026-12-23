@@ -112,7 +112,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/address_claim_test.cpp"
         INCLUDES ${hub_includes}
         LIBS amity_model
-        SCENARIOS one-display display-gets-power nothing-attached plugged-in-later used-while-claiming
+        SCENARIOS one-display display-gets-power nothing-attached plugged-in-later used-while-claiming displays-on-one-receiver
             every-adapter-knows-the-display introduced-before-the-scan tv-called-tv separate-displays falls-quiet isolating-adapters-fall-quiet
             timer-held-up-in-a-claim timer-held-up-in-a-scan line-busy-in-a-claim line-busy-in-a-scan line-busy-between-two-polls
             polls-repeated-with-an-end)
