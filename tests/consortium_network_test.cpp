@@ -461,6 +461,53 @@ void abandoned_connect() {
     CHECK(ended == 2 && amity_fake::chip_timers().size() == 1 && driver.removes == 0 && reverts() == 0);
 }
 
+// The driver gives the old network back when a home app's fail-safe ends. Its
+// address is not the joined network's: a join that still waits for one fails,
+// and one that succeeded is no longer kept, also when the fail-safe ends just
+// before the decision runs on the CHIP task.
+void fail_safe_ended() {
+    using wifi::ESPWiFiDriver;
+    begin();
+    amity_seam::install<static_cast<void (ESPWiFiDriver::*)()>(&ESPWiFiDriver::OnConnectWiFiNetworkFailed)>(
+        [](ESPWiFiDriver &) {});
+    const auto end_fail_safe = [](void *) { amity_fake::run_as_chip_task(amity_matter::chip_port::end_connect_attempt); };
+    esp_timer_handle_t expiry = nullptr;
+    const esp_timer_create_args_t args{end_fail_safe, nullptr, ESP_TIMER_TASK, "fail-safe", false};
+    CHECK(esp_timer_create(&args, &expiry) == ESP_OK && esp_timer_start_once(expiry, 5500 * 1000) == ESP_OK);
+    ip_at = 6000;
+    CHECK(hooks.stage_connect("unit-network", "pw") == ESP_ERR_TIMEOUT && !staged && !pending && reverts() == 1);
+    CHECK(driver.associated_at == 5000 && clock_ms() < 6000);
+
+    // The driver work that runs next finds the fail-safe ended.
+    unsigned ends_before = 0;
+    amity_seam::install<&esp_ptr_internal>([&](const void *) {
+        if (ends_before && !--ends_before) amity_matter::chip_port::end_connect_attempt();
+        return true;
+    });
+    const auto stage = [&] {
+        ip_at = clock_ms() + 6000;
+        return hooks.stage_connect("unit-network", "pw");
+    };
+    ends_before = 2;
+    CHECK(stage() == ESP_ERR_TIMEOUT && !ends_before && !staged && reverts() == 2);
+    CHECK(clock_ms() >= ip_at);
+
+    ip_at = never;
+    CHECK(stage() == ESP_OK && staged);
+    end_fail_safe(nullptr);
+    CHECK(hooks.commit() == ESP_ERR_INVALID_STATE && !staged && commits() == 0);
+    CHECK(hooks.rollback() == ESP_OK && transaction_free());
+
+    ip_at = never;
+    CHECK(stage() == ESP_OK && staged);
+    ends_before = 1;
+    CHECK(hooks.commit() == ESP_ERR_INVALID_STATE && !ends_before && !staged && commits() == 0);
+
+    // A fail-safe that ended before a join does not affect it.
+    ip_at = never;
+    CHECK(stage() == ESP_OK && hooks.commit() == ESP_OK && commits() == 1);
+}
+
 // The hostname hooks delegate to the device settings: reading the hostname,
 // and applying an enrollment hostname exactly once with its error returned,
 // without touching the network interface.
@@ -512,6 +559,7 @@ int main(int argc, char **argv) {
                             {"exported-credentials", exported_credentials},
                             {"replaceable-network", replaceable_network},
                             {"abandoned-connect", abandoned_connect},
+                            {"fail-safe-ended", fail_safe_ended},
                             {"hostname-hooks", hostname_hooks},
                             {"install-failure", install_failure}});
 }

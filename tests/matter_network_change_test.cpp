@@ -280,6 +280,68 @@ void abandoned_connecting() {
     }
 }
 
+// An Add joins the main's network while a home app's session still runs. When
+// that session ends, the driver goes back to the old network, which is in range
+// again and gives an address. The Add must not keep it as the main's.
+void session_ends_during_add() {
+    amity::consortium::RuntimeNetworkHooks hooks;
+    amity_seam::install<&amity::consortium::runtime_network_hooks>(
+        [&](amity::consortium::RuntimeNetworkHooks captured) { hooks = std::move(captured); });
+    amity_seam::install<&esp_ptr_internal>([](const void *) { return true; });
+    amity_fake::chip_work(amity_fake::ChipWork::immediate);
+    CHECK(install_consortium_network_hooks() == ESP_OK);
+    const auto at = [](uint64_t seconds, void (*event)(void *)) {
+        esp_timer_handle_t timer = nullptr;
+        const esp_timer_create_args_t args{event, nullptr, ESP_TIMER_TASK, "event", false};
+        CHECK(esp_timer_create(&args, &timer) == ESP_OK && esp_timer_start_once(timer, seconds * 1000000) == ESP_OK);
+    };
+    const auto session_ends = [](void *) {
+        air["old"] = "old-password";
+        expire();
+        CHECK(joined == "old");
+        address_pending = false;
+    };
+    for (const bool first : {false, true}) {
+        amity_first = first;
+        for (const bool before_address : {true, false}) {
+            air.clear();
+            begin();
+            session();
+            address_pending = before_address;
+            at(2, [](void *) {
+                air["main"] = "main-password";
+                settle();
+                CHECK(joined == "main");
+            });
+            if (before_address) at(3, session_ends);
+            CHECK(hooks.stage_connect("main", "main-password") == (before_address ? ESP_ERR_TIMEOUT : ESP_OK));
+            if (!before_address) {
+                CHECK(joined == "main");
+                session_ends(nullptr);
+                CHECK(hooks.commit() == ESP_ERR_INVALID_STATE);
+                CHECK(hooks.rollback() == ESP_OK);
+            }
+            CHECK(joined == "old" && stores("old", "old-password"));
+            boot();
+            CHECK(joined == "old");
+        }
+    }
+    // A session that ended before the Add, and one that ends after it, change
+    // nothing.
+    air.clear();
+    begin();
+    session();
+    expire();
+    at(2, [](void *) {
+        air["main"] = "main-password";
+        settle();
+    });
+    CHECK(hooks.stage_connect("main", "main-password") == ESP_OK && hooks.commit() == ESP_OK);
+    session();
+    expire();
+    CHECK(joined == "main" && stores("main", "main-password"));
+}
+
 // Power fails before any one write of a session, and again during the restart
 // after it. Until a home completes, the board goes back to the old network.
 // Once the home is paired, it keeps the old or the new one.
@@ -512,6 +574,7 @@ int main(int argc, char **argv) {
                            {{"another-network", another_network},
                             {"abandoned", abandoned},
                             {"abandoned-connecting", abandoned_connecting},
+                            {"session-ends-during-add", session_ends_during_add},
                             {"power-loss", power_loss},
                             {"connected", connected},
                             {"briefly-away", briefly_away},

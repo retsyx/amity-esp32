@@ -94,7 +94,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SCENARIOS address-at-6s address-at-34900ms immediate-address failed-association absent-callback address-never
             address-at-deadline address-after-deadline single-budget deadline-between-polls remove-failure add-failure
             stored-networks refused commit-and-rollback transaction-busy driver-calls exported-credentials
-            replaceable-network abandoned-connect hostname-hooks install-failure)
+            replaceable-network abandoned-connect fail-safe-ended hostname-hooks install-failure)
 
     # The CHIP-free controller logic of amity_matter, built against a port the
     # test implements.
@@ -137,8 +137,8 @@ elseif(AMITY_TEST_TIER STREQUAL sdk)
         LIBS amity_matter_fakes core_fakes crypto_fakes consortium_runtime_seams device_settings_seams amity_consortium
             amity_model
         REGISTRY
-        SCENARIOS another-network abandoned abandoned-connecting power-loss connected briefly-away new-password
-            paired-home first-network no-backup)
+        SCENARIOS another-network abandoned abandoned-connecting session-ends-during-add power-loss connected
+            briefly-away new-password paired-home first-network no-backup)
     unset(matter_sdk)
     unset(matter_sdk_functions)
 endif()

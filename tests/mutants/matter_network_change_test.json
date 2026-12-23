@@ -50,15 +50,29 @@
       "id": "connect-timeout-stays",
       "check": "an abandoned connect's timeout does not take the old network",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}",
-      "replace": "void end_connect_attempt(){\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}"
+      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n    callback.success=false;staged=false;\n}",
+      "replace": "void end_connect_attempt(){\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n    callback.success=false;staged=false;\n}"
     },
     {
       "id": "connect-stays-pending",
       "check": "another attempt works at once after an abandoned connect",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}",
-      "replace": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n}"
+      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n    callback.success=false;staged=false;\n}",
+      "replace": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    callback.success=false;staged=false;\n}"
+    },
+    {
+      "id": "fail-safe-keeps-join",
+      "check": "the end of a fail-safe ends a join that waits for its address",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "callback.success=false;staged=false;",
+      "replace": "staged=false;"
+    },
+    {
+      "id": "fail-safe-keeps-staged",
+      "check": "the end of a fail-safe ends a staged join",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "callback.success=false;staged=false;",
+      "replace": "callback.success=false;"
     }
   ]
 }

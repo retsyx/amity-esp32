@@ -138,15 +138,15 @@
       "id": "success-stays-unstaged",
       "check": "a successful staging is staged",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "staged=success;if(!success)",
-      "replace": "staged=false;if(!success)"
+      "find": "staged=callback.success.load();return staged?ESP_OK:ESP_FAIL;",
+      "replace": "return callback.success.load()?ESP_OK:ESP_FAIL;"
     },
     {
       "id": "success-rolls-back",
       "check": "a successful staging is not rolled back",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "staged=success;if(!success)driver_call(",
-      "replace": "staged=success;driver_call("
+      "find": "if(!success)driver_call(",
+      "replace": "driver_call("
     },
     {
       "id": "staging-keeps-transaction",
@@ -195,8 +195,8 @@
       "id": "timeout-no-rollback",
       "check": "a failed staging rolls back",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "staged=success;if(!success)driver_call([]{return nc::ESPWiFiDriver::GetInstance().RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});",
-      "replace": "staged=success;if(!success&&false)driver_call([]{return nc::ESPWiFiDriver::GetInstance().RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});"
+      "find": "if(!success)driver_call(",
+      "replace": "if(!success&&false)driver_call("
     },
     {
       "id": "admission-failure-keeps-pending",
@@ -391,15 +391,15 @@
       "id": "commit-unstaged",
       "check": "commit needs staging",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "const auto result=!staged||!usable_ip()?",
-      "replace": "const auto result=!usable_ip()?"
+      "find": "return !staged||!usable_ip()?",
+      "replace": "return !usable_ip()?"
     },
     {
       "id": "commit-without-address",
       "check": "commit needs the address",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "const auto result=!staged||!usable_ip()?",
-      "replace": "const auto result=!staged?"
+      "find": "return !staged||!usable_ip()?",
+      "replace": "return !staged?"
     },
     {
       "id": "commit-keeps-staged",
@@ -419,8 +419,8 @@
       "id": "commit-ignores-driver",
       "check": "commit reports the driver result",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "return nc::ESPWiFiDriver::GetInstance().CommitConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;",
-      "replace": "nc::ESPWiFiDriver::GetInstance().CommitConfiguration();return ESP_OK;"
+      "find": "ESP_ERR_INVALID_STATE:nc::ESPWiFiDriver::GetInstance().CommitConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;",
+      "replace": "ESP_ERR_INVALID_STATE:(nc::ESPWiFiDriver::GetInstance().CommitConfiguration(),ESP_OK);"
     },
     {
       "id": "commit-keeps-transaction",
@@ -531,15 +531,43 @@
       "id": "connect-timeout-stays",
       "check": "an abandoned connect's timeout does not take the old network",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}",
-      "replace": "void end_connect_attempt(){\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}"
+      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n    callback.success=false;staged=false;\n}",
+      "replace": "void end_connect_attempt(){\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n    callback.success=false;staged=false;\n}"
     },
     {
       "id": "connect-stays-pending",
       "check": "another attempt works at once after an abandoned connect",
       "file": "components/amity_matter/consortium_network.cpp",
-      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n}",
-      "replace": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n}"
+      "find": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();\n    callback.success=false;staged=false;\n}",
+      "replace": "void end_connect_attempt(){\n    chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);\n    callback.success=false;staged=false;\n}"
+    },
+    {
+      "id": "join-outlives-fail-safe",
+      "check": "a join is decided on the CHIP task, after a fail-safe that ended",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "staged=callback.success.load();return staged?ESP_OK:ESP_FAIL;",
+      "replace": "staged=true;return ESP_OK;"
+    },
+    {
+      "id": "fail-safe-keeps-join",
+      "check": "the end of a fail-safe ends a join that waits for its address",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "callback.success=false;staged=false;",
+      "replace": "staged=false;"
+    },
+    {
+      "id": "fail-safe-keeps-staged",
+      "check": "the end of a fail-safe ends a staged join",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "callback.success=false;staged=false;",
+      "replace": "callback.success=false;"
+    },
+    {
+      "id": "commit-decided-early",
+      "check": "a commit is decided on the CHIP task, after a fail-safe that ended",
+      "file": "components/amity_matter/consortium_network.cpp",
+      "find": "const auto result=driver_call([]{return !staged||!usable_ip()?ESP_ERR_INVALID_STATE:nc::",
+      "replace": "const auto result=!staged||!usable_ip()?ESP_ERR_INVALID_STATE:driver_call([]{return nc::"
     }
   ]
 }

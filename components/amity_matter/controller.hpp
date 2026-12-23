@@ -64,7 +64,8 @@ bool station_has_address();
 bool release_stored_network();
 // Ends a connect the Wi-Fi driver still waits for, on the CHIP task, once the
 // fail-safe expired. The driver goes back to its backup then, but leaves the
-// connect's timeout running, which would clear the network it went back to.
+// connect's timeout running, which would clear the network it went back to. A
+// network that an Add joined but has not kept is gone then, too.
 void end_connect_attempt();
 // The commissioning window, holding the stack lock. Opening one that is open
 // already succeeds.

@@ -21,7 +21,7 @@
 namespace {
 namespace nc=chip::DeviceLayer::NetworkCommissioning;
 SemaphoreHandle_t transaction=nullptr,completed=nullptr;
-std::atomic_bool pending{false};bool staged=false;
+std::atomic_bool pending{false},staged{false};
 class Callback final:public nc::Internal::WirelessDriver::ConnectCallback {
 public:std::atomic_bool success{false};
     void OnResult(nc::Status status,chip::CharSpan,int32_t)override{success.store(status==nc::Status::kSuccess);pending.store(false);xSemaphoreGive(completed);}
@@ -72,12 +72,15 @@ esp_err_t stage_connect(const std::string& ssid,const std::string& password){
         if(!ticks)break;
         vTaskDelay(ticks);
     }
-    staged=success;if(!success)driver_call([]{return nc::ESPWiFiDriver::GetInstance().RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});
+    // The end of a fail-safe gives the old network back, on the CHIP task. Decide
+    // there whether the address found is still the joined network's.
+    success=success&&driver_call([]{staged=callback.success.load();return staged?ESP_OK:ESP_FAIL;})==ESP_OK;
+    if(!success)driver_call([]{return nc::ESPWiFiDriver::GetInstance().RevertConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});
     xSemaphoreGive(transaction);return success?ESP_OK:ESP_ERR_TIMEOUT;
 }
 esp_err_t commit(){
     if(xSemaphoreTake(transaction,0)!=pdTRUE)return ESP_ERR_INVALID_STATE;
-    const auto result=!staged||!usable_ip()?ESP_ERR_INVALID_STATE:driver_call([]{return nc::ESPWiFiDriver::GetInstance().CommitConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});
+    const auto result=driver_call([]{return !staged||!usable_ip()?ESP_ERR_INVALID_STATE:nc::ESPWiFiDriver::GetInstance().CommitConfiguration()==CHIP_NO_ERROR?ESP_OK:ESP_FAIL;});
     if(result==ESP_OK)staged=false;
     xSemaphoreGive(transaction);return result;
 }
@@ -94,6 +97,7 @@ bool release_stored_network(){return remove_other(nc::ESPWiFiDriver::GetInstance
 void end_connect_attempt(){
     chip::DeviceLayer::SystemLayer().CancelTimer(nc::ESPWiFiDriver::OnConnectWiFiNetworkFailed,nullptr);
     nc::ESPWiFiDriver::GetInstance().OnConnectWiFiNetworkFailed();
+    callback.success=false;staged=false;
 }
 }
 esp_err_t install_consortium_network_hooks(){transaction=xSemaphoreCreateMutex();completed=xSemaphoreCreateBinary();if(!transaction||!completed)return ESP_ERR_NO_MEM;
