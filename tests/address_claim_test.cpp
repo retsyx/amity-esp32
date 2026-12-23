@@ -6,6 +6,7 @@
 #include "joined_wire_fixture.hpp"
 #include "scenario_main.hpp"
 #include <set>
+#include <tuple>
 using namespace joined;using amity::Activity;
 
 // An adapter assumes "TV" for a TV that has not told its name.
@@ -203,9 +204,81 @@ static void isolating_adapters_fall_quiet(){
     }
 }
 
+// Runs until this poll is next on the wire of `gpio`, and waits for it to be free.
+static const Port& await_poll(Theater& t,int gpio,uint8_t header){
+    const auto& port=*ports.at(gpio);
+    for(const auto until=fixture_time+15000000;!(port.active&&port.on_wire&&!port.pulls_low&&port.work.frame.size==1&&port.work.frame.data[0]==header);t.step(fixture_time+1000))CHECK(fixture_time<until);
+    return port;
+}
+static void finish_poll(Theater& t,int gpio,uint8_t header){const auto& port=await_poll(t,gpio,header);while(port.on_wire)t.step(fixture_time+1000);}
+// Holds up the timer of its board in the middle of the poll, long enough to cut it short.
+static void cut_poll(Theater& t,int gpio,uint8_t header){
+    const auto& port=await_poll(t,gpio,header);while(!port.pulls_low)t.step(fixture_time+1000);
+    const auto start=fixture_time;t.run_ms(12);
+    timer_held_until[static_cast<size_t>(port.board)]=fixture_time+400;while(port.on_wire)t.step(fixture_time+1000);
+    CHECK(fixture_time<start+13000);
+}
+// Keeps its line busy for longer than the poll waits.
+static void block_poll(Theater& t,size_t line,int gpio,uint8_t header){
+    await_poll(t,gpio,header);lines[line].dead=true;t.run_ms(1100);lines[line].dead=false;
+}
+static bool found(const Theater& t,const char* name){
+    for(const auto& report:t.main->hub.owned_snapshots())for(const auto& device:report.devices)if(device.osd_name==name)return true;
+    return false;
+}
+// Work at boot can hold up the timer that times every poll for a moment. An
+// adapter that polls just then still gets the first free address on each side.
+static void timer_held_up_in_a_claim(){
+    for(const bool second:{false,true}){
+        Theater t(wiring(1));t.add_main({{1,2}});configure(t);
+        for(const auto& [gpio,header]:{std::pair<int,uint8_t>{2,0x00},{1,0x44}}){
+            if(second)finish_poll(t,gpio,header);
+            cut_poll(t,gpio,header);
+        }
+        t.boot();CHECK(address_of(2)==0&&address_of(1)==4);
+    }
+}
+// Equipment whose poll was cut short is found in the same scan.
+static void timer_held_up_in_a_scan(){
+    Theater t(wiring(1));t.add_main({{1,2}});configure(t);
+    cut_poll(t,2,0x04);cut_poll(t,1,0x40);cut_poll(t,1,0x45);
+    t.boot();CHECK(found(t,"Player")&&found(t,tv_name)&&found(t,"Soundbar"));
+}
+// Several Amities that ask one display at the same time leave a poll no room.
+static void line_busy_in_a_claim(){
+    Theater t(wiring(1));t.add_main({{1,2}});configure(t);
+    for(const auto& [line,gpio,header]:{std::tuple<size_t,int,uint8_t>{1,2,0x00},{0,1,0x44}}){finish_poll(t,gpio,header);block_poll(t,line,gpio,header);}
+    t.boot();CHECK(address_of(2)==0&&address_of(1)==4&&found(t,tv_name));t.select(0);CHECK(lines[0].device(tv_name).on);
+}
+static void line_busy_in_a_scan(){
+    Theater t(wiring(1));t.add_main({{1,2}});configure(t);
+    block_poll(t,1,2,0x04);block_poll(t,0,1,0x40);
+    t.boot();CHECK(found(t,"Player"));CHECK(found(t,tv_name)&&found(t,"Soundbar"));t.select(0);CHECK(lines[0].device(tv_name).on);
+}
+// The first polls of several adapters fall together. Their second ones must
+// not, also when the line was busy in between.
+static void line_busy_between_two_polls(){
+    for(const unsigned adapters:{2u,3u,4u})for(const int gap:{10,25,60}){
+        submission_gap_us=gap;Theater t(wiring(adapters));add_main(t,adapters);configure(t);
+        finish_poll(t,1,0x44);block_poll(t,0,1,0x44);t.boot();check_distinct(adapters);
+    }
+}
+// A wire that spoils every poll keeps no adapter from going on. Each claim and
+// each scan of a side has its own five repeats. An unused side takes no longer
+// than one second for each address.
+static void polls_repeated_with_an_end(){
+    {Theater t(wiring(1));t.add_main({{1,2}});configure(t);
+    for(unsigned n=0;n<6;++n)cut_poll(t,2,0x00);
+    for(const auto& [gpio,header]:{std::pair<int,uint8_t>{2,0xe4},{1,0x44},{1,0x40}})for(unsigned n=0;n<5;++n)cut_poll(t,gpio,header);
+    t.boot();CHECK(address_of(2)==14&&address_of(1)==4&&found(t,"Player")&&found(t,tv_name));}
+    Theater t(wiring(1));t.add_main({{1,2}});lines[1].dead=true;configure(t);
+    CHECK(claim_ms(t,{1})<20000);CHECK(address_of(2)==15);
+}
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"one-display",one_display},{"display-gets-power",display_gets_power},{"nothing-attached",nothing_attached},
         {"plugged-in-later",plugged_in_later},{"used-while-claiming",used_while_claiming},
         {"every-adapter-knows-the-display",every_adapter_knows_the_display},{"introduced-before-the-scan",introduced_before_the_scan},{"tv-called-tv",tv_called_tv},{"separate-displays",separate_displays},
-        {"falls-quiet",falls_quiet},{"isolating-adapters-fall-quiet",isolating_adapters_fall_quiet}});
+        {"falls-quiet",falls_quiet},{"isolating-adapters-fall-quiet",isolating_adapters_fall_quiet},
+        {"timer-held-up-in-a-claim",timer_held_up_in_a_claim},{"timer-held-up-in-a-scan",timer_held_up_in_a_scan},{"line-busy-in-a-claim",line_busy_in_a_claim},{"line-busy-in-a-scan",line_busy_in_a_scan},
+        {"line-busy-between-two-polls",line_busy_between_two_polls},{"polls-repeated-with-an-end",polls_repeated_with_an_end}});
 }

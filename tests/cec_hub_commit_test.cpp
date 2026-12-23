@@ -467,21 +467,21 @@ int main() {
         assert(hub.snapshot().current_activity == 1 && hub.snapshot().activity_error.empty());
         fixture_async_autocomplete = true; fixture_present = false;
     }
-    { // A failed presence poll supplies no device evidence; an explicit later
-      // scan can resolve it without delaying unaffected devices.
+    { // A presence poll that keeps failing supplies no device evidence; an explicit
+      // later scan can resolve it without delaying unaffected devices.
         fixture_present = true;
         unsigned tv_polls = 0;
         fixture_transmit = [&](int gpio, const cec::Frame &f) {
-            if (gpio == 1 && f.size == 1 && f.destination() == 0 && ++tv_polls == 1)
+            if (gpio == 1 && f.size == 1 && f.destination() == 0 && ++tv_polls <= 6)
                 return cec::TxResult::LineError;
             return f.destination() == (gpio == 1 ? 0 : 4) ? cec::TxResult::Success : cec::TxResult::Nack;
         };
         LocalHubService hub; assert(fixture_start(hub,1,2) == ESP_OK);
         assert(fixture_configure(hub,{{"Watch", "TV", "Source", "Source", "", 0}})); run_one_command(); fixture_finish_discovery(hub);
-        assert(tv_polls == 1 && hub.snapshot().devices.size() == 1);
+        assert(tv_polls == 6 && hub.snapshot().devices.size() == 1);
         const auto scan = hub.snapshot().discovery_generation;
         assert(hub.discover()); run_one_command(); fixture_finish_discovery(hub, scan);
-        assert(tv_polls == 2 && hub.snapshot().devices.size() == 2);
+        assert(tv_polls == 7 && hub.snapshot().devices.size() == 2);
         assert(fixture_select(hub,0)); run_one_command(); finish_activity(hub,0);
         assert(hub.snapshot().current_activity == 0);
         fixture_transmit = {}; fixture_present = false;

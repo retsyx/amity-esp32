@@ -351,7 +351,8 @@ static void service_claim_requires_two_nacks() {
     assert(fixture_configure(service,{})); run_one_command(); fixture_finish_discovery(service);
     const auto state = fixture_adapter(service);
     assert(state.ready && state.back_address == 14 && state.front_address == 8);
-    assert(back_zero == 1 && back_fourteen == 2 && front_four == 2 && front_eight == 2);
+    // A poll without an answer is sent again up to five times.
+    assert(back_zero == 6 && back_fourteen == 2 && front_four == 7 && front_eight == 2);
     fixture_transmit = {};
 }
 

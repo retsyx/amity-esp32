@@ -30,6 +30,8 @@ inline int starting_board=0;
 // The bus worker begins frames submitted in one owner pass this far apart.
 inline int submission_gap_us=25;
 inline void completed(const Port&,const cec::Frame&,cec::TxResult);
+// Until then a board's timer does not tick, and its pins stay as they are.
+inline std::array<int64_t,2> timer_held_until{};
 
 // Bus::Impl::service() without its queues' memory management.
 inline void service(Port& p){
@@ -137,7 +139,7 @@ inline void tick(){
     static std::vector<std::pair<Port*,bool>> outputs;outputs.clear();
     const auto run=[&](Port& port,bool low,Line* line,Device* device){
         if(port.service_at>=0&&port.service_at<=fixture_time){port.service_at=-1;service(port);}
-        if(port.board!=board)return;
+        if(port.board!=board||(port.gpio&&fixture_time<timer_held_until[static_cast<size_t>(board)]))return;
         outputs.push_back({&port,port.engine.tick(static_cast<uint64_t>(fixture_time),!low)});
         cec::Frame heard;if(port.engine.take_received(heard)){if(device)hear(*line,*device,heard);else if(port.received.size()<32)port.received.push_back(heard);}
         if(const auto result=port.engine.take_result();result!=cec::TxResult::Pending){port.result=result;port.service_at=fixture_time+25;}
@@ -192,7 +194,7 @@ struct Theater {
     struct Report{int64_t due;m::OwnedAdapterSnapshot report;};std::deque<Report> reports;
     // The seed decides when devices reply and how the owners' passes align.
     explicit Theater(std::vector<Line> wiring,unsigned seed=1){
-        random_source.seed(seed);fixture_time=last_low=1000000;fixture_tick=0;fixture_present=false;
+        random_source.seed(seed);fixture_time=last_low=1000000;fixture_tick=0;fixture_present=false;timer_held_until={};
         lines=std::move(wiring);passed.clear();replies.clear();
         for(auto& line:lines)for(size_t i=0;i<line.devices.size();++i){line.devices[i].port->board=static_cast<int>(i%2);attached(line.devices[i]);}
     }

@@ -73,8 +73,9 @@ struct HubService::Adapter : Transport {
     uint32_t dropped_tx=0,discovery_generation=0;Flight* sending_key=nullptr;
     bool setting_activity=false,pacing_receive=false,emitting_key_cleanup=false;
     enum class DiscoveryPhase {Idle,ClaimBack,ScanBack,BackReplies,ClaimFront,ScanFront,FinalReplies};
-    struct DiscoveryState {DiscoveryPhase phase=DiscoveryPhase::Idle;bool waiting=false,claim_only=false,claimed=false;uint8_t candidate=0,nacks=0,address=0,sides=0;int64_t deadline=0,quiet_since=0;}discovery;
-    bool front_reached=false; // The last Display-side claim poll got onto its wire.
+    struct DiscoveryState {DiscoveryPhase phase=DiscoveryPhase::Idle;bool waiting=false,claim_only=false,claimed=false;uint8_t candidate=0,nacks=0,repeats=0,address=0,sides=0;int64_t deadline=0,quiet_since=0;}discovery;
+    // By scan side: the last poll got onto its wire, or is sent again because an earlier one did.
+    std::array<bool,2> reached{};
     const system::OwnedAuthorization* executing_auth=nullptr;
     bool executing_activity_step=false;uint32_t executing_activity_instance=0;
     uint64_t received_generation=0;
@@ -96,6 +97,7 @@ struct HubService::Adapter : Transport {
     void begin_claim(BusSide side);
     void start_discovery();
     void finish_claim(BusSide side);
+    bool poll_again(BusSide side, cec::TxResult result);
     void claim_tick(BusSide side);
     bool front_claim_waits() const;
     void begin_reply_window(bool back_side, int64_t now);
@@ -1658,7 +1660,7 @@ bool HubService::Adapter::discovery_pending() const {
 void HubService::Adapter::begin_claim(BusSide side) {
         discovery.phase = side == BusSide::Back ? DiscoveryPhase::ClaimBack : DiscoveryPhase::ClaimFront;
         discovery.candidate = 0;
-        discovery.nacks = 0;
+        discovery.nacks = discovery.repeats = 0;
     }
 void HubService::Adapter::start_discovery() {
         if (discovery.phase != DiscoveryPhase::Idle) return;
@@ -1678,12 +1680,12 @@ void HubService::Adapter::start_discovery() {
 void HubService::Adapter::finish_claim(BusSide side) {
         if (side == BusSide::Back) {
             if (discovery.claim_only) begin_claim(BusSide::Front);
-            else { discovery.phase = DiscoveryPhase::ScanBack; discovery.address = 0; }
+            else { discovery.phase = DiscoveryPhase::ScanBack; discovery.address = discovery.repeats = 0; }
         } else if (discovery.claim_only) {
             discovery.phase = DiscoveryPhase::Idle;
         } else {
             discovery.phase = DiscoveryPhase::ScanFront;
-            discovery.address = 0;
+            discovery.address = discovery.repeats = 0;
         }
     }
 // Several local adapters can share a display's CEC wire, and one timer drives
@@ -1696,9 +1698,24 @@ void HubService::Adapter::finish_claim(BusSide side) {
 // It does not hold up the others, since a single poll proves nothing.
 bool HubService::Adapter::front_claim_waits() const {
         for (uint8_t id = 0; id < amity::max_tentacles; ++id)
-            if (const auto *other = owner.adapter(id); other && other != this && other->front_reached &&
+            if (const auto *other = owner.adapter(id); other && other != this && other->reached[0] &&
                 other->discovery.phase == DiscoveryPhase::ClaimFront && other->discovery.waiting) return true;
         return false;
+    }
+// A poll that was neither acknowledged nor left unanswered tells nothing about
+// its address. A held-up timer or a disturbed wire cut it short, or others kept
+// the wire busy. It is sent again, a few times in each claim and scan. A wire
+// that no poll got onto before has nothing attached, and one timeout is enough.
+bool HubService::Adapter::poll_again(BusSide side, cec::TxResult result) {
+        static constexpr uint8_t max_repeats = 5;
+        bool &on_wire = reached[side == BusSide::Front ? 0 : 1];
+        const bool again = result != cec::TxResult::Success && result != cec::TxResult::Nack &&
+            (result != cec::TxResult::Timeout || on_wire) && discovery.repeats < max_repeats;
+        if (again) ++discovery.repeats;
+        // Others keep waiting for a claim poll that is sent again. It may be the
+        // second of its two, and must still be alone.
+        on_wire = again || result != cec::TxResult::Timeout;
+        return again;
     }
 void HubService::Adapter::claim_tick(BusSide side) {
         static constexpr uint8_t back_candidates[] = {0, 14};
@@ -1715,9 +1732,8 @@ void HubService::Adapter::claim_tick(BusSide side) {
             const auto result = discovery_completion.result.load(std::memory_order_acquire);
             if (result == cec::TxResult::Pending) return;
             discovery.waiting = false;
-            if (side == BusSide::Front) front_reached = result != cec::TxResult::Timeout;
+            const bool again = poll_again(side, result);
             // Only two unacknowledged polls of this candidate prove vacancy.
-            // Arbitration loss and wire errors advance to another candidate.
             if (result == cec::TxResult::Nack && ++discovery.nacks == 2) {
                 address = candidates[discovery.candidate];
                 bus.set_address(address);
@@ -1728,7 +1744,7 @@ void HubService::Adapter::claim_tick(BusSide side) {
                 owner.publish();
                 return;
             }
-            if (result != cec::TxResult::Nack) {
+            if (!again && result != cec::TxResult::Nack) {
                 ++discovery.candidate;
                 discovery.nacks = 0;
             }
@@ -1754,7 +1770,7 @@ void HubService::Adapter::scan_tick(BusSide side, int64_t now) {
             if (result == cec::TxResult::Pending) return;
             discovery.waiting = false;
             if (result == cec::TxResult::Success) hub.discovered(side, discovery.address);
-            ++discovery.address;
+            if (!poll_again(side, result)) ++discovery.address;
         }
         if (discovery.address == own) ++discovery.address;
         if (discovery.address >= 15) { begin_reply_window(side == BusSide::Back, now); return; }
