@@ -102,7 +102,11 @@ bool Hub::execute_owned(const system::OwnedIntent& intent) {
         return true;
     }
     if (intent.kind == system::OwnedIntentKind::announce_active_source) { active_source(); return true; }
-    if (intent.kind == system::OwnedIntentKind::standby_wire) return send(side,15,{0x36});
+    if (intent.kind == system::OwnedIntentKind::standby_wire) {
+        // Off for the whole wire has no recipient to look up, but waits the same way.
+        if (transport_.awaits_address(side)) { pending_resolution_ |= side == BusSide::Front ? 1 : 2; return false; }
+        return send(side,15,{0x36});
+    }
     auto* device = find_device(intent.target.osd_name,side); if (!device) return false;
     switch (intent.kind) {
     case system::OwnedIntentKind::power:

@@ -61,6 +61,24 @@ static void before_the_first_scan_ends(){
     }
 }
 
+// Nothing is current after a restart, so Off goes to everything on both wires.
+// The user can still start an activity right after it.
+static void off_at_boot(){
+    for(const bool then_watch:{false,true}){
+        int delay=0;bool scanning=true;
+        for(;scanning;delay+=250){
+            const auto t=room("TV",1,true);tv().answers_name=false;auto& player=lines[1].devices[0];tv().on=player.on=true;
+            t->run_ms(50+delay);scanning=t->scanning();
+            latest_task=t->main->task;CHECK(t->main->hub.request_activity(off)==ESP_OK);t->run_ms(300);
+            if(then_watch){latest_task=t->main->task;CHECK(t->main->hub.request_activity(watch)==ESP_OK);}
+            t->run_ms(25000);
+            if(tv().on!=then_watch||player.on!=then_watch)std::fprintf(stderr,"then_watch=%d delay=%d TV=%d player=%d\n",then_watch,delay,tv().on,player.on);
+            CHECK(tv().on==then_watch&&player.on==then_watch);
+        }
+        CHECK(delay>=5000);
+    }
+}
+
 // Other devices have all addresses that the adapter could take on the TV's wire.
 // It cannot turn the TV on, but the rest of the activity starts.
 static void no_address_left(){
@@ -106,5 +124,5 @@ static void another_tv(){
 }
 
 int main(int argc,char** argv){
-    return amity_test::run(argc,argv,{{"start",start},{"off",standby},{"before-the-first-scan-ends",before_the_first_scan_ends},{"no-address-left",no_address_left},{"held-volume",held_volume},{"another-tv",another_tv}});
+    return amity_test::run(argc,argv,{{"start",start},{"off",standby},{"before-the-first-scan-ends",before_the_first_scan_ends},{"off-at-boot",off_at_boot},{"no-address-left",no_address_left},{"held-volume",held_volume},{"another-tv",another_tv}});
 }
