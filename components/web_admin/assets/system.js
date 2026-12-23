@@ -170,7 +170,9 @@ window.amityInterface=(()=>{
   for(const board of boards){
    if(board.octopus_id===original)continue;
    const peer=system.membership?.peers?.find(p=>p.octopus_id===board.octopus_id),row=document.createElement('article');
-   const target=update?.targets?.find(target=>target.octopus_id===board.octopus_id)||update?.automatic_failures?.find(target=>target.octopus_id===board.octopus_id);
+   const listed=targets=>targets?.find(target=>target.octopus_id===board.octopus_id),job=listed(update?.targets),paused=listed(update?.automatic_failures);
+   // Amity may still repeat an update that failed; the second list says so.
+   const target=job&&job.phase!=='failed'?job:paused||job;
    const actions=deviceHeader(row,boardName(board),peer?.ready?'Connected':peer?.management_ready?(target?firmwareTargetText(target,update.image_bytes):'Updating firmware automatically'):peer?.enrolled?'Not responding':'Not added');
    row.dataset.octopusId=board.octopus_id;actions.append(Object.assign(button('Remove',()=>remove(board)),{className:'primary danger'}),button('Replace',()=>replace(board)),button('Settings',()=>deviceSettings(board)));
    rows.push(row);

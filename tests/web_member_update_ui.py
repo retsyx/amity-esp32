@@ -143,7 +143,7 @@ def main():
             page = open_page(ready=False, management_ready=True, automatic=True, phase='failed',
                 targets=[dict(octopus_id=MEMBER, phase='failed', offset=str(len(IMAGE)))])
             page.locator('[data-tab=amityDevices]').click()
-            expect(page.locator('#managedAmityList')).to_contain_text('Firmware update failed')
+            expect(page.locator('#managedAmityList')).to_contain_text('Firmware update failed. Upload the update again.')
             expect(page.locator('#managedAmityList')).not_to_contain_text('will retry when available')
             expect(page.locator('#managedAmityList')).not_to_contain_text('Restarting')
             passed('terminal automatic update failure is visible without promising another retry')
@@ -155,6 +155,16 @@ def main():
             page.locator('[data-tab=amityDevices]').click()
             expect(page.locator('#managedAmityList article').filter(has_text='amity-bedroom')).to_contain_text('Firmware update failed')
             passed('an earlier member failure stays visible after another member replaces the latest update job')
+            page.close()
+
+            page = open_page(ready=False, management_ready=True, automatic=True, phase='failed',
+                targets=[dict(octopus_id=MEMBER, phase='failed', offset=str(len(IMAGE)))],
+                automatic_failures=[dict(octopus_id=MEMBER, phase='skipped')])
+            page.locator('[data-tab=amityDevices]').click()
+            row = page.locator('#managedAmityList article').filter(has_text='amity-bedroom')
+            expect(row).to_contain_text('Could not update now; will retry when available')
+            expect(row).not_to_contain_text('Firmware update failed')
+            passed('a failed automatic update that will be repeated is not shown as final')
             page.close()
 
             page = open_page()

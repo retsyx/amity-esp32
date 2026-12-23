@@ -744,7 +744,7 @@ function firmwareTargetText(target,bytes){
  case 'uploading':case 'receiving':return `Uploading: ${percent}%`;
  case 'staged':return 'Ready to restart';
  case 'skipped':return 'Could not update now; will retry when available';
- case 'failed':return 'Firmware update failed';
+ case 'failed':return 'Firmware update failed. Upload the update again.';
  case 'activating':case 'boot_checking':return 'Restarting';
  case 'complete':return 'Updated';
  default:return 'Waiting';
