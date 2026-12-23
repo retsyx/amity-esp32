@@ -446,25 +446,19 @@ int main() {
         assert(hub.snapshot().current_activity == 1 && hub.snapshot().activity_error.empty());
         fixture_present = false;
     }
-    { // Accepted activity selections execute in order, including before compilation.
+    { // The later of two activity selections takes the place of the earlier one's start.
         fixture_present = true;
         LocalHubService hub; assert(fixture_start(hub,1,2) == ESP_OK);
         assert(fixture_configure(hub,{{"First", "TV", "Source", "Source", "", 0},
                               {"Second", "TV", "Source", "Source", "", 0}})); run_one_command(); fixture_finish_discovery(hub);
         fixture_async_autocomplete = false;
-        assert(fixture_select(hub,0)); const auto first = hub.activity_selection();
-        assert(fixture_select(hub,1));
-        run_one_command();
-        // The first is current as soon as it starts, until the second starts
-        // in the same owner pass that finishes the first.
-        assert(hub.snapshot().current_activity == 0);
-        for (unsigned n = 0; n < 2000 && hub.snapshot().processed_activity_selection < first; ++n) {
-            assert(hub.snapshot().current_activity == 0); fixture_complete_all(); run_idle(1);
-        }
-        assert(hub.snapshot().processed_activity_selection == first);
+        assert(fixture_select(hub,0));
+        assert(fixture_select(hub,1)); const auto second = hub.activity_selection();
+        run_one_command(); run_one_command();
+        // The second does not wait for the first to finish.
         assert(hub.snapshot().current_activity == 1 && hub.activity_setup_in_progress() && hub.snapshot().activity_error.empty());
         finish_activity(hub, 1, true);
-        assert(hub.snapshot().current_activity == 1 && hub.snapshot().activity_error.empty());
+        assert(hub.snapshot().current_activity == 1 && hub.snapshot().activity_error.empty() && hub.snapshot().processed_activity_selection == second);
         fixture_async_autocomplete = true; fixture_present = false;
     }
     { // A presence poll that keeps failing supplies no device evidence; an explicit

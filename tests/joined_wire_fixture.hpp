@@ -212,7 +212,9 @@ struct Amity {
 struct Theater {
     std::unique_ptr<Amity> main,member;
     std::vector<std::unique_ptr<Amity>> others; // More added Amities. Most only share the wires.
-    int64_t link_delay_us=10000;bool linked=true;
+    int64_t link_delay_us=10000,others_delay_us=-1;bool linked=true; // The others' delay, if it is another one.
+    template<class T> static void queue(std::deque<T>& items,T item){items.insert(std::find_if(items.begin(),items.end(),[&](const T& later){return later.due>item.due;}),std::move(item));}
+    int64_t delay_of(const Amity* other)const{return other&&others_delay_us>=0?others_delay_us:link_delay_us;}
     m::LinkId link=identity<m::LinkId>('6');uint64_t revision=1;
     const m::OctopusId main_id=identity<m::OctopusId>('2'),member_id=identity<m::OctopusId>('3');
     m::BootId main_boot=identity<m::BootId>('4');const m::BootId member_boot=identity<m::BootId>('5');
@@ -238,7 +240,7 @@ struct Theater {
         const auto digit=static_cast<char>('a'+others.size());
         others.push_back(std::make_unique<Amity>(identity<m::OctopusId>(digit),identity<m::BootId>(digit),adapters,number));
         auto& other=*others.back();other.follows=follows;
-        if(follows)other.hub.set_owned_observer([this,&other](const auto& report){if(other.reached&&main)reports.push_back({fixture_time+link_delay_us,report});});
+        if(follows)other.hub.set_owned_observer([this,&other](const auto& report){if(other.reached&&main)queue(reports,{fixture_time+delay_of(&other),report});});
         assert(other.hub.bind_owned_controller(main_id,revision,main_boot)==ESP_OK);
         return other;
     }
@@ -278,7 +280,7 @@ struct Theater {
         assert(main->hub.configure_scoped(std::move(activities),std::move(selectors),[this](const m::OwnedIntent& intent){
             const auto* other=follower(intent.target.port.octopus_id);
             if(other?!other->reached:!linked)return false;
-            deliveries.push_back({fixture_time+link_delay_us,intent});return true;
+            queue(deliveries,{fixture_time+delay_of(other),intent});return true;
         },main_id,revision,{},1,std::move(owners))==ESP_OK);
     }
     bool scanning()const{

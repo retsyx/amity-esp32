@@ -127,7 +127,7 @@ static void what_the_activity_goes_through(){
         const bool standby=std::any_of(wire.sent.begin(),wire.sent.end(),[](const auto& sent){return sent.data[0]==0x36;}),stolen=std::exchange(wire.stolen,0)==1;
         assert(stolen||!standby);return standby?Answer::standby:stolen?Answer::repair:Answer::none;};
     const auto thief=[&](uint16_t physical){return answer(physical)==Answer::standby;};
-    const auto asks=[&](uint8_t from,uint16_t physical){hub.receive(BusSide::Back,{{static_cast<uint8_t>(from<<4|15),0x86,static_cast<uint8_t>(physical>>8),static_cast<uint8_t>(physical)},4});};
+    const auto asks=[&](uint8_t from,uint16_t physical){hub.receive(BusSide::Back,{{static_cast<uint8_t>(from<<4|15),0x86,static_cast<uint8_t>(physical>>8),static_cast<uint8_t>(physical)},4});return std::exchange(wire.stolen,0)==1;};
     // The switch of an activity without a source, or only the sound.
     for(const auto kind:{m::EquipmentRole::switch_device,m::EquipmentRole::audio}){
         auto& role=kind==m::EquipmentRole::audio?context.audio:context.switch_device;
@@ -214,16 +214,94 @@ static void another_amity_disagrees(){
         m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.selected=true;context.source=name(member,m::Side::back,"Source");
         const auto start=[&]{++context.generation;assert(hub.execute_owned(context));auto route=context;route.kind=m::OwnedIntentKind::source_input;route.target=*context.source;assert(hub.execute_owned(route));};
         const auto taken_back=[&](const cec::Frame& frame){wire.sent.clear();hub.receive(BusSide::Back,frame);return std::exchange(wire.stolen,0)==1;};
-        const auto asks=[&]{hub.receive(BusSide::Back,{{0xef,0x86,0x20,0},4});return taken_back(active(8))&&wire.sent.size()==1;};
-        const auto announces=[&]{const bool taken=taken_back(active(14));assert(wire.sent.empty());return taken;}; // An adapter gets no Standby.
         const unsigned times=role==Role::main?10:role==Role::connected&&added?3:0;
-        start();for(unsigned n=0;n<10;++n)assert(asks()==(n<std::max(times,1u)));
+        // Taken back when it asks, and again when the player answers. The player
+        // can be the source of the next activity, so only the main turns it off.
+        // Both together are one disagreement, and another answer is the next.
+        const auto asks=[&]{const bool taken=taken_back({{0xef,0x86,0x20,0},4});assert(wire.sent.empty());return taken;};
+        const auto answers=[&]{const bool taken=taken_back(active(8));assert(wire.sent.size()==(role==Role::main));return taken;};
+        const auto announces=[&]{const bool taken=taken_back(active(14));assert(wire.sent.empty());return taken;}; // An adapter gets no Standby.
+        start();for(unsigned n=0;n<10;++n)assert(asks()==(n<times)&&answers()==(n<std::max(times,1u)));
         // Another source in between is a new theft. The rest is not forgotten.
-        assert(taken_back(active(9)));for(unsigned n=0;n<10;++n)assert(asks()==(n<times));
+        assert(taken_back(active(9)));for(unsigned n=0;n<10;++n)assert(asks()==(n<times)&&answers()==(n<times));
+        assert(taken_back(active(9)));assert(asks()==(times>0));for(unsigned n=0;n<10;++n)assert(answers()==(n<times));
         // Who asked has the new activity soon. Later it is a thief like any other.
         hub.tick(4000000);assert(taken_back(active(8))==(role==Role::main));
         hub.tick(6000000);for(unsigned n=0;n<10;++n)assert(taken_back(active(8))&&wire.sent.size()==1);
-        start();for(unsigned n=0;n<10;++n)assert(announces()==(n<times));
+        for(unsigned round=0;round<2;++round){start();for(unsigned n=0;n<10;++n)assert(announces()==(n<times));} // Each activity has its own disagreements.
+    }
+}
+
+// Around a quick second choice the Amities have different activities for a
+// moment, and what one has sent already reaches the shared line late.
+static void news_of_a_choice_is_on_its_way(){
+    Wire wire;Hub hub(wire);hub.set_addresses(4,0);hub.tick(10000000);
+    device(hub,BusSide::Front,14,"amity2");device(hub,BusSide::Back,14,"amity2");device(hub,BusSide::Back,4,"Source");device(hub,BusSide::Back,8,"Other");device(hub,BusSide::Back,9,"Third");device(hub,BusSide::Back,5,"Receiver");device(hub,BusSide::Front,5,"Receiver");
+    using Data=std::vector<uint8_t>;
+    m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.selected=true;
+    const auto start=[&]{wire.sent.clear();++context.generation;assert(hub.execute_owned(context));};
+    const auto step=[&](m::OwnedIntentKind kind,const m::QualifiedDeviceName& target){auto intent=context;intent.kind=kind;intent.target=target;assert(hub.execute_owned(intent));wire.sent.clear();};
+    const auto hears=[&](BusSide side,uint8_t from,uint8_t op,uint16_t physical){wire.sent.clear();
+        hub.receive(side,{{static_cast<uint8_t>(from<<4|15),op,static_cast<uint8_t>(physical>>8),static_cast<uint8_t>(physical)},4});return std::exchange(wire.stolen,0)==1;};
+    const auto standbys=[&]{return std::count_if(wire.sent.begin(),wire.sent.end(),[](const auto& sent){return sent.data==Data{0x36};});};
+    const auto asked_again=[&](BusSide side,Data path){return wire.sent.size()==1&&wire.sent[0].side==side&&wire.sent[0].destination==15&&wire.sent[0].data==path;};
+    // The main takes the input back from a request for another one: before it
+    // has selected its own, and after. What is ahead of its own is on the way.
+    context.source=name(member,m::Side::back,"Source");start();assert(hears(BusSide::Back,14,0x86,0x1100));
+    step(m::OwnedIntentKind::source_input,*context.source);
+    assert(!hears(BusSide::Back,14,0x86,0x1000)&&hears(BusSide::Back,14,0x86,0x1100)&&hears(BusSide::Back,14,0x86,0x2000)&&wire.sent.empty());
+    assert(!hears(BusSide::Back,8,0x86,0x2000)); // Not an Amity's.
+    assert(!hears(BusSide::Front,14,0x86,0x2000)); // Nor is an input that the activity does not use.
+    hears(BusSide::Back,4,0x82,0x1230);for(const uint16_t ahead:{0x1000,0x1200})assert(!hears(BusSide::Back,14,0x86,ahead));assert(hears(BusSide::Back,14,0x86,0x1100));
+    context.source=name(controller,m::Side::back,"Source",1);start();assert(!hears(BusSide::Back,14,0x86,0x2000)); // The source's own Amity knows better.
+    context.selected=false;context.source.reset();start();assert(!hears(BusSide::Back,14,0x86,0x2000));context.selected=true;
+    // The display's own source, and the switch of an activity without one.
+    context.display=name(member,m::Side::front,"TV");context.source=name(member,m::Side::front,"Receiver");hub.set_addresses(4,0,0x3100);start();
+    assert(hears(BusSide::Front,14,0x86,0x3200)&&!hears(BusSide::Front,14,0x86,0x4000));
+    // This adapter's own input stays the selected one, whatever is asked for.
+    context.source=name(member,m::Side::back,"Source");start();assert(hub.announce_owned_input());
+    for(unsigned n=0;n<2;++n)assert(hears(BusSide::Front,14,0x86,0x3200));
+    assert(!hears(BusSide::Front,14,0x86,0x3100));
+    context.source.reset();context.display.reset();context.switch_device=name(member,m::Side::back,"Receiver");context.input=5;start();
+    step(m::OwnedIntentKind::switch_input,*context.switch_device);assert(!hears(BusSide::Back,14,0x86,0x3000)&&hears(BusSide::Back,14,0x86,0x1100));
+
+    // An added Amity turns off no source that was asked for just before it
+    // heard of the activity. That can be the one of the activity after it.
+    wire.decides=false;wire.follows=true;context.switch_device.reset();context.source=name(member,m::Side::back,"Source");device(hub,BusSide::Back,14,"amity");device(hub,BusSide::Back,5,"Receiver");
+    hub.tick(20000000);start();for(unsigned n=0;n<2;++n)assert(!hears(BusSide::Back,14,0x86,0x2000));start();step(m::OwnedIntentKind::source_input,*context.source);
+    assert(hears(BusSide::Back,8,0x82,0x2000)&&standbys()==0);assert(hears(BusSide::Back,9,0x82,0x4000)&&standbys()==1);
+    hub.tick(26000000);assert(hears(BusSide::Back,8,0x82,0x2000)&&standbys()==1);
+    // What another device asked for is off again.
+    hears(BusSide::Back,9,0x86,0x2000);assert(hears(BusSide::Back,8,0x82,0x2000)&&standbys()==1);
+    // Nor does it turn everything off because an activity has begun elsewhere.
+    context.selected=false;context.source.reset();start();
+    hears(BusSide::Back,14,0x82,0x2000);assert(standbys()==0);hears(BusSide::Back,8,0x82,0x2000);assert(standbys()==2);
+    wire.decides=true;hears(BusSide::Back,14,0x82,0x2000);assert(standbys()==2);wire.decides=false;context.selected=true;
+
+    // Only the adapter that told the switch its input knows that this was after
+    // another Amity had selected the next activity's source. It asks again.
+    uint64_t now=30000000;
+    enum class Heard{before_both,between,after};
+    for(const auto heard:{Heard::before_both,Heard::between,Heard::after})for(const uint8_t op:{0x82,0x86})for(const auto side:{BusSide::Back,BusSide::Front})for(const bool late:{false,true}){
+        hub.tick(now+=10000000);const Data path{0x86,0x20,0};
+        const auto elsewhere=[&]{context.switch_device.reset();context.source=name(controller,m::Side::back,"Other",1);start();};
+        const auto selects=[&]{hears(side,14,op,0x2000);assert(heard==Heard::after||wire.sent.empty());};
+        if(heard==Heard::before_both)selects();
+        context.source.reset();context.switch_device=name(member,side==BusSide::Back?m::Side::back:m::Side::front,"Receiver");start();assert(wire.sent.empty());
+        if(heard==Heard::between)selects();
+        step(m::OwnedIntentKind::switch_input,*context.switch_device);
+        hub.tick(now+=late?1000000:900000);
+        elsewhere();if(heard==Heard::after)selects();
+        assert(late?wire.sent.empty():asked_again(side,path));
+        // Once is enough.
+        hears(side,14,op,0x2000);assert(wire.sent.empty());
+    }
+    // Its own source needs no such request, nor does one that no Amity selected.
+    hub.tick(now+=10000000);
+    for(const bool here:{false,true}){
+        context.source.reset();context.switch_device=name(member,m::Side::back,"Receiver");start();hears(BusSide::Back,here?14:8,0x86,0x2000);step(m::OwnedIntentKind::switch_input,*context.switch_device);
+        context.switch_device.reset();context.source=here?name(member,m::Side::back,"Source"):name(controller,m::Side::back,"Other",1);start();assert(wire.sent.empty());
+        hub.tick(now+=10000000);
     }
 }
 
@@ -410,4 +488,4 @@ static void three_owner_standby_cycles(){
     }
     fixture_peer_address={};
 }
-int main(){context_source_comparison();source_input_comparison();what_the_activity_goes_through();another_amity_disagrees();names_added_to_a_selection();distributed_source_comparison();three_owner_standby_cycles();std::puts("PASS assigned-source comparison: same-name/LA cross-owner/adapter/side suppression, no foreign route repair, local absence/fallback and original global standby");}
+int main(){context_source_comparison();source_input_comparison();what_the_activity_goes_through();another_amity_disagrees();news_of_a_choice_is_on_its_way();names_added_to_a_selection();distributed_source_comparison();three_owner_standby_cycles();std::puts("PASS assigned-source comparison: same-name/LA cross-owner/adapter/side suppression, no foreign route repair, local absence/fallback and original global standby");}

@@ -104,8 +104,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             displays-on-one-receiver adapter-takes-over-an-address two-players-on-one-input receiver-announces-itself
             receiver-announces-its-power-on receiver-announces-itself-in-a-scan request-from-the-last-activity everything-answers-the-switch
             switch-box-announces-itself display-on-the-receivers-line player-with-something-behind-it during-a-start
-            quick-second-choice during-a-scan while-off selection-arrives-late member-is-out-of-reach
-            one-of-two-members-is-lost thief-after-a-request main-restarts-before-a-choice)
+            quick-second-choice second-choice-for-another-amity second-choice-of-three-amities during-a-scan while-off
+            selection-arrives-late member-is-out-of-reach one-of-two-members-is-lost thief-after-a-request main-restarts-before-a-choice)
     target_compile_options(source_theft_wire_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(main_reboot_member_test
         SOURCES "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/main_reboot_member_test.cpp"

@@ -159,6 +159,10 @@ private:
     bool uses(system::EquipmentRole role, BusSide side, const std::string& name) const;
     std::string told_name(const Device& device) const;
     void source_thief(BusSide side, uint8_t address);
+    bool insists(BusSide side, bool added);
+    bool ask_for(BusSide side, uint16_t physical);
+    void ask_after_switch(BusSide side);
+    bool leads_away(BusSide side, uint16_t physical) const;
     void address_reported(uint8_t from, bool scanned = false);
     uint8_t nearest_told() const;
     bool apply_default();
@@ -179,10 +183,15 @@ private:
     struct SourceAt { BusSide side = BusSide::Back; uint16_t physical = 0xffff; } source_at_;
     bool source_missing_ = false;
     // The HDMI input that another adapter last asked for on each side, how
-    // often since this activity began, whether it is an added Amity's, and how
-    // often in a row this adapter took the input back from it.
-    struct AskedFor { uint16_t physical = 0xffff; unsigned times = 0; bool added = false; uint8_t taken_back = 0; uint64_t at = 0; };
+    // often since this activity began, whether it is an Amity's or an added
+    // one's, whether this adapter took the input back right then, and how often
+    // in a row it did that.
+    struct AskedFor { uint16_t physical = 0xffff; unsigned times = 0; bool amity = false, added = false, insisted = false; uint8_t taken_back = 0; uint64_t at = 0; };
     std::array<AskedFor, 2> asked_for_;
+    // When this adapter last told a switch its input on each side, and which
+    // input another Amity last selected there.
+    struct SwitchSet { uint64_t at = 0, wanted_at = 0; uint16_t wanted = 0xffff; };
+    std::array<SwitchSet, 2> switch_set_;
     // Whoever is asked to change its input answers within this time.
     static constexpr uint64_t answer_time_us = 5000000;
     // The HDMI input that an adapter last selected for the activity on each side.
@@ -259,10 +268,10 @@ public:
     bool release_key(uint8_t key);
     bool standby(ActionReady ready = {});
     bool activity_pending() const { return activity_execution_.has_value(); }
-    // Is this Standby due only because the equipment was remembered as left on?
-    // Handed on, the next selection decides about it instead.
-    bool standby_remembered(const system::QualifiedDeviceName& name)const{return remembered(name)!=nullptr;}
-    void hand_on(const system::QualifiedDeviceName& name);
+    // A newer selection takes the place of a start in progress, whose last step
+    // may not have begun yet. What it still had to turn off is the newer one's
+    // to decide, and what it had not turned on yet is not on.
+    void stop_start(bool last_step_begun);
     void cancel_activity(){activity_execution_.reset();next_owned_generation_.reset();next_aliases_.clear();path_stolen_=false;}
     // Another source took over a wire on the current activity's path. The
     // steps that set the path up at its start run again, after any start in
@@ -303,7 +312,7 @@ private:
     // selection replaces the saved ones.
     struct LeftOn { system::QualifiedDeviceName name, used_as; };
     std::vector<LeftOn> left_on_;
-    const LeftOn* remembered(const system::QualifiedDeviceName& name) const;
+    std::vector<std::string> not_on_; // Of the current activity's, see stop_start().
     std::vector<system::CecPortRef> scoped_owner_ports_;
     uint64_t owned_generation_ = 1;
     std::vector<Activity> activities_;

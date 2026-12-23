@@ -85,7 +85,9 @@ bool Hub::execute_owned(const system::OwnedIntent& intent) {
         if(owned_generation_!=intent.generation||previously_selected!=intent.selected||previous.source!=context.source||
            previous.audio!=context.audio||previous.display!=context.display||previous.switch_device!=context.switch_device||
            previous.switch_input!=context.switch_input||previous_source_side!=owner_source_side_||previous_audio_side!=owner_audio_side_){
-            ++activity_generation_;asked_for_={};selected_input_={};source_at_={};source_missing_=false;
+            ask_after_switch(BusSide::Front);ask_after_switch(BusSide::Back);
+            for(auto& asked:asked_for_){asked.times=0;asked.taken_back=0;}
+            ++activity_generation_;selected_input_={};source_at_={};source_missing_=false;
         }
         owned_generation_=intent.generation;
         if (intent.source_changed||previous.source!=context.source||previous_source_side!=owner_source_side_) playing_ = false;
@@ -109,6 +111,7 @@ bool Hub::execute_owned(const system::OwnedIntent& intent) {
         return select_source(*device);
     case system::OwnedIntentKind::switch_input: {
         switch_is_at(device->bus, device->physical_address);
+        switch_set_[device->bus == BusSide::Front ? 0 : 1].at = now_us_;
         const uint8_t data[] = {0x44,0x69,intent.input}; return finite_press(*device,data,sizeof(data));
     }
     case system::OwnedIntentKind::query_audio: {
@@ -235,7 +238,11 @@ void Hub::input_selected(BusSide side, uint16_t physical, bool own) {
 
 bool Hub::select_source(const Device &source) {
     source_is_at(source.bus, source.physical_address); source_missing_ = false;
-    return send(source.bus, 15, {0x86, static_cast<uint8_t>(source.physical_address >> 8), static_cast<uint8_t>(source.physical_address)});
+    return ask_for(source.bus, source.physical_address);
+}
+
+bool Hub::ask_for(BusSide side, uint16_t physical) {
+    return send(side, 15, {0x86, static_cast<uint8_t>(physical >> 8), static_cast<uint8_t>(physical)});
 }
 
 bool Hub::power(const Device &device, bool on) {
@@ -550,12 +557,40 @@ bool Hub::passes_on(BusSide side, const std::string &name, uint16_t physical) co
     return uses(Role::switch_device, side, name) || (sound_only && uses(Role::audio, side, name));
 }
 
+// The last activity may have set the switch after another Amity had selected
+// the current source. Only this adapter knows that, so it asks for it again.
+void Hub::ask_after_switch(BusSide side) {
+    auto& set = switch_set_[side == BusSide::Front ? 0 : 1];
+    const auto recent = [&](uint64_t at) { return at && now_us_ - at < 1000000; };
+    if (!source_elsewhere_ || !recent(set.at) || !recent(set.wanted_at)) return;
+    set.at = 0; ask_for(side, set.wanted);
+}
+
+// Whether this Amity holds on to its activity's path against another Amity.
+bool Hub::insists(BusSide side, bool added) {
+    if (transport_.decides_activity()) return true;
+    auto& taken_back = asked_for_[side == BusSide::Front ? 0 : 1].taken_back;
+    if (!added || !transport_.follows_main() || taken_back == 3) return false;
+    ++taken_back;
+    return true;
+}
+
+// Whether an input that another Amity asks for is off a path that this one
+// selects: that to its source, or to its switch if there is no source.
+bool Hub::leads_away(BusSide side, uint16_t physical) const {
+    if (selected_ < 0 || source_elsewhere_ || (side == BusSide::Front && !(selects_upstream_ && same_switch(physical_, physical)))) return false;
+    const auto input = selected_input_[side == BusSide::Front ? 0 : 1].physical;
+    return input == 0xffff || (input != physical && !behind(input, physical));
+}
+
 // A source puts itself on the display. Any other than the current one goes to
 // Standby, and the owner sets up the activity's path again.
 void Hub::source_thief(BusSide side, uint8_t address) {
     const bool behind = side == BusSide::Back;
+    const auto name = neighbors_[behind ? 1 : 0][address].name;
     if (selected_ < 0) {
-        if (!behind) return;
+        // Another Amity can have heard of an activity's start before this one.
+        if (!behind || (name == Neighbor::Name::Amity && !transport_.decides_activity())) return;
 #ifdef ESP_PLATFORM
         ESP_LOGI("amity_hub", "Source policy sender=%u current=standby action=force_standby",address);
 #endif
@@ -574,7 +609,6 @@ void Hub::source_thief(BusSide side, uint8_t address) {
     if (source_missing_ || from_source(side, told, physical)) return;
     // An adapter announces an input that its activity needs. This Amity's own
     // are part of the path, and so is another Amity's when it has the source.
-    const auto name = neighbors_[behind ? 1 : 0][address].name;
     if (transport_.own_adapter(address, physical)) {
         if (name != Neighbor::Name::Other) { input_selected(side, physical); return; }
         // A device on another display's wire has the same addresses, or one
@@ -592,16 +626,12 @@ void Hub::source_thief(BusSide side, uint8_t address) {
     // on its way. Asked for once, it may have been for the last activity.
     // An added Amity can have lost the main. One that is connected insists
     // against it, but not for ever, as a loss takes a while to be noticed.
-    if (!transport_.decides_activity()) {
-        const auto wire = behind ? 1 : 0;
-        auto& asked = asked_for_[wire];
-        const bool requested = !amity && asked.times && asked.physical == physical && now_us_ - asked.at < answer_time_us;
-        if (!amity && !requested) asked.taken_back = 0;
-        else if ((amity ? neighbors_[wire][address].added : asked.added) && transport_.follows_main()) {
-            if (asked.taken_back == 3) return;
-            ++asked.taken_back;
-        } else if (amity || asked.times > 1) return;
-    }
+    // The answer to a request that it insisted against already does not count.
+    auto& asked = asked_for_[behind ? 1 : 0];
+    const bool added = amity ? neighbors_[behind ? 1 : 0][address].added : asked.added;
+    const bool requested = !transport_.decides_activity() && !amity && asked.physical == physical && now_us_ - asked.at < answer_time_us;
+    if (!amity && !requested) asked.taken_back = 0;
+    else if (!(requested && std::exchange(asked.insisted, false)) && !insists(side, added) && (amity || asked.times > 1)) return;
 #ifdef ESP_PLATFORM
     ESP_LOGI("amity_hub", "Source policy side=%s sender=%u current=%d source=%s amity=%d action=restore",
         behind?"back":"front",address,selected_,current().source.c_str(),amity);
@@ -611,7 +641,9 @@ void Hub::source_thief(BusSide side, uint8_t address) {
     // display. Turning it off would leave the activity without it.
     const bool own = selected_input_[behind ? 1 : 0].physical == 0xffff &&
         (uses(system::EquipmentRole::audio, side, told) || uses(system::EquipmentRole::display, side, told));
-    if (behind && !amity && !own) send(side, address, {0x36});
+    // What another Amity asked for is not turned off either: it can be the
+    // source of the next activity, and that Amity turns off what is its own.
+    if (behind && !amity && !own && !(requested && asked.amity)) send(side, address, {0x36});
     transport_.path_stolen();
 }
 
@@ -737,8 +769,13 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
         auto& asked = asked_for_[side == BusSide::Front ? 0 : 1];
         if (asked.physical != physical) asked = {};
         const auto& told = neighbors_[side == BusSide::Front ? 0 : 1][frame.source()];
-        asked.physical = physical; asked.at = now_us_; ++asked.times; asked.added = told.added;
-        if ((told.name == Neighbor::Name::Amity && !current().source.empty()) || transport_.knows_source_at(physical)) input_selected(side, physical);
+        asked.physical = physical; asked.at = now_us_; ++asked.times;
+        asked.amity = told.name == Neighbor::Name::Amity; asked.added = told.added;
+        // One that has not heard of this activity yet still asks for the last
+        // one's input, also after this one's was selected.
+        asked.insisted = asked.amity && leads_away(side, physical) && insists(side, asked.added);
+        if (asked.insisted) transport_.path_stolen();
+        if ((asked.amity && !current().source.empty()) || transport_.knows_source_at(physical)) input_selected(side, physical);
     } else if (op == 0x7a && frame.size >= 3 && frame.destination() != 15) {
         auto* d = find_device(key_name(0x41),owner_audio_side_);
         if (d && d->bus == side && d->address == frame.source()) {
@@ -749,6 +786,11 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
         }
     }
     if (side == BusSide::Front && apply_default()) address_changed();
+    if ((active || op == 0x86) && frame.size >= 4 && neighbors_[side == BusSide::Front ? 0 : 1][frame.source()].name == Neighbor::Name::Amity) {
+        auto& set = switch_set_[side == BusSide::Front ? 0 : 1];
+        set.wanted = static_cast<uint16_t>((frame.data[2] << 8) | frame.data[3]); set.wanted_at = now_us_;
+        ask_after_switch(side);
+    }
     // A source announces itself, or tells the display to wake up for it.
     if (active || (side == BusSide::Back && op == 0x04 && frame.source() < 15 && frame.destination() != 15)) source_thief(side, frame.source());
     return pending_resolution_;
@@ -872,14 +914,21 @@ void ActivityHub::choose_standby(ActivityExecution& execution,const std::vector<
     for(const auto& item:left_on_)leave(item.name,&item.used_as);
     execution.was_left_on=std::exchange(left_on_,std::move(kept));
 }
-const ActivityHub::LeftOn* ActivityHub::remembered(const system::QualifiedDeviceName& name)const{
-    if(!activity_execution_)return nullptr;
-    const auto& items=activity_execution_->was_left_on;
-    const auto found=std::find_if(items.begin(),items.end(),[&](const auto& item){return item.name==name;});
-    return found==items.end()?nullptr:&*found;
-}
-void ActivityHub::hand_on(const system::QualifiedDeviceName& name){
-    if(const auto* item=remembered(name))left_on_.push_back(*item);
+void ActivityHub::stop_start(bool last_step_begun){
+    if(!activity_execution_||restoring_path())return;
+    using Step=ActivityExecution::Step;
+    const auto& stopped=*activity_execution_;
+    const size_t done=stopped.cursor-(!last_step_begun&&stopped.cursor);
+    if(stopped.step<=Step::Off)for(size_t i=done;i<stopped.standby.size();++i){
+        const auto& name=stopped.standby[i];const auto& items=stopped.was_left_on;
+        const auto item=std::find_if(items.begin(),items.end(),[&](const auto& left){return left.name==name;});
+        left_on_.push_back(item==items.end()?LeftOn{name,name}:*item);
+    }
+    if(stopped.step<=Step::On)for(size_t i=stopped.step==Step::On?done:0;i<stopped.after_names.size();++i){
+        const auto& name=stopped.after_names[i];const auto& on=stopped.before_names;
+        if(std::find(on.begin(),on.end(),name)==on.end())not_on_.push_back(name);
+    }
+    activity_execution_.reset();
 }
 
 bool ActivityHub::select_activity(int index, ActionReady ready) {
@@ -896,6 +945,8 @@ bool ActivityHub::select_activity(int index, ActionReady ready) {
         if(execution.repair)execution.before_names.clear();
         const auto aliases=std::exchange(next_aliases_,{});
         choose_standby(execution,aliases);
+        auto& on=execution.before_names;
+        for(const auto& name:std::exchange(not_on_,{}))on.erase(std::remove(on.begin(),on.end(),name),on.end());
         // The same activity again keeps all it left on, so a Standby it owes
         // was handed on by the selection before it.
         using Step=ActivityExecution::Step;

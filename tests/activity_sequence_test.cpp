@@ -97,7 +97,9 @@ static void owner_lane_and_independent_keys(){
     assert(count(2,{0x44,4})==1&&count(2,{0x44,0x41})==2);
     volume.edges[0].down=false;enqueue(hub,volume);assert(count(2,{0x45})==1);drain(hub);
 }
-static void cold_lookup_precedes_later_recipe(int next){
+// A later selection is current at once. The lookup or message that the earlier
+// recipe waits for finishes, but no other step of it follows.
+static void later_recipe_replaces_a_waiting_one(int next,bool looking_up){
     reset_fixture();LocalHubService hub;assert(fixture_start(hub,1,2)==ESP_OK);
     assert(fixture_configure(hub,{{"First","TV","Wanted","Source","",0},{"Later","TV","Source","Source","",0}}));
     run_one_command();fixture_finish_discovery(hub);
@@ -105,19 +107,18 @@ static void cold_lookup_precedes_later_recipe(int next){
     fixture_tick=0;fixture_time+=130000000;fixture_sent.clear();fixture_async_autocomplete=false;
     assert(hub.request_activity(0)==ESP_OK);run_one_command();await_frame(1,{0x04});
     assert(count(1,{0x04})==1&&fixture_sent.size()==1);
+    if(looking_up){
+        assert(fixture_complete_next(cec::TxResult::Success,1));run_idle(2);
+        assert(std::any_of(fixture_pending.begin(),fixture_pending.end(),[](const auto& pending){return pending.gpio==2&&pending.frame.size==1;}));
+    }
     assert(hub.request_activity(next)==ESP_OK);run_one_command();run_idle(2);
-    assert(fixture_sent.size()==1); // Later start/standby/repair cannot overtake the earlier recipient's TX.
-    assert(fixture_complete_next(cec::TxResult::Success,1));run_idle(2);
-    assert(std::any_of(fixture_pending.begin(),fixture_pending.end(),[](const auto& pending){return pending.gpio==2&&pending.frame.size==1;}));
-    assert(count(2,{0x44,0x6d})==0&&count(1,{0x36})==0&&count(2,{0x86,0x10,0})==0);
-    // Finish only this legitimately admitted lookup, then let each original
-    // step complete. A missing source follows the original fallback path.
+    assert(hub.snapshot().current_activity==next&&hub.activity_setup_in_progress());
+    // The later recipe looks for the missing source itself, to turn it on or off.
     fixture_complete_all();fixture_async_autocomplete=true;fixture_finish_discovery(hub,1);run_idle(16);
-    assert(hub.snapshot().current_activity==next&&!hub.snapshot().discovering);
-    const auto first_audio=first(2,{0x71});assert(first_audio<fixture_sent.size());
-    if(next==1){const auto later_route=first(2,{0x86,0x10,0});assert(later_route<fixture_sent.size()&&first_audio<later_route);}
-    else if(next==-1){const auto later_off=first(1,{0x36});assert(later_off<fixture_sent.size()&&first_audio<later_off);}
-    else{const auto repeated_on=first(1,{0x04},1);assert(repeated_on<fixture_sent.size()&&first_audio<repeated_on);}
+    assert(hub.snapshot().current_activity==next&&!hub.snapshot().discovering&&!hub.activity_setup_in_progress());
+    const bool on=next>=0;
+    assert(count(1,{0x04})==(next==0?2u:1u)&&count(1,{0x36})==!on&&count(2,{0x36})==!on);
+    assert(count(2,{0x44,0x6d})==on&&count(2,{0x71})==on&&count(2,{0x86,0x10,0})==(next==1));
     drain(hub);
 }
 static void different_owners_progress_independently(){
@@ -420,7 +421,7 @@ int main(){
     for(bool projector:{false,true})for(bool source_present:{false,true})selected_display_announces_its_own_input(projector,source_present);
     selected_display_announces_its_own_input(false,true,false);
     owner_lane_and_independent_keys();
-    for(const int next:{1,-1,0})cold_lookup_precedes_later_recipe(next);
+    for(const int next:{1,-1,0})for(const bool looking_up:{false,true})later_recipe_replaces_a_waiting_one(next,looking_up);
     different_owners_progress_independently();
     revision_bind_waits_for_old_recipe_cleanup();
     newer_activity_fences_unfinished_reactive_standby();

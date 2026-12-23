@@ -503,12 +503,12 @@ static void recovery_of_newer_queued_selection_preserves_order(){
     assert(owners.owner.activity_selection()==receipt&&owners.owner.input_epoch()==epoch+1&&owners.latest_selection().generation==generation);
     assert(owners.count(4,4,{0x36})==1&&owners.count(4,8,{0x44,0x6d})==0);
     assert(fixture_complete_next(cec::TxResult::Success,4));fixture_complete_all(cec::TxResult::Success);fixture_async_autocomplete=true;owners.finish(0);
-    assert(owners.count(4,4,{0x36})==1&&owners.count(4,8,{0x44,0x6d})==1);
+    // The older selection had not turned its source on yet, and no longer does.
+    assert(owners.count(4,4,{0x36})==1&&owners.count(4,8,{0x44,0x6d})==0);
     assert(owners.count(4,8,{0x36})==1&&owners.count(4,4,{0x44,0x6d})==1);
-    const auto new_on=std::find_if(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.gpio==4&&tx.frame.destination()==8&&tx.frame.size==3&&tx.frame.data[1]==0x44;});
     const auto new_off=std::find_if(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.gpio==4&&tx.frame.destination()==8&&tx.frame.size==2&&tx.frame.data[1]==0x36;});
     const auto old_on=std::find_if(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.gpio==4&&tx.frame.destination()==4&&tx.frame.size==3&&tx.frame.data[1]==0x44;});
-    assert(new_on!=fixture_sent.end()&&new_off!=fixture_sent.end()&&old_on!=fixture_sent.end()&&new_on<new_off&&new_off<old_on);
+    assert(new_off!=fixture_sent.end()&&old_on!=fixture_sent.end()&&new_off<old_on);
     const auto sent=fixture_sent.size();owners.refresh();owners.pump(4);
     assert(fixture_sent.size()==sent&&owners.owner.activity_selection()==receipt&&owners.owner.input_epoch()==epoch+1);
 }

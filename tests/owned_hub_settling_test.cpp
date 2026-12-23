@@ -82,7 +82,9 @@ static void completion_readiness(bool remote){
     assert(owners.primary.request_activity(-1)==ESP_OK);owners.finish(-1);
     assert(fixture_time==began&&!owners.primary.snapshot().activity_settling);
 }
-static void remote_cold_lookup_blocks_later_selection(int next){
+// An added Amity whose start waits for its first message or for a lookup goes
+// over to the next selection at once, too.
+static void remote_selection_replaces_a_waiting_start(int next,bool looking_up){
     Owners owners(true);
     owners.configure({{"First","display","wanted","audio","",0},{"Later","display","audio","audio","",0}},
         {{"display",named(member,m::Side::front,"TV")},{"wanted",named(member,m::Side::back,"Wanted")},
@@ -91,20 +93,21 @@ static void remote_cold_lookup_blocks_later_selection(int next){
     fixture_tick=0;fixture_time+=130000000;fixture_async_autocomplete=false;fixture_sent.clear();
     assert(owners.primary.request_activity(0)==ESP_OK);owners.pump(2);
     assert(fixture_pending.size()==1&&fixture_pending.front().gpio==3&&fixture_pending.front().frame.data[1]==0x04);
-    assert(owners.primary.request_activity(next)==ESP_OK);owners.pump(2);assert(fixture_sent.size()==1);
-    assert(fixture_complete_next(cec::TxResult::Success));owners.pump(3);
-    assert(owners.other->snapshot().current_activity==1&&owners.other->activity_setup_in_progress());
-    assert(std::any_of(fixture_pending.begin(),fixture_pending.end(),[](const auto& tx){return tx.gpio==4&&tx.frame.size==1;}));
+    if(looking_up){
+        assert(fixture_complete_next(cec::TxResult::Success));owners.pump(3);
+        assert(std::any_of(fixture_pending.begin(),fixture_pending.end(),[](const auto& tx){return tx.gpio==4&&tx.frame.size==1;}));
+    }
+    const auto receipt=owners.other->activity_selection();
+    assert(owners.primary.request_activity(next)==ESP_OK);owners.pump(2);
+    assert(owners.primary.snapshot().current_activity==next&&owners.other->activity_selection()==receipt+1&&owners.other->activity_setup_in_progress());
     assert(owners.primary.press_key(0x41,true));owners.pump(2);
-    assert(std::none_of(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.frame.size>2&&tx.frame.data[1]==0x44;}));
     fixture_complete_all();fixture_async_autocomplete=true;
     latest_task=owners.other_task;fixture_finish_discovery(*owners.other,scanned);owners.finish(next);
-    assert(std::none_of(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.frame.size==3&&tx.frame.data[1]==0x44&&tx.frame.data[2]==0x41;}));
-    const auto audio=std::find_if(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.frame.size==2&&tx.frame.data[1]==0x71;});
-    assert(audio!=fixture_sent.end());
-    if(next==-1){const auto off=std::find_if(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.frame.size==2&&tx.frame.data[1]==0x36;});assert(off!=fixture_sent.end()&&audio<off);}
-    else if(next==1){const auto route=std::find_if(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.frame.size==4&&tx.frame.data[1]==0x86;});assert(route!=fixture_sent.end()&&audio<route);}
-    else{const auto repair=std::find_if(fixture_sent.begin()+1,fixture_sent.end(),[](const auto& tx){return tx.gpio==3&&tx.frame.size==2&&tx.frame.data[1]==0x04;});assert(repair!=fixture_sent.end()&&audio<repair);}
+    const auto sent=[](int gpio,std::initializer_list<uint8_t> bytes){return std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){
+        return tx.gpio==gpio&&tx.frame.size==bytes.size()+1&&std::equal(bytes.begin(),bytes.end(),tx.frame.data+1);});};
+    const bool on=next>=0;
+    assert(sent(3,{0x04})==(next==0?2:1)&&sent(3,{0x36})==!on&&sent(4,{0x36})==!on);
+    assert(sent(4,{0x44,0x6d})==on&&sent(4,{0x71})==on&&sent(4,{0x86,0x10,0})==(next==1)&&sent(4,{0x44,0x41})==0);
 }
 static void owners_progress_independently(bool pause_lookup,bool paused_member){
     const int paused_back=paused_member?4:2,progress_front=paused_member?1:3,progress_back=paused_member?2:4;
@@ -176,4 +179,4 @@ static void owner_without_saved_roles_keeps_shared_current_activity(){
     fixture_sent.clear();fixture_incoming.push_back({4,{{0x4f,0x82,0x10,0},4}});owners.pump(4);
     for(const int gpio:{3,4})assert(std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){return tx.gpio==gpio&&tx.frame.destination()==15&&tx.frame.size==2&&tx.frame.data[1]==0x36;})==1);
 }
-int main(){owner_without_saved_roles_keeps_shared_current_activity();for(bool paused_member:{false,true})for(bool pause_lookup:{false,true})owners_progress_independently(pause_lookup,paused_member);for(int next:{-1,0,1})remote_cold_lookup_blocks_later_selection(next);completion_readiness(false);completion_readiness(true);std::puts("Owners execute independent local activity sequences through lookup/TX waits, preserve local Standby-before-On order, and need no remote CEC completion or device-status reply");}
+int main(){owner_without_saved_roles_keeps_shared_current_activity();for(bool paused_member:{false,true})for(bool pause_lookup:{false,true})owners_progress_independently(pause_lookup,paused_member);for(int next:{-1,0,1})for(bool looking_up:{false,true})remote_selection_replaces_a_waiting_start(next,looking_up);completion_readiness(false);completion_readiness(true);std::puts("Owners execute independent local activity sequences through lookup/TX waits, preserve local Standby-before-On order, and need no remote CEC completion or device-status reply");}

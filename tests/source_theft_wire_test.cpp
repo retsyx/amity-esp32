@@ -564,6 +564,44 @@ static void quick_second_choice(){
         require_silence(t,"quick second choice");
     }
 }
+// The second choice comes while the first one starts, and another Amity has its
+// source. News of it reaches each Amity in its own time, also behind the other
+// Amity's messages on the shared line. The last choice has the display and the
+// sound, its source is on, and what only the first one uses is off.
+static void second_choice_for_another_amity(bool three){
+    constexpr int player=3;unsigned most=0,starts=0;
+    struct Delays{int added,third;};
+    for(const bool main_has_display:{true,false})for(const auto delays:three?std::vector<Delays>{{10,10},{50,150},{400,10},{10,400}}:std::vector<Delays>{{10,10},{60,60},{150,150},{400,400}}){
+        // The player is on an adapter of the Amity with the console, or of a third one.
+        Theater t(theater(true));t.link_delay_us=delays.added*1000;t.others_delay_us=delays.third*1000;
+        const std::vector<std::pair<int,int>> a{{1,2}},b=three?std::vector<std::pair<int,int>>{{5,6}}:std::vector<std::pair<int,int>>{{5,6},{7,8}};
+        t.add_main(main_has_display?a:b);t.add_member(main_has_display?b:a);auto& c=three?t.add_other({{7,8}},3,true):main_has_display?*t.member:*t.main;
+        const auto& display=main_has_display?*t.main:*t.member;const auto& other=main_has_display?*t.member:*t.main;
+        t.configure({{"Game","tv","console","receiver","",0},{"Stream","tv","streamer","receiver","",0},{"Vinyl","tv","","receiver","receiver",5},{"Play","tv","player","receiver","",0}},
+            {{"tv",display.name(0,m::Side::front,"TV")},{"receiver",display.name(0,m::Side::back,"Receiver")},{"streamer",display.name(0,m::Side::back,"Streamer")},
+             {"console",other.name(0,m::Side::back,"Console")},{"player",c.name(three?0:1,m::Side::back,"Player")}});
+        t.boot();t.scan();
+        const std::array<const char*,4> sources{"Console","Streamer","","Player"};
+        unsigned turn=0;
+        for(const auto& [first,second]:std::vector<std::pair<int,int>>{{console,streamer},{streamer,console},{turntable,player},{player,turntable},{player,streamer},{streamer,off}})
+        for(const int apart:{50,130,210,290,440,600}){
+            // From Off, or back to what was on before.
+            const int before=turn%2?second:static_cast<int>(off);const bool answers=turn%4<2;++turn;
+            for(auto& line:lines)for(auto& d:line.devices)d.answers_route=answers&&d.type==4;
+            t.select(before);t.run_ms(1000+2*delays.added+2*delays.third);
+            latest_task=t.main->task;passed.clear();CHECK(t.main->hub.request_activity(first)==ESP_OK);t.run_ms(apart);
+            latest_task=t.main->task;CHECK(t.main->hub.request_activity(second)==ESP_OK);t.run_ms(4000);
+            const uint16_t input=second==player?0x1400:input_of(second);
+            bool right=second==off?!device("TV").on&&!device("Receiver").on:
+                lines[display_line].route==0x1000&&lines[receiver_line].route==input&&device("TV").on&&device("Receiver").on;
+            for(const int source:std::array<int,3>{console,streamer,player})right=right&&device(sources[static_cast<size_t>(source)]).on==(source==second);
+            EXPECT(right,"three=%d main_has_display=%d delays=%d/%d answers=%d before=%d first=%d second=%d apart=%d",three,main_has_display,delays.added,delays.third,answers,before,first,second,apart);
+            most=std::max(most,routing());++starts;EXPECT(routing()<=12,"first=%d second=%d apart=%d routing=%u",first,second,apart,routing());
+        }
+        require_silence(t,"second choice for another Amity");
+    }
+    std::printf("%u second choices, most messages that select an input: %u\n",starts,most);
+}
 // A theft at every moment of a scan of all wires.
 static void during_a_scan(){
     for(const auto owners:any_owners)for(const int activity:{console,turntable}){
@@ -694,7 +732,7 @@ int main(int argc,char** argv){
         {"receiver-announces-its-power-on",receiver_announces_its_power_on},{"receiver-announces-itself-in-a-scan",receiver_announces_itself_in_a_scan},
         {"request-from-the-last-activity",request_from_the_last_activity},{"everything-answers-the-switch",everything_answers_the_switch},
         {"display-on-the-receivers-line",display_on_the_receivers_line},{"player-with-something-behind-it",player_with_something_behind_it},
-        {"during-a-start",during_a_start},{"quick-second-choice",quick_second_choice},{"during-a-scan",during_a_scan},{"while-off",while_off},
+        {"during-a-start",during_a_start},{"quick-second-choice",quick_second_choice},{"second-choice-for-another-amity",[]{second_choice_for_another_amity(false);}},{"second-choice-of-three-amities",[]{second_choice_for_another_amity(true);}},{"during-a-scan",during_a_scan},{"while-off",while_off},
         {"selection-arrives-late",selection_arrives_late},{"member-is-out-of-reach",member_is_out_of_reach},{"one-of-two-members-is-lost",one_of_two_members_is_lost},
         {"thief-after-a-request",thief_after_a_request},{"main-restarts-before-a-choice",main_restarts_before_a_choice}});
 }

@@ -679,6 +679,20 @@ struct HubService::Impl : Adapter {
         ++activity_instance;activity_hub.stop_restoring_path();step_pending=false;pending_step.reset();
     }
 
+    // A new choice is current at once. The ones before it begin no other step,
+    // and what they have already sent goes out first.
+    void stop_earlier_activities(){
+        stop_restoring_path();
+        bool begun=true;
+        for(auto i=deferred.begin();i!=deferred.end();){
+            const auto& earlier=**i;
+            if(!earlier.local_activity_step&&!activity_request(earlier)){++i;continue;}
+            if(earlier.local_activity_step&&!earlier.owned_waiting)begun=false;
+            free_reservation(earlier);i=deferred.erase(i);
+        }
+        activity_hub.stop_start(begun);step_pending=false;pending_step.reset();
+    }
+
     bool update_settling() {
         xSemaphoreTake(lock, portMAX_DELAY);
         const bool changed = cached.activity_settling != activity_settling(esp_timer_get_time());
@@ -803,14 +817,6 @@ struct HubService::Impl : Adapter {
         return admitted;
     }
 
-    // Another Amity may have powered this device on for the waiting selection
-    // already, by its own name for it. A Standby that is only remembered is
-    // then not sent, nor is its lookup waited for.
-    bool newer_selection_decides(const Command& command)const{
-        if(!command.local_activity_step||activity_requests.load()<2)return false;
-        const auto& step=command.action().owned;
-        return step.kind==system::OwnedIntentKind::power&&!step.on&&activity_hub.standby_remembered(step.target);
-    }
     bool execute(Command &command) {
         if(command.kind==Kind::KeyEdges)return execute_key_edges(command);
         if(command.kind==Kind::Owned){
@@ -838,10 +844,6 @@ struct HubService::Impl : Adapter {
             // on its recipient now. A step can run before this owner pass
             // refreshes that hold, right after a key edge changed it.
             if(command.local_activity_step)refresh_audio_hold();
-            if(newer_selection_decides(command)){
-                activity_hub.hand_on(command.action().owned.target);
-                complete_owned(command,{system::AdmissionCode::accepted,{}});return true;
-            }
             const auto result=engine?engine->execute_owned(command.action().owned,command.action().auth,false,command.owned_input_announced,command.action().activity_instance,command.local_activity_step):
                 system::AdmissionResult{system::AdmissionCode::invalid,"Unknown HDMI adapter"};
 
@@ -873,7 +875,7 @@ struct HubService::Impl : Adapter {
         switch (command.kind) {
         case Kind::Select:
             if(key_cleanup_roles||key_cleanup_pending())return false;
-            if(!command.activity_started){++activity_instance;if(command.action().owned.generation)activity_hub.selection_generation(command.action().owned.generation);activity_hub.selection_aliases(command.action().owned.aliases);}
+            if(!command.activity_started){if(command.action().owned.generation)activity_hub.selection_generation(command.action().owned.generation);activity_hub.selection_aliases(command.action().owned.aliases);}
             command.activity_started=true;if(!apply_activity(command.value,command.receipt()!=0))return false;
             break;
         case Kind::OwnerActivity:
@@ -923,7 +925,7 @@ struct HubService::Impl : Adapter {
             break;
         case Kind::Standby:
             if(key_cleanup_roles||key_cleanup_pending())return false;
-            if(!command.activity_started){++activity_instance;if(command.action().owned.generation)activity_hub.selection_generation(command.action().owned.generation);}
+            if(!command.activity_started&&command.action().owned.generation)activity_hub.selection_generation(command.action().owned.generation);
             command.activity_started=true;if(!apply_activity(-1,command.receipt()!=0))return false;
             break;
         case Kind::Discover:
@@ -1095,7 +1097,7 @@ struct HubService::Impl : Adapter {
         return admit_unadmitted_selection(owner);
     }
     void stage_owner_selection(Command& command){
-        command.action().activity_instance=activity_instance.fetch_add(1)+1;
+        command.action().activity_instance=activity_instance.load();
         const auto& intent=command.action().owned;std::vector<system::ScopedSelector> selectors;
         activity_auth=command.action().auth;activity_auth.deadline_ms=0;
         for(uint8_t id=0;id<amity::max_tentacles;++id)if(auto* engine=adapter(id)){
@@ -1179,6 +1181,7 @@ struct HubService::Impl : Adapter {
             if(command->discovery_sides||command->owned_waiting)command->action().auth.deadline_ms=0;
             deferred.push_back(std::move(command));return;
         }
+        if(activity_request(*command)&&command->receipt())stop_earlier_activities();
         if(command->kind==Kind::OwnedBind&&bind_waits(*command)){deferred.push_back(std::move(command));return;}
         const bool earlier_activity=std::any_of(deferred.begin(),deferred.end(),[](const auto& pending){return activity_request(*pending);});
         if(activity_request(*command)&&(earlier_activity||activity_hub.activity_pending()||
@@ -1217,7 +1220,7 @@ struct HubService::Impl : Adapter {
                 auto* engine=adapter((*i)->action().owned.target.port.tentacle_id);
                 if((*i)->action().owned.kind==system::OwnedIntentKind::context&&(activity_hub.activity_pending()||activity_requests.load())){++i;continue;}
                 if(owner_step&&!(*i)->owned_waiting&&owner_activity_pending()){++i;continue;}
-                if(engine&&(engine->pending_scan_sides()&(*i)->discovery_sides)&&!newer_selection_decides(**i)){++i;continue;}
+                if(engine&&(engine->pending_scan_sides()&(*i)->discovery_sides)){++i;continue;}
             }else if((*i)->kind==Kind::KeyEdges||(*i)->kind==Kind::KeyCleanup||(*i)->kind==Kind::KeyRepeat||(*i)->kind==Kind::Key){
                 auto* engine=adapter((*i)->lookup_adapter);if(engine&&(engine->pending_scan_sides()&(*i)->discovery_sides)){++i;continue;}
             }else if((*i)->kind==Kind::Received){
