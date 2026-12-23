@@ -128,7 +128,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES ${hub_includes}
         LIBS amity_model
         SCENARIOS found-by-a-start announced-later player-before-receiver corrected-report stays-after-detection during-an-activity source-ahead-of-the-adapter
-            on-an-added-amity guess-of-another-adapter)
+            on-an-added-amity guess-of-another-adapter receiver-stays several-consoles receiver-later console-wakes one-receiver-through-two-adapters
+            display-without-address two-displays-without-address default-withdrawn-during-an-activity default-in-use)
     target_compile_options(adapter_address_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(activity_sequence_test
         SOURCES "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${C}/ble_remote/remote_input.cpp"

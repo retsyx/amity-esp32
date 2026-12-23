@@ -8,10 +8,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from amity_harness.components import AvrComponent
 from amity_harness.dut import AmityHTTPError
 from amity_harness.membership import MembershipConflict
 from amity_harness.settings import FrontPhysicalAddress
 from amity_harness.testbed import TestBed
+from amity_harness.topology import CecAddress
 from unit_tests.test_membership import Fixture, UnitSession
 from unit_tests.virtual_time import use_virtual_time
 
@@ -20,6 +22,7 @@ class SettingsFixture(Fixture):
     def __init__(self):
         super().__init__()
         self.capacity = 4
+        self.bed.components = ()
         self.defaults = {index: "1.0.0.0" for index in range(4)}
         self.selected = dict(self.defaults)
         self.revision = 7
@@ -149,6 +152,35 @@ class AdapterSettingsTests(unittest.TestCase):
             self.assertEqual(fixture.pending_address_reads, 0)
             self.assertEqual(fixture.defaults[2], "1.2.0.0")
         self.assertEqual(fixture.pending_address_reads, 0)
+
+    def test_default_in_use_on_the_display_side_leaves_no_selected_address(self):
+        for dut, tentacle, used, available in (("candidate", 2, "1.0.0.0", True), ("candidate", 2, "3.0.0.0", False),
+                                               ("candidate", 1, "1.0.0.0", False), ("main", 2, "1.0.0.0", False)):
+            with self.subTest(dut=dut, tentacle=tentacle, used=used):
+                fixture, member = self.fixture()
+                receiver = AvrComponent(getattr(fixture, dut).tentacle(tentacle).front, "Receiver",
+                                        address=CecAddress(5, used))
+                fixture.bed.components = (receiver,)
+                setting = member.front_physical_address(2, "1.2.0.0", timeout=30)
+                original = fixture.request
+
+                def request(path, data=None, **kwargs):
+                    result = original(path, data, **kwargs)
+                    if path == fixture.settings_path and data is None and fixture.defaults[2] == "1.0.0.0":
+                        result["settings"]["adapters"][2]["effective_front_physical_address"] = None
+                    return result
+
+                fixture.main.request = request
+                if not available:
+                    with self.assertRaises(TimeoutError):
+                        setting.close()
+                    continue
+                setting.close()
+                self.assertIsNone(fixture.main.adapter_settings_operations[-1]["selected_address"])
+                with member.front_physical_address(2, "1.0.0.0") as unchanged:
+                    unchanged.assert_address(detected=None, selected=None)
+                    with self.assertRaisesRegex(AssertionError, "effective_front_physical_address"):
+                        unchanged.assert_address(detected=None, selected="1.0.0.0")
 
     def test_restore_previous_default_keeps_live_observed_address_effective(self):
         fixture, member = self.fixture()

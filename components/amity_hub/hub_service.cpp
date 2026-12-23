@@ -925,7 +925,7 @@ struct HubService::Impl : Adapter {
         uint8_t address()const{return side==system::Side::front?report.front_address:report.back_address;}
         uint16_t physical()const{return side==system::Side::front?report.front_physical_address:0;}
         const system::OwnedNeighborObservation* hears(const WireEnd& other)const{
-            for(const auto& neighbor:report.neighbors)if(neighbor.side==side&&neighbor.logical_address==other.address()&&neighbor.physical_address==other.physical())return &neighbor;
+            for(const auto& neighbor:report.neighbors)if(neighbor.side==side&&neighbor.logical_address==other.address()&&(neighbor.physical_address==other.physical()||other.physical()==0xffff))return &neighbor;
             return nullptr;
         }
         // Two names for one address are two wires.
@@ -941,7 +941,9 @@ struct HubService::Impl : Adapter {
             const auto* here=hears(other);const auto* there=other.hears(*this);
             return here&&there&&(here->amity||there->amity)&&!contradicts(other);
         }
-        bool looks_like(const WireEnd& other)const{return address()==other.address()&&physical()==other.physical();}
+        // Asked only when a third adapter meets both, so hears() has compared
+        // the HDMI inputs. An adapter without one fits any at its address.
+        bool looks_like(const WireEnd& other)const{return address()==other.address();}
         bool is(const WireEnd& other)const{return &report==&other.report&&side==other.side;}
     };
     // Separate wires repeat the same addresses: every TV is address 0, and
@@ -1802,10 +1804,7 @@ void HubService::Adapter::claim_tick(BusSide side) {
         const unsigned count = side == BusSide::Back ? sizeof(back_candidates) : sizeof(front_candidates);
         auto &address = side == BusSide::Back ? back_address : front_address;
         auto &bus = side == BusSide::Back ? back : front;
-        const auto physical = hub.front_physical_address();
-        if (address != 15 || (side == BusSide::Front && physical == 0xffff)) {
-            finish_claim(side); return;
-        }
+        if (address != 15) { finish_claim(side); return; }
         if (discovery.waiting) {
             const auto result = discovery_completion.result.load(std::memory_order_acquire);
             if (result == cec::TxResult::Pending) return;
@@ -1816,7 +1815,7 @@ void HubService::Adapter::claim_tick(BusSide side) {
                 address = candidates[discovery.candidate];
                 bus.set_address(address);
                 hub.vacant(side, address);
-                hub.set_addresses(front_address, back_address, physical);
+                hub.set_addresses(front_address, back_address, hub.front_physical_address());
                 hub.announce(side);
                 discovery.claimed = true;
                 finish_claim(side);

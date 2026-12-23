@@ -7,7 +7,7 @@ from uuid import uuid4
 from .config import current_config
 from .dut import AmityHTTPError, _positive_seconds
 from .membership import AddedAmity, MembershipConflict, _identifier
-from .topology import format_physical_address
+from .topology import format_physical_address, physical_address
 from .trace import event
 
 
@@ -93,7 +93,9 @@ class FrontPhysicalAddress:
 
     Applying and restoring preserve the verified owner boot and scan proofs.
     A save selects the latest stored scanned address when one exists,
-    otherwise the new default. Ordinary scans do not change the selection.
+    otherwise the new default. Ordinary scans do not change a scanned address.
+    The default gives way to the first address that a device behind the adapter
+    reports, and is not used while a device on the Display side has it.
     """
 
     _cleanup_priority = 1
@@ -142,6 +144,15 @@ class FrontPhysicalAddress:
                 or state.get("current_activity") != -1 or state.get("activity_settling") is not False):
             raise MembershipConflict("Adapter settings require the original main to be idle on its proven boot")
 
+    def _without_address(self, row):
+        """Whether the adapter has no address because its default is in use."""
+        dut = getattr(self.member, "candidate", self.main)
+        default = physical_address(row["default_front_physical_address"])
+        return row["observed_front_physical_address"] is None and any(
+            component.dut is dut and component.tentacle == self.tentacle and component.direction == "front"
+            and component.address is not None and component.address.physical == default
+            for component in self.bed.components)
+
     def _snapshot(self, deadline):
         while True:
             self.member._system()
@@ -152,7 +163,7 @@ class FrontPhysicalAddress:
                         or not _counter(body.get("settings_revision"))):
                     raise MembershipConflict("Adapter settings do not match the proven member boot/revision")
                 snapshot, selected = self._validate_snapshot(body)
-                if selected["effective_front_physical_address"] is not None:
+                if selected["effective_front_physical_address"] is not None or self._without_address(selected):
                     return snapshot, selected
                 self._pause(deadline)
                 continue
@@ -255,11 +266,13 @@ class FrontPhysicalAddress:
                             or int(body["settings_revision"]) <= int(pending["revision"])):
                         raise MembershipConflict("The member did not apply exactly the reviewed adapter address")
                     effective = selected.get("effective_front_physical_address")
-                    if selected.get("configured") is not True or effective is None:
+                    if (selected.get("configured") is not True
+                            or effective is None and not self._without_address(selected)):
                         self._pause(deadline)
                         continue
-                    effective = format_physical_address(effective).upper()
-                    if effective != pending["selected_address"]:
+                    if effective is not None:
+                        effective = format_physical_address(effective).upper()
+                    if effective not in (None, pending["selected_address"]):
                         raise MembershipConflict("The selected address did not follow the reviewed scanned address or default")
                     self.member.assert_connected(timeout=self._remaining(deadline))
                     pending["record"].update(member_boot=peer["boot_id"], settings_revision=body["settings_revision"],
@@ -335,7 +348,8 @@ class FrontPhysicalAddress:
                   "address": row["default_front_physical_address"].upper(),
                   "detected_address": row["observed_front_physical_address"].upper()
                   if row["observed_front_physical_address"] is not None else None,
-                  "selected_address": row["effective_front_physical_address"].upper()}
+                  "selected_address": row["effective_front_physical_address"].upper()
+                  if row["effective_front_physical_address"] is not None else None}
         self.main.adapter_settings_operations.append(record)
         event("adapter_settings.address", **record)
         return self

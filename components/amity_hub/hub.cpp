@@ -121,12 +121,16 @@ void Hub::set_addresses(uint8_t front, uint8_t back, uint16_t physical) {
 
 void Hub::announce(BusSide side) {
     const bool front = side == BusSide::Front;
-    if ((front ? front_ : back_) == 15 || (front && physical_ == 0xffff)) return;
+    if ((front ? front_ : back_) == 15) return;
+    // The boot scan can still find an address. Once it has not, others on the
+    // wire must know of this adapter all the same, to tell that they share the
+    // wire's equipment. finish_discovery() then introduces it without one.
+    if (front && physical_ == 0xffff && (discovering_ || address_basis_ == AddressBasis::Unscanned)) return;
     const uint16_t pa = front ? physical_ : 0;
     // Linux announces features first for a CEC 2.0 adapter, then its physical
     // address and vendor. Preserve both payloads and ordering.
     send(side, 15, {0xa6, 6, static_cast<uint8_t>(front ? 0x10 : 0x80), 0, 0});
-    send(side, 15, {0x84, static_cast<uint8_t>(pa >> 8), static_cast<uint8_t>(pa), static_cast<uint8_t>(front ? 4 : 0)});
+    if (pa != 0xffff) send(side, 15, {0x84, static_cast<uint8_t>(pa >> 8), static_cast<uint8_t>(pa), static_cast<uint8_t>(front ? 4 : 0)});
     send(side, 15, {0x87, 0, 0, 0});
 }
 
@@ -134,7 +138,7 @@ bool Hub::update_observation(system::OwnedAdapterSnapshot& report)const {
     bool changed=false;
     const auto assign=[&](auto& previous,const auto& value){if(!(previous==value)){previous=value;changed=true;}};
     assign(report.front_address,front_);assign(report.back_address,back_);assign(report.front_physical_address,physical_);
-    assign(report.ready,front_<15&&back_<15&&physical_!=0xffff);
+    assign(report.ready,front_<15&&back_<15);
     assign(report.audio_status_known,audio_status_known_);assign(report.muted,muted_);assign(report.volume,volume_);
     if(report.devices.size()!=devices_.size()){report.devices.resize(devices_.size());changed=true;}
     for(size_t i=0;i<devices_.size();++i){const auto& device=devices_[i];auto& observation=report.devices[i];
@@ -146,7 +150,8 @@ bool Hub::update_observation(system::OwnedAdapterSnapshot& report)const {
     size_t neighbors=0;
     for(const auto side:{system::Side::front,system::Side::back})for(uint8_t address=0;address<15;++address){
         const auto& neighbor=neighbors_[side==system::Side::front?0:1][address];
-        if(neighbor.physical_address==0xffff||neighbor.name==Neighbor::Name::Other)continue;
+        // An adapter may have no physical address to tell.
+        if(neighbor.name==Neighbor::Name::Other||(neighbor.physical_address==0xffff&&neighbor.name!=Neighbor::Name::Amity))continue;
         if(report.neighbors.size()==neighbors){report.neighbors.emplace_back();changed=true;}
         auto& observation=report.neighbors[neighbors++];
         assign(observation.side,side);assign(observation.logical_address,address);
@@ -297,8 +302,27 @@ void Hub::determine_front_physical_address(uint16_t fallback) {
     // Later discovery observes topology without changing an address chosen
     // from it here. An explicit settings save selects this observation or its
     // new fallback.
+    // finish_discovery() applies the fallback, after the Display side's scan.
     address_basis_ = detected_physical_ ? AddressBasis::Chosen : AddressBasis::Default;
-    physical_ = detected_physical_.value_or(fallback);
+    default_physical_ = fallback;
+    if (detected_physical_) physical_ = *detected_physical_;
+}
+
+// The default is a guess. It is wrong if a device on the Display side has that
+// address: the adapter would pass for a second device there, and whoever sees
+// both on one input drops one. A receiver's own adapters have it on TV input
+// 1. The adapter then tells no address until a device behind it does. Other
+// adapters do not count. They are no equipment, and of several that share a
+// default one can be right.
+bool Hub::apply_default() {
+    if (address_basis_ != AddressBasis::Default) return false;
+    const bool taken = std::any_of(std::begin(neighbors_[0]), std::end(neighbors_[0]), [&](const Neighbor &other) {
+        return other.physical_address == default_physical_ && other.name != Neighbor::Name::Amity;
+    });
+    // A running scan can still find such a device.
+    if (!taken && physical_ == 0xffff && discovering_) return false;
+    const uint16_t selected = taken ? 0xffff : default_physical_;
+    return std::exchange(physical_, selected) != selected;
 }
 
 void Hub::address_changed() {
@@ -338,9 +362,10 @@ void Hub::address_reported(uint8_t from, bool scanned) {
 
 bool Hub::apply_default_front_physical_address(uint16_t fallback) {
     if (address_basis_ == AddressBasis::Unscanned) return false; // Let the pending initial scan choose.
+    default_physical_ = fallback;
     address_basis_ = detected_physical_ ? AddressBasis::Chosen : AddressBasis::Default;
-    const auto selected = detected_physical_.value_or(fallback);
-    return std::exchange(physical_, selected) != selected;
+    if (detected_physical_) return std::exchange(physical_, *detected_physical_) != *detected_physical_;
+    return apply_default();
 }
 
 void Hub::finish_discovery() {
@@ -358,6 +383,8 @@ void Hub::finish_discovery() {
     devices_ = std::move(discovery_);
     discovering_ = false;
     if (const auto nearest = nearest_told(); nearest != 15) address_reported(nearest, true);
+    if (apply_default()) address_changed();
+    else if (physical_ == 0xffff) announce(BusSide::Front);
     if (!rescanned && !reported) return;
     const auto *after = find_device(source);
     if (after && after->physical_address != 0xffff && (reported || !had_source || previous.bus != after->bus ||
@@ -600,6 +627,7 @@ uint8_t Hub::receive(BusSide side, const cec::Frame &frame, ReceiveStep step) {
             audio_status_known_ = true;
         }
     }
+    if (side == BusSide::Front && apply_default()) address_changed();
     if (side == BusSide::Back && frame.source() < 15 && ((op == 0x04 && frame.destination() != 15) || active)) source_thief(frame);
     return pending_resolution_;
 }

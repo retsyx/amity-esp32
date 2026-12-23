@@ -132,6 +132,7 @@ private:
     void source_thief(const cec::Frame&);
     void address_reported(uint8_t from, bool scanned = false);
     uint8_t nearest_told() const;
+    bool apply_default();
     void address_changed();
     uint8_t resume_received();
     void request_audio_status();
@@ -160,6 +161,7 @@ private:
     // stands until restart or an explicit save.
     enum class AddressBasis : uint8_t { Unscanned, Default, Reported, Chosen } address_basis_ = AddressBasis::Unscanned;
     uint8_t reporter_ = 15; // Who told a Reported address.
+    uint16_t default_physical_ = 0xffff;
     bool playing_ = false, owner_audio_held_ = false;
     bool audio_query_pending_ = false;
     uint64_t now_us_ = 0, audio_query_due_ = 0;

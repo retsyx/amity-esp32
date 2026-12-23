@@ -56,8 +56,11 @@ front allocation and announcements wait for this determination. Later rescans
 do not change a reported address. The fallback is temporary: the first address
 that a device behind the adapter reports replaces it, and a device above that
 one still does. Other Amity adapters do not count, as they may report their own
-fallback. This topology inference is a heuristic when the directly attached
-device stays silent.
+fallback. The fallback is applied only after the front bus was scanned too, and
+is not used while a front device other than an adapter has it. The adapter then
+claims a logical address and announces its features and vendor after the scan,
+but reports no physical address and sends no Active Source. This topology
+inference is a heuristic when the directly attached device stays silent.
 
 | Activity/device operation | Expected Python behavior reproduced |
 | --- | --- |
@@ -181,7 +184,8 @@ Validation:
   delayed AVR replies, invalid reports, configured fallback, startup ordering,
   and retaining a reported address until a fresh boot.
   `tests/adapter_address_test.cpp` checks on modelled wires when an address
-  reported later replaces the fallback.
+  reported later replaces the fallback, and what an adapter does whose
+  fallback belongs to a front device.
 - `tests/cec_hub_commit_test.cpp` holds completions pending while admitting
   Volume Up and Right, releases Right independently, and verifies volume
   continues. It also covers per-key failures, consumed final-release cleanup,
