@@ -76,6 +76,10 @@ if(NOT AMITY_RESTART_PAIR_USE OR NOT AMITY_RESTART_PAIR_DEFAULT)
     message(FATAL_ERROR "NimBLE's BLE_RESTART_PAIR option changed; review how a lost remote key is refused")
 endif()
 target_compile_definitions(${AMITY_BT_LIB} PUBLIC MYNEWT_VAL_BLE_RESTART_PAIR=0)
+# Amity pairs with remotes; no device pairs with Amity. Matter setup and Add Amity
+# do not pair, so NimBLE refuses such requests from its start. An existing
+# sdkconfig would keep the option's old value.
+target_compile_definitions(${AMITY_BT_LIB} PUBLIC MYNEWT_VAL_BLE_SM_LVL=1)
 
 # Check public record layouts only when the ELF or the checker changes.
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/firmware-layouts.json

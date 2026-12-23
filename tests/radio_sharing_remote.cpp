@@ -201,6 +201,7 @@ int ble_store_read_peer_sec(const ble_store_key_sec *key, ble_store_value_sec *v
     }
     return BLE_HS_ENOENT;
 }
+int ble_store_iterate(int, ble_store_iterator_fn *, void *) { return 0; }
 
 int ble_gattc_disc_all_svcs(uint16_t, ble_gatt_disc_svc_fn *, void *) { unexpected("ble_gattc_disc_all_svcs"); }
 int ble_gattc_disc_all_chrs(uint16_t, uint16_t, uint16_t, ble_gatt_chr_fn *, void *) {

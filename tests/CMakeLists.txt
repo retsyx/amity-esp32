@@ -29,10 +29,10 @@ get_filename_component(ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(T "${ROOT}/tests")
 set(C "${ROOT}/components")
 set(HAP "${ROOT}/third_party/esp-homekit-sdk/components")
-# NimBLE answers a lost key as the firmware's build makes it. Tests that build
-# ble_remote.cpp take the option from there.
-file(STRINGS "${ROOT}/CMakeLists.txt" ble_restart_pair REGEX "MYNEWT_VAL_BLE_RESTART_PAIR=")
-string(REGEX MATCH "MYNEWT_VAL_BLE_RESTART_PAIR=[0-9]" ble_restart_pair "${ble_restart_pair}")
+# NimBLE answers a lost key, and a device that asks to pair, as the firmware's
+# build makes it. Tests that build ble_remote.cpp take the options from there.
+file(STRINGS "${ROOT}/CMakeLists.txt" nimble_options REGEX "MYNEWT_VAL_BLE_[A-Z_]+=[0-9]")
+list(TRANSFORM nimble_options REPLACE ".*(MYNEWT_VAL_BLE_[A-Z_]+=[0-9]).*" "\\1")
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

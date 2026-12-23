@@ -51,8 +51,13 @@ Device devices[2] = {{{BLE_ADDR_PUBLIC, {1, 2, 3, 4, 5, 6}}, false, false, false
 ble_addr_t &peer = devices[0].address;
 bool &host_bond = devices[0].host_bond;
 bool &controller_irk = devices[0].controller_irk;
-// Another workflow's bond. Pairing and Unpair never remove it.
-constexpr ble_addr_t bystander{BLE_ADDR_PUBLIC, {9, 9, 9, 9, 9, 9}};
+// A stored key of no saved remote, such as one that an earlier firmware let
+// another device store. Pairing removes one only to make room.
+struct Leftover {
+    ble_addr_t address;
+    bool ours; // Amity's half of the key is there as well as the device's.
+};
+std::vector<Leftover> leftovers;
 int64_t now;
 // The clock moves this far once the next reading has been taken, as if the
 // worker were preempted there.
@@ -118,9 +123,41 @@ int device_of(const ble_addr_t &address) {
     for (int i = 0; i < 2; ++i) if (same(devices[i].address, address)) return i;
     return -1;
 }
-// Bond removal only ever targets a test remote, never another workflow's bond.
+// NimBLE's key store holds the test remotes' keys and then the leftover ones.
+std::vector<ble_addr_t> key_store(int type = BLE_STORE_OBJ_TYPE_PEER_SEC) {
+    std::vector<ble_addr_t> peers;
+    for (const auto &device : devices) if (device.host_bond) peers.push_back(device.address);
+    for (const auto &leftover : leftovers)
+        if (type == BLE_STORE_OBJ_TYPE_PEER_SEC || leftover.ours) peers.push_back(leftover.address);
+    return peers;
+}
+bool store_full() { return key_store().size() >= MYNEWT_VAL(BLE_STORE_MAX_BONDS); }
+void forget_key(const ble_addr_t &address) {
+    const int device = device_of(address);
+    if (device >= 0) devices[device].host_bond = false;
+    else leftovers.erase(std::remove_if(leftovers.begin(), leftovers.end(), [&](const Leftover &leftover) {
+        return same(leftover.address, address);
+    }), leftovers.end());
+}
+// The handler that Matter sets. It unpairs the oldest peer.
+int matter_store_status(ble_store_status_event *event, void *) {
+    if (event->event_code == BLE_STORE_EVENT_OVERFLOW) forget_key(key_store().front());
+    return 0;
+}
+int store_status(int code) {
+    ble_store_status_event event{code};
+    return ble_hs_cfg.store_status_cb(&event, nullptr);
+}
+// A pairing ends and NimBLE stores its key. In a full store it first asks for room.
+void store_key(Device &device) {
+    while (!device.host_bond && store_full()) if (store_status(BLE_STORE_EVENT_OVERFLOW)) return;
+    ++stored_keys;
+    device.host_bond = true;
+    device.controller_irk = MYNEWT_VAL(BLE_HS_PVCY);
+    device.forgot_bond = false;
+}
+// Bond removal only ever targets a test remote, or a leftover key in a full store.
 Device &bonded_device(const ble_addr_t &address) {
-    assert(!same(address, bystander));
     const int device = device_of(address);
     assert(device >= 0);
     return devices[device];
@@ -153,7 +190,7 @@ void end_encryption(int64_t due) {
     const int failure = refused && !pairs ? BLE_HS_HCI_ERR(BLE_ERR_PINKEY_MISSING) : encryption_fails ? BLE_HS_EAUTHEN : 0;
     if (!failure) {
         link.descriptor.sec_state.encrypted = true;
-        if (pairs) { ++stored_keys; device.host_bond = true; device.forgot_bond = false; }
+        if (pairs) store_key(device);
     }
     if (!ended.reported) return;
     ble_gap_event event{};
@@ -618,10 +655,10 @@ int ble_gap_security_initiate(uint16_t handle) {
         entry->callback(&event, entry->token);
         return 0;
     }
-    if (!device.host_bond || device.forgot_bond) ++fake::stored_keys;
-    device.host_bond = true;
-    device.controller_irk = MYNEWT_VAL(BLE_HS_PVCY);
-    device.forgot_bond = false;
+    if (!device.host_bond || device.forgot_bond) {
+        if (fake::store_full()) if (const int err = fake::store_status(BLE_STORE_EVENT_FULL)) return err;
+        fake::store_key(device);
+    }
     entry->descriptor.sec_state.encrypted = true;
     if (fake::stop_during_security) {
         // Stop arrives from the web task while the worker waits for bonding.
@@ -640,6 +677,10 @@ int ble_hs_pvcy_remove_entry(uint8_t type, const uint8_t *address) {
     assert(!fake::connecting && !fake::scanning);
     ble_addr_t peer{}; peer.type = type & 1; memcpy(peer.val, address, sizeof(peer.val));
     fake::privacy_removals.push_back(peer);
+    if (fake::device_of(peer) < 0) {
+        assert(fake::store_full());
+        return fake::privacy_remove_error;
+    }
     auto &device = fake::bonded_device(peer);
     assert(peer.type == (device.address.type & 1));
     if (fake::privacy_remove_error) return fake::privacy_remove_error;
@@ -649,6 +690,11 @@ int ble_hs_pvcy_remove_entry(uint8_t type, const uint8_t *address) {
 }
 int ble_store_util_delete_peer(const ble_addr_t *peer) {
     ++fake::removed_bonds; fake::bond_removals.push_back(*peer);
+    if (fake::device_of(*peer) < 0) {
+        assert(fake::store_full());
+        if (!fake::bond_delete_error) fake::forget_key(*peer);
+        return fake::bond_delete_error;
+    }
     auto &device = fake::bonded_device(*peer);
     assert(peer->type == (device.address.type & 1));
     if (!fake::bond_delete_error) device.host_bond = false;
@@ -661,6 +707,15 @@ int ble_store_read_peer_sec(const ble_store_key_sec *key, ble_store_value_sec *v
     *value = {};
     value->peer_addr = key->peer_addr;
     value->ltk_present = 1;
+    return 0;
+}
+int ble_store_iterate(int type, ble_store_iterator_fn *callback, void *cookie) {
+    for (const auto &peer : fake::key_store(type)) {
+        ble_store_value value{};
+        value.sec.peer_addr = peer;
+        value.sec.ltk_present = 1;
+        if (callback(type, &value, cookie)) break;
+    }
     return 0;
 }
 int ble_att_set_preferred_mtu(uint16_t) { return 0; }
@@ -750,7 +805,7 @@ int main(int argc, char **argv) {
     const bool two = scenario == "two-remotes" || scenario == "unpair-one-keeps-other" ||
         scenario == "unpair-first-order" || scenario == "unpair-beside-sleeping" || scenario == "pairing-full" ||
         scenario == "remote-backoff" || scenario.rfind("key-refused-beside-other", 0) == 0 ||
-        scenario == "key-gone";
+        scenario == "key-gone" || scenario == "key-store-full-pair-again";
     if (scenario == "pairing-resolved-random-error") fake::peer.type = 1;
     if (two) fake::save({{0, "First remote"}, {1, "Second remote"}});
     else if (scenario == "restart-order") fake::save({{1, "Second remote"}, {0, "First remote"}});
@@ -762,6 +817,7 @@ int main(int argc, char **argv) {
         fake::nvs["layout"] = {1};
         fake::host_bond = fake::controller_irk = fake::devices[0].forgot_bond = true;
     }
+    ble_hs_cfg.store_status_cb = fake::matter_store_status;
     assert(ble_remote_start(nullptr, nullptr) == ESP_OK);
 
     if(scenario=="pairing-disconnected-before-security") {
@@ -1893,6 +1949,79 @@ int main(int argc, char **argv) {
         fake::advertise();
         fake::run_steps(1);
         assert(fake::remote().connected && !fake::remote().last_error && fake::stored_keys == 1);
+    } else if (scenario == "key-store-full" || scenario == "key-store-full-half-keys") {
+        // Another remote is paired while the key store is full. A key that no
+        // saved remote needs makes room, and the saved remote keeps its own.
+        const bool ours = scenario == "key-store-full";
+        for (uint8_t i = 1; i <= 3; ++i) fake::leftovers.push_back({{1, {i, 9, 9, 9, 9, 0xc9}}, ours});
+        const auto kept = std::vector<ble_addr_t>{fake::leftovers[1].address, fake::leftovers[2].address};
+        fake::run_steps(1);
+        fake::immediate_connect = true;
+        assert(ble_remote_start_pairing(20) == ESP_OK);
+        fake::run_steps(1);
+        assert(!fake::removed_bonds); // Not while the host still listens for the saved remote.
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        assert(fake::scanning && fake::removed_bonds == 1 && fake::host_bond);
+        fake::advertise(1);
+        fake::run_steps(1);
+        assert(fake::status().count == 2 && fake::is(fake::remote(1), 1) && fake::remote(1).connected);
+        assert(fake::saved_device(0) && fake::saved_device(1) && fake::stored_keys == 1);
+        assert(fake::host_bond && fake::controller_irk && fake::devices[1].host_bond && fake::removed_bonds == 1);
+        assert(fake::leftovers.size() == 2 && fake::same(fake::leftovers[0].address, kept[0]) &&
+               fake::same(fake::leftovers[1].address, kept[1]));
+        fake::complete_connect(0, 0);
+        fake::run_steps(1);
+        assert(fake::remote(0).connected && !fake::remote(0).last_error && fake::stored_keys == 1);
+    } else if (scenario == "key-store-full-pair-again") {
+        // One of two saved remotes lost its key. Unpair and Pair bring it back,
+        // even if other keys fill the store.
+        fake::devices[1].host_bond = fake::devices[1].controller_irk = false;
+        for (uint8_t i = 1; i <= 3; ++i) fake::leftovers.push_back({{1, {i, 9, 9, 9, 9, 0xc9}}, true});
+        fake::run_steps(1);
+        assert(fake::remote(1).last_error == BLE_REMOTE_KEY_MISSING && fake::store_full());
+        assert(fake::unpair(1) == ESP_OK);
+        fake::run_steps(1);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(2);
+        assert(fake::status().count == 1 && !fake::status().last_error && fake::leftovers.size() == 3);
+        fake::immediate_connect = true;
+        assert(ble_remote_start_pairing(20) == ESP_OK);
+        fake::run_steps(1);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        assert(fake::scanning);
+        fake::advertise(1);
+        fake::run_steps(1);
+        assert(fake::status().count == 2 && fake::remote(1).connected && !fake::remote(1).last_error);
+        assert(fake::host_bond && fake::devices[1].host_bond && fake::stored_keys == 1 && fake::leftovers.size() == 2);
+    } else if (scenario == "key-store-full-error") {
+        // The place could not be freed. Pair says so and leaves every key; the next one tries again.
+        for (uint8_t i = 1; i <= 3; ++i) fake::leftovers.push_back({{1, {i, 9, 9, 9, 9, 0xc9}}, true});
+        fake::bond_delete_error = BLE_HS_ENOENT + 1;
+        assert(ble_remote_start_pairing(20) == ESP_OK);
+        fake::run_steps(1);
+        assert(!fake::scans && !fake::status().pairing && fake::status().last_error == fake::bond_delete_error);
+        assert(fake::store_full() && fake::host_bond);
+        fake::bond_delete_error = 0;
+        assert(ble_remote_start_pairing(20) == ESP_OK);
+        fake::run_steps(1);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        assert(fake::scanning && fake::leftovers.size() == 2 && fake::host_bond);
+    } else if (scenario == "key-store-fills") {
+        // With a free place, pairing removes no key. If the store then has none
+        // left after all, the new remote is refused and the saved one stays.
+        for (uint8_t i = 1; i <= 2; ++i) fake::leftovers.push_back({{1, {i, 9, 9, 9, 9, 0xc9}}, true});
+        fake::immediate_connect = true;
+        fake::start_search();
+        assert(!fake::removed_bonds && fake::leftovers.size() == 2);
+        fake::leftovers.push_back({{1, {3, 9, 9, 9, 9, 0xc9}}, true});
+        fake::advertise(1);
+        fake::run_steps(1);
+        assert(fake::security_calls == 1 && fake::status().last_error == BLE_HS_EAUTHEN && !fake::stored_keys);
+        assert(fake::host_bond && fake::leftovers.size() == 3 && !fake::devices[1].host_bond);
+        assert(fake::status().count == 1 && fake::saved_device(0) && !fake::saved_device(1));
     } else if (scenario == "key-gone-while-listening") {
         // The key goes while the remote is already listened for.
         fake::run_steps(1);

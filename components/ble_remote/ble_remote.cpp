@@ -46,8 +46,9 @@ int ble_hs_pvcy_remove_entry(uint8_t addr_type, const uint8_t *addr);
 #endif
 static_assert(ble::not_connected == BLE_HS_ENOTCONN && ble::hci_error_base == BLE_HS_ERR_HCI_BASE,
               "The pairing policy reads NimBLE host results");
-// The top CMakeLists.txt sets this option for NimBLE.
+// The top CMakeLists.txt sets these options for NimBLE.
 static_assert(!MYNEWT_VAL(BLE_RESTART_PAIR), "NimBLE must not replace a saved remote's bond on its own");
+static_assert(MYNEWT_VAL(BLE_SM_LVL) == 1, "NimBLE must refuse devices that ask to pair with Amity");
 static_assert(BLE_REMOTE_KEY_MISSING == BLE_HS_HCI_ERR(BLE_ERR_PINKEY_MISSING), "The status names NimBLE's error");
 
 
@@ -441,6 +442,34 @@ int remove_peer(ble_addr_t address) {
 void add_stale_bond(const ble_addr_t &address) {
     for (const auto &stale : stale_bonds) if (same_address(stale, address)) return;
     stale_bonds.push_back(address);
+}
+
+int add_peer(int, ble_store_value *value, void *peers) {
+    static_cast<std::vector<ble_addr_t> *>(peers)->push_back(value->sec.peer_addr);
+    return 0;
+}
+
+// Caller holds the remote mutex, with no GAP procedure running. Keeps a place
+// in NimBLE's key store free for the remote about to be paired. Only paired
+// remotes need their keys, so any other key can go.
+int make_key_room() {
+    for (const int type : {BLE_STORE_OBJ_TYPE_OUR_SEC, BLE_STORE_OBJ_TYPE_PEER_SEC}) {
+        std::vector<ble_addr_t> peers;
+        int err = ble_store_iterate(type, add_peer, &peers);
+        if (!err && peers.size() >= MYNEWT_VAL(BLE_STORE_MAX_BONDS)) {
+            const auto unused = std::find_if(peers.begin(), peers.end(), [](const ble_addr_t &peer) { return !find_remote(peer); });
+            if (unused != peers.end()) err = remove_peer(*unused);
+        }
+        if (err) return err;
+    }
+    return 0;
+}
+
+// NimBLE asks for room when a record does not fit in its store. Matter's
+// handler unpairs the oldest peer, which can be a paired remote. Refuse the
+// record instead. A warning that the store is full does not stop a pairing.
+int on_store_status(ble_store_status_event *event, void *) {
+    return event->event_code == BLE_STORE_EVENT_FULL ? 0 : BLE_HS_ESTORE_CAP;
 }
 
 // Each procedure has a generation token. Delayed callbacks after timeout or
@@ -1389,6 +1418,7 @@ int retry_bond_cleanup() {
         if (!find_remote(stale_bonds.back())) err = remove_peer(stale_bonds.back());
         if (!err) stale_bonds.pop_back();
     }
+    if (!err) err = make_key_room();
     if (!err && remotes_unsaved) {
         err = persist_remotes();
         if (!err) remotes_unsaved = false;
@@ -1790,6 +1820,7 @@ extern "C" esp_err_t ble_remote_start(ble_remote_key_callback_t callback, void *
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.store_status_cb = on_store_status;
     return xTaskCreate(worker, "ble_remote", 6144, nullptr, 4, nullptr) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
 

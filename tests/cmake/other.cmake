@@ -164,7 +164,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
     amity_test(ble_transport_test
         SOURCES ${ble_transport_sources}
         INCLUDES "${T}/ble_transport_fakes" "${C}/ble_remote/include"
-        DEFINES ${ble_restart_pair}
+        DEFINES ${nimble_options}
         SCENARIOS unpair-privacy unpair-privacy-cancel unpair-privacy-error unpair-privacy-connected
             pairing-cleanup-privacy pairing-cleanup-privacy-error pairing-disconnected-privacy
             pairing-disconnected-before-security pairing-resolved-identity-error pairing-resolved-random-error
@@ -173,6 +173,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             pairing-retry-late-remote pairing-retry-connect-timeout pairing-retry-setup-failure
             pairing-retry-cleanup-failure
             key-refused key-refused-then-other-error key-refused-beside-other key-refused-unpair-pair key-gone
+            key-store-full key-store-full-half-keys key-store-full-pair-again key-store-full-error key-store-fills
             key-gone-while-listening key-refused-asks-first key-refused-beside-other-asks-first
             pairing-key-refused-early pairing-key-refused-late pairing-stale-result-late
             absence success unpair unpair-delete-error unpair-storage-error
@@ -187,7 +188,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
     amity_test(ble_transport_no_privacy_test
         SOURCES ${ble_transport_sources}
         INCLUDES "${T}/ble_transport_fakes" "${C}/ble_remote/include"
-        DEFINES ${ble_restart_pair} MYNEWT_VAL_BLE_HS_PVCY=0
+        DEFINES ${nimble_options} MYNEWT_VAL_BLE_HS_PVCY=0
         SCENARIOS unpair-no-privacy)
 
     # Release tooling

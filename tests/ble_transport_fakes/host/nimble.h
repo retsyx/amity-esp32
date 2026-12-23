@@ -15,6 +15,10 @@
 #ifndef MYNEWT_VAL_BLE_RESTART_PAIR
 #define MYNEWT_VAL_BLE_RESTART_PAIR 1
 #endif
+#ifndef MYNEWT_VAL_BLE_SM_LVL
+#define MYNEWT_VAL_BLE_SM_LVL 0
+#endif
+#define MYNEWT_VAL_BLE_STORE_MAX_BONDS 4
 #define MYNEWT_VAL(name) MYNEWT_VAL_ ## name
 #include <stdint.h>
 #include <stddef.h>
@@ -32,6 +36,7 @@
 #define BLE_HS_EBUSY 15
 #define BLE_HS_ENOENT 16
 #define BLE_HS_EAUTHEN 23
+#define BLE_HS_ESTORE_CAP 27
 #define BLE_HS_EPREEMPTED 29
 #define BLE_HS_ERR_ATT_BASE 0x100
 #define BLE_HS_ATT_ERR(code) (BLE_HS_ERR_ATT_BASE + (code))
@@ -93,6 +98,14 @@ struct ble_gatt_attr { uint16_t handle, offset; struct os_mbuf *om; };
 #define OS_MBUF_PKTLEN(om) ((om)->length)
 struct ble_store_key_sec { ble_addr_t peer_addr; uint8_t idx; };
 struct ble_store_value_sec { ble_addr_t peer_addr; uint8_t ltk_present; };
+#define BLE_STORE_OBJ_TYPE_OUR_SEC 1
+#define BLE_STORE_OBJ_TYPE_PEER_SEC 2
+#define BLE_STORE_EVENT_OVERFLOW 1
+#define BLE_STORE_EVENT_FULL 2
+union ble_store_value { struct ble_store_value_sec sec; };
+struct ble_store_status_event { int event_code; };
+typedef int ble_store_status_fn(struct ble_store_status_event *, void *);
+typedef int ble_store_iterator_fn(int, union ble_store_value *, void *);
 struct ble_gap_conn_desc {
     uint16_t conn_handle;
     ble_addr_t peer_id_addr;
@@ -130,6 +143,7 @@ struct ble_hs_adv_fields {
 };
 struct ble_hs_cfg {
     uint8_t sm_io_cap, sm_mitm, sm_bonding, sm_sc, sm_our_key_dist, sm_their_key_dist;
+    ble_store_status_fn *store_status_cb;
 };
 extern struct ble_hs_cfg ble_hs_cfg;
 typedef int ble_gap_event_fn(struct ble_gap_event *, void *);
@@ -156,6 +170,7 @@ int ble_gap_wl_set(const ble_addr_t *, uint8_t);
 int ble_gap_security_initiate(uint16_t);
 int ble_store_util_delete_peer(const ble_addr_t *);
 int ble_store_read_peer_sec(const struct ble_store_key_sec *, struct ble_store_value_sec *);
+int ble_store_iterate(int, ble_store_iterator_fn *, void *);
 int ble_att_set_preferred_mtu(uint16_t);
 int ble_gattc_disc_all_svcs(uint16_t, ble_gatt_disc_svc_fn *, void *);
 int ble_gattc_disc_all_chrs(uint16_t, uint16_t, uint16_t, ble_gatt_chr_fn *, void *);
