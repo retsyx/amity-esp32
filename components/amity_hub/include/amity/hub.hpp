@@ -65,6 +65,9 @@ public:
     virtual bool send(BusSide side, uint8_t destination, const uint8_t *data, size_t size) = 0;
     // A failed recipient lookup must not enumerate the other isolated wire.
     virtual bool request_scan(BusSide) { return false; }
+    // A scan still has to find an address for this adapter on that side. Until
+    // then nothing can be sent there.
+    virtual bool awaits_address(BusSide) const { return false; }
     virtual bool activity_step_pending() const { return false; }
     // Fence queued wire work before an endpoint can identify another appliance.
     virtual void invalidate_binding(BusSide, uint8_t) {}

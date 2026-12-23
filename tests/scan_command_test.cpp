@@ -7,12 +7,17 @@ using namespace joined;
 constexpr int off=-1,watch=0;
 
 static Device& tv(){return lines[0].devices[0];}
+static void tv_speaks(){
+    auto& port=*tv().port;port.queue.push_back({cec::Frame{{0x0f,0x84,0,0,0},5},4,{},nullptr});
+    if(port.service_at<0)port.service_at=fixture_time;
+}
 // The activity knows the TV by its saved name.
-static std::unique_ptr<Theater> room(const char* saved,unsigned seed=1){
+static std::unique_ptr<Theater> room(const char* saved,unsigned seed=1,bool speaks=false){
     std::vector<Line> wired(2);
     wired[0].gpios={1};wired[0].devices={{"BRAVIA",0,0,0},{"Soundbar",5,0x1000,5}};
     wired[1].gpios={2};wired[1].devices={{"Player",4,0x2000,4}};
     auto t=std::make_unique<Theater>(std::move(wired),seed);t->add_main({{1,2}});
+    if(speaks){tv_speaks();t->run_ms(300);} // While Amity starts, before it has its activities.
     t->configure({{"Watch","tv","player","","",0}},{{"tv",t->main->name(0,m::Side::front,saved)},{"player",t->main->name(0,m::Side::back,"Player")}});
     return t;
 }
@@ -37,6 +42,36 @@ static void at_any_moment(int activity){
 }
 static void start(){at_any_moment(watch);}
 static void standby(){at_any_moment(off);}
+
+// The user is faster than the first scan after power-on. If the TV has said
+// something by then, for itself or because another Amity asked, it is known
+// before the adapter has an address to talk to it.
+static void before_the_first_scan_ends(){
+    for(const bool named:{true,false})for(const bool heard:{true,false}){
+        int delay=0;bool scanning=true;
+        for(;scanning;delay+=250){
+            const auto t=room(named?"BRAVIA":"TV",1,heard);tv().answers_name=named;
+            t->run_ms(50+delay);scanning=t->scanning();
+            latest_task=t->main->task;CHECK(t->main->hub.request_activity(watch)==ESP_OK);
+            t->run_ms(25000);
+            if(!tv().on||!lines[1].devices[0].on)std::printf("named=%d heard=%d delay=%d TV=%d player=%d\n",named,heard,delay,tv().on,lines[1].devices[0].on);
+            CHECK(tv().on&&lines[1].devices[0].on);
+        }
+        CHECK(delay>=5000);
+    }
+}
+
+// Other devices have all addresses that the adapter could take on the TV's wire.
+// It cannot turn the TV on, but the rest of the activity starts.
+static void no_address_left(){
+    std::vector<Line> wired(2);wired[0].gpios={1};wired[0].devices={{"TV",0,0,0}};
+    for(const uint8_t address:{4,8,11,12,13})wired[0].devices.push_back({"P"+std::to_string(address),address,static_cast<uint16_t>(address<<12),4});
+    wired[1].gpios={2};wired[1].devices={{"Player",4,0x2000,4}};
+    Theater t(std::move(wired));t.add_main({{1,2}});
+    t.configure({{"Watch","tv","player","","",0}},{{"tv",t.main->name(0,m::Side::front,"TV")},{"player",t.main->name(0,m::Side::back,"Player")}});
+    t.boot();CHECK(address_of(1)==15);tv_speaks();t.run_ms(500);
+    t.select(watch);CHECK(!tv().on&&lines[1].devices[0].on);
+}
 
 // The longest pause between two Volume Up presses from now on.
 static int64_t longest_pause(int64_t since){
@@ -71,5 +106,5 @@ static void another_tv(){
 }
 
 int main(int argc,char** argv){
-    return amity_test::run(argc,argv,{{"start",start},{"off",standby},{"held-volume",held_volume},{"another-tv",another_tv}});
+    return amity_test::run(argc,argv,{{"start",start},{"off",standby},{"before-the-first-scan-ends",before_the_first_scan_ends},{"no-address-left",no_address_left},{"held-volume",held_volume},{"another-tv",another_tv}});
 }

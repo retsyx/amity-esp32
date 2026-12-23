@@ -201,7 +201,12 @@ Device *Hub::find_device(const std::string &name, std::optional<BusSide> side) {
        name.size()>42&&name[41]==':'&&name.rfind("@foreign:",0)==0)return nullptr;
     if (!side && owner_source_side_ && name == current().source) side = owner_source_side_;
     if (!side && owner_audio_side_ && name == current().audio) side = owner_audio_side_;
-    for (auto& device : devices_) if (device.name == name && (!side || device.bus == *side)) return &device;
+    for (auto& device : devices_) if (device.name == name && (!side || device.bus == *side)) {
+        // It can have said something before this adapter can talk to it.
+        if (!transport_.awaits_address(device.bus)) return &device;
+        pending_resolution_ |= device.bus == BusSide::Front ? 1 : 2;
+        return nullptr;
+    }
     const auto requested_side = side.value_or(lookup_side(name));
     if (transport_.request_scan(requested_side)) pending_resolution_ |= requested_side == BusSide::Front ? 1 : 2;
     return nullptr;

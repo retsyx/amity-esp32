@@ -92,6 +92,7 @@ struct HubService::Adapter : Transport {
     uint8_t pending_scan_sides() const;
     bool request_lookup_scan(BusSide side);
     bool request_scan(BusSide side) override;
+    bool awaits_address(BusSide side) const override;
     void path_stolen() override;
     bool decides_activity() const override;
     bool follows_main() const override;
@@ -1761,6 +1762,9 @@ bool HubService::Adapter::request_lookup_scan(BusSide side) {
         return true;
     }
 bool HubService::Adapter::request_scan(BusSide side) { return request_lookup_scan(side); }
+bool HubService::Adapter::awaits_address(BusSide side) const {
+        return (side == BusSide::Front ? front_address : back_address) == 15 && (pending_scan_sides() & scan_side(side));
+    }
 void HubService::Adapter::path_stolen() { owner.activity_hub.path_stolen(); }
 bool HubService::Adapter::decides_activity() const { return owner.local_coordinator.load(); }
 bool HubService::Adapter::follows_main() const {
