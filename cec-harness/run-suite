@@ -135,6 +135,8 @@ if ! run_stage flash cec-harness/flash-duts "$results/amity-partition.bin"; then
     note "done; flashing failed, no tests run"
     exit 1
 fi
+# The boards time the hold themselves, so they must have started before it.
+sleep 8
 run_stage reset-bench reset_bench || recover reset-bench
 run_test enrollment --test enrollment || recover enrollment
 run_test ble-keyboard --test ble_keyboard || recover ble-keyboard
