@@ -1049,6 +1049,10 @@ for example with ordinary equipment traffic placed by `theater.OnCommand`.
 `theater.TheaterWatch` judges one user action by every DUT command on all wires
 of the theater, so a Standby which a later power-on repaired still fails.
 
+`test_shared_wire` needs only the main; `test_shared_wire_consortium` adds
+`amity-dut-2`. Select `--test shared_wire` for both; they also run in
+`--test all`.
+
 ## Source theft before the AVR
 
 The isolated-source case in `functional_tests/source_theft.py` adds
