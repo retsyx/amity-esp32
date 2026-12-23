@@ -281,29 +281,29 @@
       "id": "setup-press-on-member",
       "check": "a press never opens Matter setup on a member",
       "file": "main/main.cpp",
-      "find": "if(group.member)return;\n    amity_matter_status_t",
-      "replace": "amity_matter_status_t"
+      "find": "if(group.member)return;\n    const auto config",
+      "replace": "const auto config"
     },
     {
       "id": "setup-press-ignores-fabrics",
       "check": "a press opens no setup while a home is paired",
       "file": "main/main.cpp",
-      "find": "amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0)\n        amity_matter_open_commissioning(300);",
-      "replace": "amity_matter_get_status(&matter)==ESP_OK)\n        amity_matter_open_commissioning(300);"
+      "find": "return amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0;",
+      "replace": "return amity_matter_get_status(&matter)==ESP_OK;"
     },
     {
       "id": "setup-matter-one-fabric",
       "check": "a board with a fabric does not offer Matter setup",
       "file": "main/main.cpp",
-      "find": "amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0)",
-      "replace": "amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count<=1)"
+      "find": "return amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0;",
+      "replace": "return amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count<=1;"
     },
     {
       "id": "setup-matter-window-length",
       "check": "Matter setup opens a 300 s window",
       "file": "main/main.cpp",
-      "find": "amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0)\n        amity_matter_open_commissioning(300);",
-      "replace": "amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0)\n        amity_matter_open_commissioning(301);"
+      "find": "no_matter_pairing())amity_matter_open_commissioning(300);",
+      "replace": "no_matter_pairing())amity_matter_open_commissioning(301);"
     },
     {
       "id": "await-without-address",

@@ -224,20 +224,25 @@ bool station_has_address() {
     auto* station=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");esp_netif_ip_info_t address{};
     return station&&esp_netif_is_netif_up(station)&&esp_netif_get_ip_info(station,&address)==ESP_OK&&address.ip.addr;
 }
+// Opening Matter setup needs most of the setup button task's stack. Keep the
+// status buffer, over 1 KiB, in a frame that is gone by then.
+[[gnu::noinline]] bool no_matter_pairing() {
+    amity_matter_status_t matter{};
+    return amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0;
+}
 // A short press opens Matter setup on a board that waits for its first setup.
 // A main opens it from its admin page, or with a press while it has no address
 // and so no page: a first home can then give it another network. A paired remote
 // only keeps setup from opening by itself.
-// Keep the full Matter fabric/status buffer and activity snapshot off the Add
-// gesture's stack, including when the compiler optimizes these one-call helpers.
+// Keep the activity snapshot off the Add gesture's stack, including when the
+// compiler optimizes this one-call helper.
 [[gnu::noinline]] void setup_matter(const amity::consortium::RuntimeStatus &group) {
     if(group.member)return;
-    amity_matter_status_t matter{};const auto config=hub.active_configuration();
+    const auto config=hub.active_configuration();
     const bool configured=config?(!config->activities.empty()||!config->components.empty()):!hub.snapshot().activities.empty();
     const bool first_setup=amity::consortium::runtime_original_setup_eligible()&&!group.coordinator&&!configured;
     const bool unreachable_main=group.coordinator&&group.authority_ready&&!station_has_address();
-    if((first_setup||unreachable_main)&&amity_matter_get_status(&matter)==ESP_OK&&matter.fabric_count==0)
-        amity_matter_open_commissioning(300);
+    if((first_setup||unreachable_main)&&no_matter_pairing())amity_matter_open_commissioning(300);
 }
 void setup_button(bool consortium_setup,void*) {
     if(!system_services::firmware_ready())return;
