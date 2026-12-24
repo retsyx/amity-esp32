@@ -217,19 +217,34 @@ class _Session:
             values = await self._read([chars[name] for name in ("active", "current_input", "speaker_active")])
             return {"active": values[chars["active"]] == 1, "current_input": values[chars["current_input"]],
                     "speaker_active": values[chars["speaker_active"]] == 1}
+        if operation == "power_on_input":
+            values = [("active", 1), ("current_input", arguments["value"])]
+            if arguments["input_first"]:
+                values.reverse()
+            statuses = await self._write(self.pairing, [(chars[name], value) for name, value in values])
+            return {name: status for (name, _), status in zip(values, statuses)}
         names = {"select_input": "current_input", "send_key": "key", "power": "active",
                  "mute": "mute", "volume": "volume"}
         location = chars[names[operation]]
         sender = self.pairing.device(arguments["device"]) if "device" in arguments else self.pairing
-        result = await sender.put_characteristics([(*location, arguments["value"])])
-        if not isinstance(result, dict) or any(key != location for key in result):
-            raise HomeKitError("HomeKit returned a result for an unrelated characteristic")
-        if location in result and (not isinstance(result[location], dict) or "status" not in result[location]):
-            raise HomeKitError("HomeKit omitted a characteristic result status")
-        status = result.get(location, {}).get("status", 0)
-        if type(status) is not int:
-            raise HomeKitError("HomeKit returned an invalid characteristic status")
+        status, = await self._write(sender, [(location, arguments["value"])])
         return status
+
+    async def _write(self, sender, values):
+        """Send every value in one request, in this order, and return their statuses."""
+        result = await sender.put_characteristics([(*location, value) for location, value in values])
+        locations = [location for location, _ in values]
+        if not isinstance(result, dict) or any(key not in locations for key in result):
+            raise HomeKitError("HomeKit returned a result for an unrelated characteristic")
+        statuses = []
+        for location in locations:
+            if location in result and (not isinstance(result[location], dict) or "status" not in result[location]):
+                raise HomeKitError("HomeKit omitted a characteristic result status")
+            status = result.get(location, {}).get("status", 0)
+            if type(status) is not int:
+                raise HomeKitError("HomeKit returned an invalid characteristic status")
+            statuses.append(status)
+        return statuses
 
     async def close(self):
         pairing, self.pairing = self.pairing, None
@@ -423,10 +438,14 @@ class HomeKitAccessory:
                     or type(result["active"]) is not bool or type(result["speaker_active"]) is not bool
                     or type(result["current_input"]) is not int or not 0 <= result["current_input"] <= 16):
                 raise HomeKitError("HomeKit returned invalid observed activity characteristics")
+        elif operation == "power_on_input":
+            if (not isinstance(result, dict) or set(result) != {"active", "current_input"}
+                    or any(type(status) is not int for status in result.values())):
+                raise HomeKitError("HomeKit returned no characteristic status")
         elif type(result) is not int:
             raise HomeKitError("HomeKit returned no characteristic status")
         event("homekit.command", dut=self.dut.name, operation=operation, **sender,
-              **({"status": result} if type(result) is int else {}))
+              **({"status": result} if type(result) is int or operation == "power_on_input" else {}))
         return result
 
     def read_inputs(self):
@@ -449,6 +468,13 @@ class HomeKitAccessory:
         if type(on) is not bool:
             raise ValueError("Power must be a boolean")
         return self._operation("power", int(on))
+
+    def power_on_with_input(self, index, *, input_first):
+        """Turn on and select an input in one request, and return both statuses."""
+        if type(input_first) is not bool:
+            raise ValueError("The order of the two values must be a boolean")
+        return self._operation("power_on_input", _integer(index, 0xffffffff, "Input index"),
+                               input_first=input_first)
 
     def set_mute(self, muted):
         if type(muted) is not bool:
@@ -522,7 +548,7 @@ async def _worker_main(storage, timeout, output):
                     await asyncio.wait_for(session.close(), timeout)
                     result = {"closed": True}
                 elif operation in ("read_inputs", "read_state", "read_battery", "select_input", "send_key", "power",
-                                   "mute", "volume"):
+                                   "power_on_input", "mute", "volume"):
                     result = await asyncio.wait_for(session.operation(operation, arguments), timeout)
                 elif operation in HOME_OPERATIONS:
                     result = await asyncio.wait_for(session.home(operation, arguments), timeout)

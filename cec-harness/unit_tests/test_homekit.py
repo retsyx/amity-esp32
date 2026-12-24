@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import redirect_stderr
 from copy import deepcopy
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import sys
@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from amity_harness.homekit import HomeKitAccessory, HomeKitError, _Layout, _Session, _Worker, _uuid
+from amity_harness.homekit import HomeKitAccessory, HomeKitError, _Layout, _Session, _Worker, _uuid, _worker_main
 from amity_harness.trace import stdio_logging
 from unit_tests.virtual_time import use_virtual_time
 
@@ -73,6 +73,7 @@ class FakeWorker:
         self.process = self.directory = None
         self.calls = []
         self.failed_close = False
+        self.statuses = {"active": 0, "current_input": 0}
 
     def start(self, identity):
         self.calls.append(("start", identity))
@@ -92,6 +93,8 @@ class FakeWorker:
             return {"inputs": [{"index": 8, "name": "Watch"}], "current_input": 8}
         if operation == "read_state":
             return {"active": True, "current_input": 8, "speaker_active": True}
+        if operation == "power_on_input":
+            return self.statuses
         return -70410 if arguments["value"] == 255 else 0
 
     def stop(self):
@@ -193,6 +196,16 @@ class HomeKitAccessoryTests(unittest.TestCase):
         self.assertIn(("mute", {"value": True}), worker.calls)
         self.assertIn(("volume", {"value": 0}), worker.calls)
         self.assertIn(("volume", {"value": 1}), worker.calls)
+
+    def test_power_with_an_input_returns_both_statuses(self):
+        dut, worker, accessory = self.fixture()
+        with accessory:
+            self.assertEqual(accessory.power_on_with_input(3, input_first=True), {"active": 0, "current_input": 0})
+            self.assertEqual(worker.calls[-1], ("power_on_input", {"value": 3, "input_first": True}))
+            for statuses in ({"active": 0}, {"active": 0, "current_input": None}, 0):
+                worker.statuses = statuses
+                with self.subTest(statuses=statuses), self.assertRaisesRegex(HomeKitError, "no characteristic status"):
+                    accessory.power_on_with_input(3, input_first=False)
 
     def test_invalid_public_values_never_reach_the_worker(self):
         _, worker, accessory = self.fixture()
@@ -360,6 +373,30 @@ class HomeKitOperationTests(unittest.IsolatedAsyncioTestCase):
                 session.pairing.put_characteristics.return_value = result
                 with self.assertRaises(HomeKitError):
                     await session.operation("send_key", {"value": 0})
+
+    async def test_power_and_input_are_one_request_in_the_chosen_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session, _ = self.fixture(directory)
+            active, selected = session.layout.chars["active"], session.layout.chars["current_input"]
+            put = session.pairing.put_characteristics
+            self.assertEqual(await session.operation("power_on_input", {"value": 3, "input_first": False}),
+                             {"active": 0, "current_input": 0})
+            put.assert_awaited_once_with([(*active, 1), (*selected, 3)])
+            put.reset_mock()
+            put.return_value = {active: {"status": -70402}, selected: {"status": -70410}}
+            self.assertEqual(await session.operation("power_on_input", {"value": 3, "input_first": True}),
+                             {"active": -70402, "current_input": -70410})
+            put.assert_awaited_once_with([(*selected, 3), (*active, 1)])
+
+    async def test_the_worker_process_accepts_the_combined_request(self):
+        request = json.dumps({"id": 1, "operation": "power_on_input", "arguments": {"value": 3, "input_first": True}})
+        output, session = StringIO(), SimpleNamespace(operation=AsyncMock(return_value={"active": 0, "current_input": 0}),
+                                                      close=AsyncMock())
+        with patch("amity_harness.homekit._Session", return_value=session), \
+                patch.object(sys, "stdin", SimpleNamespace(buffer=BytesIO(request.encode() + b"\n"))):
+            await _worker_main("unused", 1, output)
+        self.assertEqual(json.loads(output.getvalue()), {"id": 1, "ok": True, "result": {"active": 0, "current_input": 0}})
+        session.operation.assert_awaited_once_with("power_on_input", {"value": 3, "input_first": True})
 
     async def test_failed_characteristic_read_cannot_be_used_as_observed_state(self):
         with tempfile.TemporaryDirectory() as directory:

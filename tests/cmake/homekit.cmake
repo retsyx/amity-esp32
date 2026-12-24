@@ -38,7 +38,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             startup-initialize-error stop-before-start stop-during-start restore-saved-setup accessory open-pairing
             full-command-queue pairing-expiry paired-closes-window open-while-paired open-refused open-failures
             reopen-with-saved-setup stop-clears-pairing stop-ignores-queued-open failed-stop remote-battery
-            remote-battery-earliest read-values write-dispatch disabled-callbacks rename-hostname)
+            remote-battery-earliest read-values write-dispatch write-power-and-input disabled-callbacks rename-hostname)
 
     # amity_hap.c, the Amity side of the HomeKit SDK fork, compiled whole as C11
     set(amity_hap_includes "${T}/homekit_fakes" "${T}/core_fakes" "${T}/web_request_fakes"

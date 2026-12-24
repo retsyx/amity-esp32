@@ -169,12 +169,19 @@ int write(hap_write_data_t data[],int count,void *,void *){
     bool failed=false;
     static const std::pair<int,uint8_t> keys[]={{0,0x48},{1,0x49},{2,0x4b},{3,0x4c},{4,0x01},{5,0x02},
         {6,0x03},{7,0x04},{8,0x00},{9,0x0d},{10,0x0d},{15,0x35}};
+    const auto selects_input=[&](const hap_write_data_t &d){
+        return d.hc==active_input&&d.val.i>=1&&d.val.i<=static_cast<int>(inputs.size())&&
+            (configuration?hub->external_activity(d.val.i-1).has_value():d.val.i<=static_cast<int>(hub->snapshot().activities.size()));
+    };
+    // Selecting an input also turns the TV on. Turning it on without one can
+    // start another activity, so in a request with both the input does it.
+    const auto *input=std::find_if(data,data+count,selects_input);
+    const auto input_turns_on=[&](const hap_write_data_t &d){return input!=data+count&&d.hc==active&&d.val.i==1;};
     for(int i=0;i<count;++i){
         auto &d=data[i];esp_err_t result=ESP_ERR_INVALID_ARG;
+        if(input_turns_on(d))continue;
         if(d.hc==active&&(d.val.i==0||d.val.i==1))result=callbacks.power(d.val.i!=0,callbacks.context);
-        else if(d.hc==active_input&&d.val.i>=1&&d.val.i<=static_cast<int>(inputs.size())&&
-                (configuration?hub->external_activity(d.val.i-1).has_value():d.val.i<=static_cast<int>(hub->snapshot().activities.size())))
-            result=callbacks.activity(d.val.i-1,callbacks.context);
+        else if(selects_input(d))result=callbacks.activity(d.val.i-1,callbacks.context);
         else if(d.hc==mute_char)result=callbacks.mute(d.val.b,callbacks.context);
         else if(d.hc==volume_selector&&(d.val.i==0||d.val.i==1))result=callbacks.volume_step(d.val.i==0?1:-1,callbacks.context);
         else if(d.hc==remote_key){
@@ -193,6 +200,7 @@ int write(hap_write_data_t data[],int count,void *,void *){
         // Power/input/mute report observed hub state, not optimistic acknowledgements.
         if(result==ESP_OK&&d.hc!=active&&d.hc!=active_input&&d.hc!=mute_char)hap_char_update_val(d.hc,&d.val);
     }
+    for(int i=0;i<count;++i)if(input_turns_on(data[i]))*data[i].status=*input->status;
     refresh_values();return failed?HAP_FAIL:HAP_SUCCESS;
 }
 hap_char_t *integer(hap_serv_t *service,const char *uuid,uint16_t permissions,int value,int max){

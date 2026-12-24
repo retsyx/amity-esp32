@@ -9,6 +9,7 @@
 // The HomeKit SDK functions homekit.cpp calls; see hap_fake.hpp.
 #include "hap_fake.hpp"
 #include "scenario_main.hpp"
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -151,21 +152,33 @@ hap_status_t read(const Characteristic &characteristic) {
 }
 
 hap_status_t write(const Characteristic &characteristic, hap_val_t value) {
-    if (!characteristic.service || !characteristic.service->write)
-        fail_scenario("characteristic " + characteristic.uuid + " has no service write callback");
-    // HomeKit writes only characteristics with write permission.
-    if (!(characteristic.permissions & HAP_CHAR_PERM_PW))
-        fail_scenario("characteristic " + characteristic.uuid + " is not writable");
-    hap_status_t status = HAP_STATUS_SUCCESS;
-    hap_write_data_t data{};
-    data.hc = handle(characteristic);
-    data.val = value;
-    data.status = &status;
+    return write({{&characteristic, value}}).front();
+}
+
+std::vector<hap_status_t> write(const std::vector<std::pair<const Characteristic *, hap_val_t>> &values) {
+    std::vector<hap_status_t> statuses(values.size(), HAP_STATUS_SUCCESS);
+    std::vector<hap_write_data_t> data(values.size());
+    const auto *service = values.front().first->service;
+    for (size_t i = 0; i < values.size(); ++i) {
+        const auto &characteristic = *values[i].first;
+        if (!characteristic.service || !characteristic.service->write)
+            fail_scenario("characteristic " + characteristic.uuid + " has no service write callback");
+        // The SDK calls each service's callback with that service's values only.
+        if (characteristic.service != service)
+            fail_scenario("characteristic " + characteristic.uuid + " belongs to another service");
+        // HomeKit writes only characteristics with write permission.
+        if (!(characteristic.permissions & HAP_CHAR_PERM_PW))
+            fail_scenario("characteristic " + characteristic.uuid + " is not writable");
+        data[i].hc = handle(characteristic);
+        data[i].val = values[i].second;
+        data[i].status = &statuses[i];
+    }
     // The SDK reports a characteristic's error status only when the write fails.
-    const bool succeeded = characteristic.service->write(&data, 1, nullptr, nullptr) == HAP_SUCCESS;
-    if (succeeded != (status == HAP_STATUS_SUCCESS))
+    const bool succeeded = service->write(data.data(), static_cast<int>(data.size()), nullptr, nullptr) == HAP_SUCCESS;
+    if (succeeded != std::all_of(statuses.begin(), statuses.end(),
+                                 [](hap_status_t status) { return status == HAP_STATUS_SUCCESS; }))
         fail_scenario("the write callback result disagrees with its status");
-    return status;
+    return statuses;
 }
 
 SetupCalls setup_calls() {

@@ -18,6 +18,7 @@
 #include "hap.h"
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace amity_fake::hap {
@@ -79,6 +80,9 @@ hap_status_t read(const Characteristic &characteristic);
 // Calls the service's write callback with one value, as HAP does for
 // PUT /characteristics, and returns the status it reported.
 hap_status_t write(const Characteristic &characteristic, hap_val_t value);
+// As above with values for several characteristics of one service, in request
+// order, and returns their statuses.
+std::vector<hap_status_t> write(const std::vector<std::pair<const Characteristic *, hap_val_t>> &values);
 
 struct SetupCalls {
     unsigned init = 0, start = 0, set_setup_id = 0, set_setup_info = 0, payloads = 0;

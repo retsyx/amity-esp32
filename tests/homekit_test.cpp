@@ -15,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -797,6 +798,42 @@ void write_dispatch() {
     CHECK(count("amity::activate_distributed_configuration") == 0);
 }
 
+// One request can turn the television on and select an input. Only that input's
+// activity starts, in either order, and its result answers for both values.
+void write_power_and_input() {
+    install_defaults();
+    amity::SystemControl hub;
+    install_hub(hub, 3);
+    state().saved["hap_setup"] = setup_record();
+    CHECK(start(hub, callbacks()) == ESP_OK);
+    auto &active = television().characteristic("B0"), &selected = television().characteristic("E7");
+    auto &key = television().characteristic("E1");
+    using Calls = std::vector<std::string>;
+    using Statuses = std::vector<hap_status_t>;
+    const auto calls = [] { return std::exchange(handlers.calls, {}); };
+    const Statuses accepted(2, HAP_STATUS_SUCCESS);
+    CHECK(hap::write({{&active, integer(1)}, {&selected, integer(3)}}) == accepted);
+    CHECK((calls() == Calls{"activity 2"}));
+    CHECK(hap::write({{&selected, integer(3)}, {&active, integer(1)}}) == accepted);
+    CHECK((calls() == Calls{"activity 2"}));
+    CHECK(hap::write({{&active, integer(1)}, {&key, integer(8)}, {&selected, integer(2)}}) ==
+          Statuses(3, HAP_STATUS_SUCCESS));
+    CHECK((calls() == Calls{"key 0", "activity 1"}));
+    for (const auto &[result, status] : {std::pair{ESP_ERR_TIMEOUT, HAP_STATUS_COMM_ERR},
+                                         std::pair{ESP_ERR_INVALID_ARG, HAP_STATUS_VAL_INVALID}}) {
+        handlers.result = result;
+        CHECK(hap::write({{&active, integer(1)}, {&selected, integer(3)}}) == Statuses(2, status));
+        CHECK(hap::write({{&selected, integer(3)}, {&active, integer(1)}}) == Statuses(2, status));
+        CHECK((calls() == Calls{"activity 2", "activity 2"}));
+    }
+    handlers.result = ESP_OK;
+    // An input that does not exist starts nothing, so turning on works as alone.
+    CHECK(hap::write({{&active, integer(1)}, {&selected, integer(4)}}) ==
+          (Statuses{HAP_STATUS_SUCCESS, HAP_STATUS_VAL_INVALID}));
+    CHECK((calls() == Calls{"power on"}));
+    CHECK(active.number() == 0 && selected.number() == 0);
+}
+
 // After stop() the callbacks answer every read and write with a
 // communication error, without reaching the hub.
 void disabled_callbacks() {
@@ -861,6 +898,7 @@ int main(int argc, char **argv) {
                             {"remote-battery-earliest", remote_battery_earliest},
                             {"read-values", read_values},
                             {"write-dispatch", write_dispatch},
+                            {"write-power-and-input", write_power_and_input},
                             {"disabled-callbacks", disabled_callbacks},
                             {"rename-hostname", rename_hostname}});
 }
