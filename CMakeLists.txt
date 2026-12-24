@@ -81,6 +81,12 @@ target_compile_definitions(${AMITY_BT_LIB} PUBLIC MYNEWT_VAL_BLE_RESTART_PAIR=0)
 # sdkconfig would keep the option's old value.
 target_compile_definitions(${AMITY_BT_LIB} PUBLIC MYNEWT_VAL_BLE_SM_LVL=1)
 
+# The Matter SDK's log level in sdkconfig.defaults does not reach its lines that use
+# ESP-IDF's log directly, such as two for every route that a home hub announces.
+# Keep only warnings (2) and errors of those too.
+idf_component_get_property(AMITY_CHIP_LIB chip COMPONENT_LIB)
+target_compile_definitions(${AMITY_CHIP_LIB} PRIVATE LOG_LOCAL_LEVEL=2)
+
 # Check public record layouts only when the ELF or the checker changes.
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/firmware-layouts.json
     COMMAND ${PYTHON} ${CMAKE_SOURCE_DIR}/tools/check_firmware_layouts.py

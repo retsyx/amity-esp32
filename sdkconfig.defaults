@@ -265,6 +265,11 @@ CONFIG_WIFI_SCAN_ALL_CHANNEL_MODE=y
 # Leave airtime for Bluetooth while an access point is unavailable.
 CONFIG_WIFI_STATION_RECONNECT_INTERVAL=5000
 
+# The Matter SDK reports every step of each attempt to reconnect to Wi-Fi. In the
+# small log ring that soon replaces everything before an outage. Amity logs the
+# disconnect reason, the association and the address itself.
+CONFIG_CHIP_LOG_DEFAULT_LEVEL_ERROR=y
+
 # Matter Basic Information branding.
 CONFIG_CHIP_PROJECT_CONFIG="CHIPProjectConfig.h"
 
