@@ -44,6 +44,8 @@ def observer_adapter():
 class BlueZScan:
     """Report each Matter setup advertisement one adapter receives, until stopped."""
 
+    purpose = "scan for Matter setup"
+
     def __init__(self, adapter, heard):
         if re.fullmatch(r"hci[0-9]+", adapter) is None:
             raise ValueError("Choose a BlueZ hci adapter")
@@ -59,7 +61,7 @@ class BlueZScan:
             self.error = self.error or TimeoutError("Bluetooth scanning did not start")
         if self.error is not None:
             self.stop()
-            raise RuntimeError("The Pi could not scan for Matter setup") from self.error
+            raise RuntimeError("The Pi could not " + self.purpose) from self.error
 
     def stop(self):
         if self._loop is not None and self._thread.is_alive():
@@ -79,11 +81,12 @@ class BlueZScan:
         finally:
             self._ready.set()
 
-    async def _call(self, bus, interface, member, signature="", body=(), *, path=None, destination="org.bluez"):
+    async def _call(self, bus, interface, member, signature="", body=(), *, path=None, destination="org.bluez",
+                    timeout=5):
         from dbus_next import Message, MessageType
         reply = await asyncio.wait_for(bus.call(Message(
             destination=destination, path=path or self.adapter, interface=interface, member=member,
-            signature=signature, body=list(body))), 5)
+            signature=signature, body=list(body))), timeout)
         if reply.message_type == MessageType.ERROR:
             raise RuntimeError("BlueZ rejected " + member + " (" + reply.error_name + ")")
         return reply.body

@@ -116,7 +116,8 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   member and on the main, and require suppression before its announcement
   reaches the AVR.
 - `functional_tests/add_amity.py`: adds the second bench board through the main
-  Amity, verifies its membership, then removes and resets that added board.
+  Amity, verifies its membership, then removes and resets that added board. A
+  second case adds it although a silent Bluetooth device connects to it first.
 - `functional_tests/consortium.py`: scans equipment on the main and up to three
   headless members, then checks activity power and source-theft suppression in
   every ownership direction.
@@ -677,6 +678,16 @@ do not outlive its two-second response cache. After a matching settings reply,
 it rechecks the main boot/authority, existing saved activity/equipment/settings
 records, membership, member boot and name before passing. This uses the same APIs and overall operation
 deadline; it changes neither the firmware cache lifetime nor assertion criteria.
+
+A waiting board cannot be found while any Bluetooth device is connected to it.
+`test_add_amity_beside_silent_device()` holds the candidate's button itself, and
+`SilentBluetoothDevice` then connects a free Pi adapter to the board through
+BlueZ and writes nothing. The board must end that connection 8 to 15 seconds
+after it began. The device connects again within the same window, and the button
+is held once more: the connection must end within 2 seconds of the release, long
+before its own limit, and the new window must be on the air, which a third
+connection proves. The ordinary Add flow then adds and removes the board. The
+connection's start and end are BlueZ's; the board is never asked.
 On exit, the helper removes only the new member that this scope
 successfully identified, using the existing Remove action with reviewed
 configuration/presentation and membership revisions, target boot and the exact
@@ -1650,7 +1661,8 @@ discovery, explicit switch-input, two manual-component,
 same-name devices across owners and adapters,
 two remote-key sub-tests,
 `--test source_theft` for unselected-source recovery,
-`--test add_amity` for adding and removing the second board, `--test consortium`
+`--test add_amity` for adding and removing the second board, also after a silent Bluetooth
+device has connected to it (needs a free Bluetooth adapter), `--test consortium`
 for the two-owner equipment scenario, `--test consortium_three_duts` for the
 three-owner scenario, `--test consortium_four_duts` for the four-owner scenario,
 `--test dual_display` for the TV/projector scenario on a member and on the main,
