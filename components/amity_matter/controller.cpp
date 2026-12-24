@@ -15,6 +15,7 @@ namespace amity_matter {
 
 amity_matter_callbacks_t callbacks{};
 amity_matter_state_t state{};
+PlaybackState requested_playback=PlaybackState::not_playing;
 amity_matter_input_t listed_inputs[AMITY_MATTER_MAX_INPUTS]{};
 std::atomic<bool> started{false}, stack_started{false}, controller_enabled{true};
 std::mutex lifecycle_mutex;
@@ -49,6 +50,12 @@ void publish_state(intptr_t)
         report(Attribute::power);
     if (old.current_input != state.current_input)
         report(Attribute::current_input);
+    // The playback command was for the activity that has now ended.
+    if ((old.power != state.power || old.current_input != state.current_input) &&
+        requested_playback != PlaybackState::not_playing) {
+        requested_playback = PlaybackState::not_playing;
+        report(Attribute::playback_state);
+    }
     if (old.config_revision != state.config_revision || old.presentation_revision != state.presentation_revision)
         report(Attribute::input_list);
     if (old.mute_known != state.mute_known || old.muted != state.muted)

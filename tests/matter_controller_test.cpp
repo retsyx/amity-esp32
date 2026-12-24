@@ -22,6 +22,7 @@
 #include <future>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace controller_test {
@@ -304,6 +305,41 @@ void coalesced() {
         run_one();
         CHECK(reports == std::vector<Attribute>{attribute});
         reports.clear();
+    }
+}
+
+// A playback command was meant for the activity it was sent to. Turning off or
+// changing the activity ends it, and subscribers are told once.
+void playback_ends() {
+    auto next = observation(1);
+    CHECK(amity_matter_update_state(&next) == ESP_OK);
+    started.store(true);
+    const auto publish = [&] {
+        CHECK(amity_matter_update_state(&next) == ESP_OK);
+        CHECK(reports.empty());
+        run_one();
+        return std::exchange(reports, {});
+    };
+    for (const auto playback : {PlaybackState::playing, PlaybackState::paused}) {
+        requested_playback = playback;
+        next.volume ^= 1;
+        next.muted = !next.muted;
+        ++next.config_revision;
+        CHECK((publish() == std::vector<Attribute>{Attribute::input_list, Attribute::mute, Attribute::volume}));
+        CHECK(requested_playback == playback);
+        next.current_input ^= 2;
+        CHECK((publish() == std::vector<Attribute>{Attribute::current_input, Attribute::playback_state}));
+        CHECK(requested_playback == PlaybackState::not_playing);
+        // An activity on the first input is off with the same input number.
+        next.current_input = 0;
+        publish();
+        requested_playback = playback;
+        next.power = false;
+        CHECK((publish() == std::vector<Attribute>{Attribute::power, Attribute::playback_state}));
+        CHECK(requested_playback == PlaybackState::not_playing);
+        next.power = true;
+        next.current_input = 1;
+        CHECK((publish() == std::vector<Attribute>{Attribute::power, Attribute::current_input}));
     }
 }
 
@@ -674,6 +710,7 @@ int main(int argc, char **argv) {
     return amity_test::run(argc, argv,
                            {{"before-start", before_start},
                             {"coalesced", coalesced},
+                            {"playback-ends", playback_ends},
                             {"refused-publication", refused_publication},
                             {"reentrant-publication", reentrant_publication},
                             {"revoked-publication", revoked_publication},

@@ -50,10 +50,6 @@ constexpr uint16_t speaker_endpoint = 2;
 constexpr uint16_t remote_battery_endpoint = 3;
 constexpr const char *tag = "amity_matter";
 
-// CEC does not expose reliable transport feedback. This is the last accepted
-// playback command, never a claim that a source acknowledged a playback state.
-MediaPlayback::PlaybackStateEnum requested_playback = MediaPlayback::PlaybackStateEnum::kNotPlaying;
-
 esp_err_t result(CHIP_ERROR error)
 {
     if (error == CHIP_NO_ERROR) return ESP_OK;
@@ -97,7 +93,7 @@ public:
 
 using PlaybackResponse = CommandResponseHelper<MediaPlayback::Commands::PlaybackResponse::Type>;
 class Playback final : public MediaPlayback::Delegate {
-    void respond(PlaybackResponse &helper, uint8_t key, MediaPlayback::PlaybackStateEnum next)
+    void respond(PlaybackResponse &helper, uint8_t key, PlaybackState next)
     {
         MediaPlayback::Commands::PlaybackResponse::Type response;
         const esp_err_t err = dispatch_key(key);
@@ -116,7 +112,15 @@ class Playback final : public MediaPlayback::Delegate {
         (void)result(helper.Success(response));
     }
 public:
-    MediaPlayback::PlaybackStateEnum HandleGetCurrentState() override { return requested_playback; }
+    MediaPlayback::PlaybackStateEnum HandleGetCurrentState() override
+    {
+        switch (requested_playback) {
+        case PlaybackState::playing: return MediaPlayback::PlaybackStateEnum::kPlaying;
+        case PlaybackState::paused: return MediaPlayback::PlaybackStateEnum::kPaused;
+        case PlaybackState::not_playing: break;
+        }
+        return MediaPlayback::PlaybackStateEnum::kNotPlaying;
+    }
     uint64_t HandleGetStartTime() override { return 0; }
     uint64_t HandleGetDuration() override { return 0; }
     CHIP_ERROR HandleGetSampledPosition(chip::app::AttributeValueEncoder &) override { return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE; }
@@ -127,9 +131,9 @@ public:
     CHIP_ERROR HandleGetAvailableAudioTracks(chip::app::AttributeValueEncoder &e) override { return e.EncodeEmptyList(); }
     CHIP_ERROR HandleGetActiveTextTrack(chip::app::AttributeValueEncoder &) override { return CHIP_ERROR_UNSUPPORTED_CHIP_FEATURE; }
     CHIP_ERROR HandleGetAvailableTextTracks(chip::app::AttributeValueEncoder &e) override { return e.EncodeEmptyList(); }
-    void HandlePlay(PlaybackResponse &h) override { respond(h, 0x44, MediaPlayback::PlaybackStateEnum::kPlaying); }
-    void HandlePause(PlaybackResponse &h) override { respond(h, 0x46, MediaPlayback::PlaybackStateEnum::kPaused); }
-    void HandleStop(PlaybackResponse &h) override { respond(h, 0x45, MediaPlayback::PlaybackStateEnum::kNotPlaying); }
+    void HandlePlay(PlaybackResponse &h) override { respond(h, 0x44, PlaybackState::playing); }
+    void HandlePause(PlaybackResponse &h) override { respond(h, 0x46, PlaybackState::paused); }
+    void HandleStop(PlaybackResponse &h) override { respond(h, 0x45, PlaybackState::not_playing); }
     void HandlePrevious(PlaybackResponse &h) override { respond(h, 0x4c, requested_playback); }
     void HandleNext(PlaybackResponse &h) override { respond(h, 0x4b, requested_playback); }
     void HandleFastForward(PlaybackResponse &h, const chip::Optional<bool> &) override { unsupported(h); }

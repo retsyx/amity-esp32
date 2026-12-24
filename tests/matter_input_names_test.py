@@ -34,6 +34,8 @@ MATTER = r'''
 }
 std::atomic<bool> started{true},controller_enabled{true};
 enum class Attribute {power,current_input,input_list,mute,volume,playback_state};
+enum class PlaybackState {not_playing,playing,paused};
+PlaybackState requested_playback=PlaybackState::not_playing;
 std::vector<Attribute> reports;
 void report(Attribute attribute){reports.push_back(attribute);}
 bool input_list_reported(){return std::count(reports.begin(),reports.end(),Attribute::input_list)==1;}

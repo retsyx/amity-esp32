@@ -26,6 +26,11 @@ enum class Attribute { power, current_input, input_list, mute, volume, playback_
 
 extern amity_matter_callbacks_t callbacks;
 extern amity_matter_state_t state;
+// CEC does not expose reliable transport feedback. This is the last playback
+// command accepted for the current activity, never a claim that a source
+// acknowledged a playback state. Used on the CHIP task.
+enum class PlaybackState { not_playing, playing, paused };
+extern PlaybackState requested_playback;
 // Filled from the saved configuration for each use on the CHIP task.
 extern amity_matter_input_t listed_inputs[AMITY_MATTER_MAX_INPUTS];
 extern std::atomic<bool> started, stack_started, controller_enabled;

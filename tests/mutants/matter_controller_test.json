@@ -294,8 +294,8 @@
       "id": "report-under-mailbox-lock",
       "check": "reports happen outside the publication lock",
       "file": "components/amity_matter/controller.cpp",
-      "find": "next=latest_state;state_dirty=false;\n    }\n    const auto old=state;\n    state=next;\n    if (old.power != state.power)\n        report(Attribute::power);\n    if (old.current_input != state.current_input)\n        report(Attribute::current_input);\n    if (old.config_revision != state.config_revision || old.presentation_revision != state.presentation_revision)\n        report(Attribute::input_list);\n    if (old.mute_known != state.mute_known || old.muted != state.muted)\n        report(Attribute::mute);\n    if (old.volume_known != state.volume_known || old.volume != state.volume)\n        report(Attribute::volume);\n}",
-      "replace": "next=latest_state;state_dirty=false;\n    const auto old=state;\n    state=next;\n    if (old.power != state.power)\n        report(Attribute::power);\n    if (old.current_input != state.current_input)\n        report(Attribute::current_input);\n    if (old.config_revision != state.config_revision || old.presentation_revision != state.presentation_revision)\n        report(Attribute::input_list);\n    if (old.mute_known != state.mute_known || old.muted != state.muted)\n        report(Attribute::mute);\n    if (old.volume_known != state.volume_known || old.volume != state.volume)\n        report(Attribute::volume);\n    }\n}"
+      "find": "next=latest_state;state_dirty=false;\n    }\n    const auto old=state;\n    state=next;\n    if (old.power != state.power)\n        report(Attribute::power);\n    if (old.current_input != state.current_input)\n        report(Attribute::current_input);\n    // The playback command was for the activity that has now ended.\n    if ((old.power != state.power || old.current_input != state.current_input) &&\n        requested_playback != PlaybackState::not_playing) {\n        requested_playback = PlaybackState::not_playing;\n        report(Attribute::playback_state);\n    }\n    if (old.config_revision != state.config_revision || old.presentation_revision != state.presentation_revision)\n        report(Attribute::input_list);\n    if (old.mute_known != state.mute_known || old.muted != state.muted)\n        report(Attribute::mute);\n    if (old.volume_known != state.volume_known || old.volume != state.volume)\n        report(Attribute::volume);\n}",
+      "replace": "next=latest_state;state_dirty=false;\n    const auto old=state;\n    state=next;\n    if (old.power != state.power)\n        report(Attribute::power);\n    if (old.current_input != state.current_input)\n        report(Attribute::current_input);\n    // The playback command was for the activity that has now ended.\n    if ((old.power != state.power || old.current_input != state.current_input) &&\n        requested_playback != PlaybackState::not_playing) {\n        requested_playback = PlaybackState::not_playing;\n        report(Attribute::playback_state);\n    }\n    if (old.config_revision != state.config_revision || old.presentation_revision != state.presentation_revision)\n        report(Attribute::input_list);\n    if (old.mute_known != state.mute_known || old.muted != state.muted)\n        report(Attribute::mute);\n    if (old.volume_known != state.volume_known || old.volume != state.volume)\n        report(Attribute::volume);\n    }\n}"
     },
     {
       "id": "publish-after-revocation",
@@ -599,6 +599,20 @@
       "file": "components/amity_matter/controller.cpp",
       "find": "if (!chip_port::release_stored_network())",
       "replace": "chip_port::release_stored_network();\n    if (false)"
+    },
+    {
+      "id": "playback-survives-off",
+      "check": "turning off ends the playback state",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "if ((old.power != state.power || old.current_input != state.current_input) &&",
+      "replace": "if (old.current_input != state.current_input &&"
+    },
+    {
+      "id": "playback-survives-change",
+      "check": "another activity ends the playback state",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "if ((old.power != state.power || old.current_input != state.current_input) &&",
+      "replace": "if (old.power != state.power &&"
     }
   ]
 }

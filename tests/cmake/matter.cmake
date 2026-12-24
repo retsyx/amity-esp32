@@ -106,8 +106,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES ${controller_includes}
         LIBS core_fakes
         REGISTRY
-        SCENARIOS before-start coalesced refused-publication reentrant-publication revoked-publication revoked-retry
-            input-list fenced-entry-points enrollment enrollment-fenced replaceable-network revocation
+        SCENARIOS before-start coalesced playback-ends refused-publication reentrant-publication revoked-publication
+            revoked-retry input-list fenced-entry-points enrollment enrollment-fenced replaceable-network revocation
             revocation-before-start revocation-during-startup open-commissioning open-commissioning-open
             open-commissioning-busy open-commissioning-twice)
 elseif(AMITY_TEST_TIER STREQUAL sdk)

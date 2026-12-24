@@ -298,6 +298,7 @@ reply['result']=0
 class MatterNativeSessionTests(unittest.IsolatedAsyncioTestCase):
     async def session(self, requests, *, failure=None, shutdown_error=False):
         events, replies, calls = [], [], []
+        self.closed_subscriptions = closed = []
         loop = asyncio.get_running_loop()
 
         def shutdown(name):
@@ -328,10 +329,12 @@ class MatterNativeSessionTests(unittest.IsolatedAsyncioTestCase):
                     # a blocking event-loop read would deadlock this test.
                     loop.call_later(.01, os.write, write_fd, (json.dumps(upcoming) + "\n").encode())
 
-        async def operate(actual, clusters, request, timeout):
+        async def operate(actual, clusters, request, timeout, subscriptions):
             self.assertIs(actual, controller)
             self.assertIs(asyncio.get_running_loop(), loop)
             calls.append(request)
+            if request["operation"] == "read_playback":
+                subscriptions.append(SimpleNamespace(Shutdown=lambda: closed.append(list(events))))
             if failure:
                 raise failure
             return 0
@@ -365,6 +368,15 @@ class MatterNativeSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([request["operation"] for request in calls], ["send_key", "volume"])
         self.assertEqual([reply["operation"] for reply in replies], ["open", "send_key", "volume", "close"])
         self.assertEqual(replies[-1]["result"], {"closed": True})
+
+    async def test_subscriptions_end_before_their_controller(self):
+        requests = [{"request_id": str(index) * 32, "device_id": DEVICE, "operation": operation, "arguments": {}}
+                    for index, operation in enumerate(("read_playback", "close"), start=1)]
+        await self.session(requests)
+        self.assertEqual(self.closed_subscriptions, [[]])
+        with self.assertRaisesRegex(RuntimeError, "native shutdown failed"):
+            await self.session(requests, shutdown_error=True)
+        self.assertEqual(self.closed_subscriptions, [[]])
 
     async def test_native_timeout_wrong_identity_and_eof_all_clean_up_without_replay(self):
         command = {"request_id": "1" * 32, "device_id": DEVICE,
@@ -437,6 +449,26 @@ class MatterTranslationTests(unittest.IsolatedAsyncioTestCase):
                                 {"operation": "read_inputs", "arguments": {}}, 1)
         self.assertEqual(result, {"inputs": [{"index": 0, "name": "TV"}, {"index": 2, "name": "Music"}],
                                   "current_input": 2})
+
+    async def test_playback_is_read_and_followed_by_one_subscription(self):
+        state = object()
+        cluster = type("MediaPlayback", (), {"Attributes": SimpleNamespace(CurrentState=state)})
+        reported = {1: {cluster: {state: 2}}}
+        subscription = SimpleNamespace(GetAttributes=lambda: reported)
+        read = [2, 0, 0]
+
+        async def attribute(node, paths, reportInterval=None):
+            self.assertEqual((node, paths), (1, [(1, state)]))
+            return {1: {cluster: {state: read.pop(0)}}} if reportInterval is None else subscription
+
+        controller, subscriptions = SimpleNamespace(ReadAttribute=AsyncMock(side_effect=attribute)), []
+        request = {"operation": "read_playback", "arguments": {}}
+        clusters = SimpleNamespace(MediaPlayback=cluster)
+        self.assertEqual(await _operate(controller, clusters, request, 1, subscriptions), {"read": 2, "reported": 2})
+        self.assertEqual(await _operate(controller, clusters, request, 1, subscriptions), {"read": 0, "reported": 2})
+        reported[1][cluster][state] = 0
+        self.assertEqual(await _operate(controller, clusters, request, 1, subscriptions), {"read": 0, "reported": 0})
+        self.assertEqual(subscriptions, [subscription])
 
 
 if __name__ == "__main__":

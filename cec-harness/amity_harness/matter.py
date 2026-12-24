@@ -32,6 +32,9 @@ from .trace import event
 # The main publishes the earliest paired remote's battery on this endpoint.
 REMOTE_BATTERY_ENDPOINT = 3
 
+# Media Playback CurrentState.
+PLAYING, PAUSED, NOT_PLAYING = range(3)
+
 
 class MatterError(RuntimeError):
     """Native details are retained only in the private Pi controller log."""
@@ -227,6 +230,10 @@ class MatterAccessory:
         """The remote battery's Power Source attributes; percent_remaining is in half percent."""
         return self._operation("read_battery")
 
+    def read_playback(self):
+        """The playback state as read now, and as last reported to a subscription that the first call starts."""
+        return self._operation("read_playback")
+
     def select_input(self, index):
         return self._operation("select_input", index=_byte(index, "Input index"))
 
@@ -277,6 +284,10 @@ class MatterAccessory:
                         and (type(result["percent_remaining"]) is not int
                              or not 0 <= result["percent_remaining"] <= 200)):
                     raise MatterError("Matter worker returned invalid remote battery attributes")
+            elif operation == "read_playback":
+                if (not isinstance(result, dict) or set(result) != {"read", "reported"}
+                        or any(type(state) is not int or not 0 <= state <= 255 for state in result.values())):
+                    raise MatterError("Matter worker returned an invalid playback state")
             elif type(result) is not int or not 0 <= result <= 255:
                 raise MatterError("Matter worker returned no command status")
         except (KeyboardInterrupt, SystemExit):
@@ -295,8 +306,8 @@ def _validate_request(value):
     if (not isinstance(value, dict) or set(value) != {"request_id", "device_id", "operation", "arguments"}
             or any(not isinstance(value[field], str) or re.fullmatch(r"[0-9a-f]{32}", value[field]) is None
                    for field in ("request_id", "device_id"))
-            or value["operation"] not in ("open", "close", "read_inputs", "read_battery", "select_input", "send_key",
-                                          "playback", "power", "mute", "volume")
+            or value["operation"] not in ("open", "close", "read_inputs", "read_battery", "read_playback",
+                                          "select_input", "send_key", "playback", "power", "mute", "volume")
             or not isinstance(value["arguments"], dict)):
         raise ValueError("Invalid Matter accessory request")
     operation, arguments = value["operation"], value["arguments"]
@@ -390,7 +401,7 @@ def _worker(request, args, *, popen=None, input_stream=None, output_stream=None,
         _write_message(output_stream, closed, time.monotonic() + args.timeout, cancelled)
 
 
-async def _operate(controller, clusters, request, timeout):
+async def _operate(controller, clusters, request, timeout, subscriptions=None):
     operation, arguments = request["operation"], request["arguments"]
     if operation == "read_inputs":
         cluster = clusters.MediaInput
@@ -410,6 +421,16 @@ async def _operate(controller, clusters, request, timeout):
         values = response[REMOTE_BATTERY_ENDPOINT][cluster]
         return {name: None if isinstance(values[attribute], Nullable) else int(values[attribute])
                 for name, attribute in names.items()}
+    if operation == "read_playback":
+        cluster = clusters.MediaPlayback
+        state = cluster.Attributes.CurrentState
+        if not subscriptions:
+            # Its values change only with what the accessory reports.
+            subscriptions.append(await asyncio.wait_for(
+                controller.ReadAttribute(1, [(1, state)], reportInterval=(0, 60)), timeout))
+        response = await asyncio.wait_for(controller.ReadAttribute(1, [(1, state)]), timeout)
+        return {"read": int(response[1][cluster][state]),
+                "reported": int(subscriptions[0].GetAttributes()[1][cluster][state])}
     endpoint = 1
     if operation == "select_input":
         command = clusters.MediaInput.Commands.SelectInput(index=arguments["index"])
@@ -456,6 +477,7 @@ async def _native_session(request, args, stack_factory, manager_factory, cluster
     input_stream = sys.stdin.buffer if input_stream is None else input_stream
     storage = Path(args.storage)
     stack = manager = controller = None
+    subscriptions = []
     closed = None
     device_id = request["device_id"]
     try:
@@ -481,14 +503,18 @@ async def _native_session(request, args, stack_factory, manager_factory, cluster
             if request["operation"] == "close":
                 closed = request
                 break
-            result = await _operate(controller, clusters, request, args.timeout)
+            result = await _operate(controller, clusters, request, args.timeout, subscriptions)
             _store_reply(Path(args.response), _reply(request, result))
     finally:
         # Shutdown may finish native callbacks. Keep their loop alive until the
         # CHIP thread has stopped, and attempt every cleanup if one fails.
         try:
-            if controller is not None:
-                controller.Shutdown()
+            try:
+                for subscription in subscriptions:
+                    subscription.Shutdown()
+            finally:
+                if controller is not None:
+                    controller.Shutdown()
         finally:
             try:
                 if manager is not None:

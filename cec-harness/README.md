@@ -160,6 +160,9 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   inputs, checks keypad, playback, volume, mute and standby commands on local
   and member CEC wires, and verifies unsupported keys and an invalid input
   cause no control commands before a fresh supported key succeeds.
+- `functional_tests/matter_playback.py` (`--test matter_playback`): sends Play and
+  Pause, then changes the activity or turns off. Matter must go back to Not Playing
+  for a controller that reads the state and for one that subscribed to it.
 - `functional_tests/matter_pairing.py` (`--test matter_pairing`): opens Matter
   pairing beside paired remotes, asleep and awake; see [Matter pairing with sleeping remotes](#matter-pairing-with-sleeping-remotes).
 - `functional_tests/homekit.py` (`--test homekit`): pairs an aiohomekit IP
@@ -1658,6 +1661,7 @@ on the new board, or twice on the old one,
 `--test held_button` for home app presses of a key that a remote holds (requires an unpaired main),
 `--test lost_remote` for paired remotes that come back without their key (needs both Bluetooth adapters),
 `--test matter` for Matter accessory controls with local and member equipment,
+`--test matter_playback` for the Matter playback state after an activity change and after turning off,
 `--test matter_pairing` for Matter pairing and setup at boot beside paired remotes (needs both Bluetooth adapters),
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,
 `--test homekit_devices` for eight simultaneous devices of one HomeKit home,

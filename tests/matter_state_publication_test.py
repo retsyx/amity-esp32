@@ -41,6 +41,8 @@ public:
 };
 }
 enum class Attribute {power,current_input,input_list,mute,volume,playback_state};
+enum class PlaybackState {not_playing,playing,paused};
+PlaybackState requested_playback=PlaybackState::not_playing;
 std::vector<Attribute> reports;
 std::function<void()> during_report;
 void report(Attribute attribute){
