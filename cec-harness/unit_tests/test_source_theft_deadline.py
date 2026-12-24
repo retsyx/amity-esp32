@@ -1,5 +1,6 @@
 """Source-theft bounds use complete physical frames, independently of UI time."""
 
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
@@ -234,15 +235,27 @@ class SourceTheftDeadlineTests(unittest.TestCase):
                                            within=0.250, timeout=5)
                     self.assertEqual(avr.routing_assertions, ())
 
-    def test_source_deadline_cannot_be_extended_above_250_ms(self):
+    def test_route_restoration_has_one_second_at_most(self):
+        for elapsed_ns, expected_success in ((1_000_000_000, True), (1_000_000_001, False)):
+            with self.subTest(elapsed_ns=elapsed_ns):
+                fixture, announcement = self.fixture()
+                avr, player = fixture.member_avr, fixture.member_player
+                avr.receive(Frame(0, 15, 0x86, player.address.physical.to_bytes(2, "big"),
+                                  timestamp_ns=announcement.timestamp_ns + elapsed_ns))
+                self.clock.advance(3)
+                with nullcontext() if expected_success else self.assertRaises(TimeoutError):
+                    avr.wait_for_input(player, since=announcement.timestamp_ns, after=announcement, within=1)
+
+    def test_deadlines_cannot_be_extended(self):
         fixture, announcement = self.fixture()
-        for within in (0, -1, True, 0.250000001, 0.251, 1, 2, float("inf"), float("nan")):
-            with self.subTest(within=within):
-                with self.assertRaises(ValueError):
-                    fixture.member_player.wait_for_standby_after(announcement, within=within)
-                with self.assertRaises(ValueError):
-                    fixture.member_avr.wait_for_input(fixture.member_player, since=announcement.timestamp_ns,
-                                                      after=announcement, within=within)
+        never = 0, -1, True, 2, float("inf"), float("nan")
+        for within in (*never, 0.250000001, 0.251, 1):
+            with self.subTest(response="standby", within=within), self.assertRaises(ValueError):
+                fixture.member_player.wait_for_standby_after(announcement, within=within)
+        for within in (*never, 1.000000001):
+            with self.subTest(response="route", within=within), self.assertRaises(ValueError):
+                fixture.member_avr.wait_for_input(fixture.member_player, since=announcement.timestamp_ns,
+                                                  after=announcement, within=within)
 
 
 if __name__ == "__main__":

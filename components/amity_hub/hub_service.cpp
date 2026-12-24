@@ -70,7 +70,7 @@ struct HubService::Adapter : Transport {
     uint8_t front_address=15,back_address=15;uint16_t fallback_physical=0x1000;
     uint8_t requested_scan_sides=3;bool scan_running=false;
     std::array<int64_t,2> last_scan{{-120000000,-120000000}};int64_t last_claim=-5000000;
-    uint32_t dropped_tx=0,discovery_generation=0;Flight* sending_key=nullptr;
+    uint32_t dropped_tx=0,discovery_generation=0,thefts=0;Flight* sending_key=nullptr;
     bool setting_activity=false,pacing_receive=false,emitting_key_cleanup=false;
     enum class DiscoveryPhase {Idle,Claim,ScanBack,BackReplies,ScanFront,FinalReplies};
     struct DiscoveryState {DiscoveryPhase phase=DiscoveryPhase::Idle;uint8_t address=0,sides=0;int64_t deadline=0,quiet_since=0;}discovery;
@@ -242,6 +242,7 @@ struct HubService::Impl : Adapter {
 
 
     uint32_t applied_key_generation=0;
+    bool path_stolen_=false; // Since the activity was last sent to every Amity.
     bool setup_gates_input=false;
     std::atomic<int> reserved_target{-1};
     struct StepResult {system::OwnedIntent request;system::AdmissionResult result;};
@@ -622,17 +623,10 @@ struct HubService::Impl : Adapter {
     bool owner_activity_pending() const {
         const auto& root=*this;
         for(uint8_t id=0;id<amity::max_tentacles;++id)
-            if(auto* engine=const_cast<Impl&>(root).adapter(id))for(const auto& flight:engine->flights)if(holds_activity(flight)&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending)return true;
+            if(auto* engine=const_cast<Impl&>(root).adapter(id))for(const auto& flight:engine->flights)if(flight.used&&flight.activity&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending)return true;
         return false;
     }
-    // An activity step waits for the frames of the steps before it and for
-    // what received traffic had sent when the activity began. A path that is
-    // set up again follows a theft at once: it does not wait for the thief's
-    // Standby.
-    bool holds_activity(const Flight& flight)const{return flight.used&&flight.activity&&!(flight.received&&activity_hub.restoring_path());}
-    // Setting the path up again is not activity work to its user: it does not
-    // hold up buttons, and the activity stays started throughout.
-    bool activity_working()const{return (activity_hub.activity_pending()||step_pending)&&!activity_hub.restoring_path();}
+    bool activity_working()const{return activity_hub.activity_pending()||step_pending;}
     bool key_cleanup_pending()const{
         for(uint8_t id=0;id<amity::max_tentacles;++id)if(auto* engine=const_cast<Impl*>(this)->adapter(id))for(const auto& flight:engine->flights)
             if(flight.used&&flight.cleanup&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending)return true;
@@ -669,23 +663,19 @@ struct HubService::Impl : Adapter {
         }
     }
 
-    // Each owner pass takes the repair after a theft one step further. A choice
-    // that still waits, for a held button's release, sets up its own path.
-    void restore_path(){
-        if(owner_activity_commands.load()||(!activity_hub.restoring_path()&&(activity_hub.activity_pending()||step_pending)))return;
-        setting_activity=true;activity_hub.restore_path();setting_activity=false;
-        splice_staged_step();
-    }
-    // A step that still waits belongs to an earlier activity instance.
-    void stop_restoring_path(){
-        if(!activity_hub.restoring_path())return;
-        ++activity_instance;activity_hub.stop_restoring_path();step_pending=false;pending_step.reset();
+    esp_err_t request_activity(int index,bool notify_selection,uint32_t* accepted_selection,std::optional<system::ActivityId> expected);
+    esp_err_t repair_activity();
+    // A theft is repaired as by a long press of Power, after any start or repair
+    // in progress. Only the main can do that, for every Amity.
+    void repair_after_theft(){
+        if(!path_stolen_||!local_coordinator.load()||owner_activity_commands.load()||activity_hub.activity_pending()||step_pending)return;
+        if(activity_hub.current_activity()<0)path_stolen_=false;
+        else if(cached.current_activity==activity_hub.current_activity())repair_activity();
     }
 
     // A new choice is current at once. The ones before it begin no other step,
     // and what they have already sent goes out first.
     void stop_earlier_activities(){
-        stop_restoring_path();
         bool begun=true;
         for(auto i=deferred.begin();i!=deferred.end();){
             const auto& earlier=**i;
@@ -858,10 +848,6 @@ struct HubService::Impl : Adapter {
             }
             complete_owned(command,result);return true;
         }
-        // A new selection sets up its own path. New names and a new revision
-        // reach the repair of this one when it starts over.
-        if(!command.activity_started&&(activity_request(command)||command.kind==Kind::ScopedConfigure||command.kind==Kind::OwnedBind||
-           (command.kind==Kind::Key&&command.value==0x40&&!stale_key(command))))stop_restoring_path();
         if(command.kind==Kind::ScopedConfigure){
             if(!activity_hub.configure_scoped(command.configuration().activities)){
                 finish(command.reply,{system::AdmissionCode::stale,"The current activity changed before configuration apply"});return true;
@@ -1032,7 +1018,7 @@ struct HubService::Impl : Adapter {
     }
     void broadcast_selection(Command& command){
         if(command.selection_sent||!local_coordinator.load())return;
-        command.selection_sent=true;
+        command.selection_sent=true;path_stolen_=false;
         const auto state=activity_hub.snapshot();const bool selected=command.kind==Kind::Select;
         const auto next=selected&&command.value>=0&&static_cast<size_t>(command.value)<state.activities.size()?state.activities[command.value]:Activity{};
         shared_generation=std::max(shared_generation,activity_hub.scoped_generation());
@@ -1364,7 +1350,7 @@ struct HubService::Impl : Adapter {
         case C::invalid:case C::stale:error="An Amity could not complete the activity. Choose the activity again.";break;
         default:break;
         }
-        if(error&&!activity_hub.restoring_path()){last_activity_error=error;ESP_LOGW(TAG,"Activity step failed code=%d reason=%s",static_cast<int>(result.result.code),result.result.reason.c_str());}
+        if(error){last_activity_error=error;ESP_LOGW(TAG,"Activity step failed code=%d reason=%s",static_cast<int>(result.result.code),result.result.reason.c_str());}
         activity_hub.owned_step_result(actual,result.result);
         return true;
     }
@@ -1422,10 +1408,12 @@ struct HubService::Impl : Adapter {
             if(flight.used&&flight.activity&&!flight.received&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending)return true;
         return false;
     }
-    bool activity_settling(uint64_t){return activity_working()||(!activity_hub.restoring_path()&&activity_transmission_pending())||key_cleanup_roles;}
+    bool activity_settling(uint64_t){return activity_working()||activity_transmission_pending()||key_cleanup_roles;}
     void save_report(system::OwnedAdapterSnapshot report){
         auto old=std::find_if(owned_reports.begin(),owned_reports.end(),[&](const auto& r){return r.owner==report.owner&&r.adapter==report.adapter;});
-        if(old==owned_reports.end())owned_reports.push_back(std::move(report));else *old=std::move(report);
+        if(old==owned_reports.end()){owned_reports.push_back(std::move(report));return;}
+        if(old->boot==report.boot&&old->thefts!=report.thefts)path_stolen_=true;
+        *old=std::move(report);
     }
     bool receive_reports(){
         xSemaphoreTake(lock,portMAX_DELAY);
@@ -1453,6 +1441,7 @@ struct HubService::Impl : Adapter {
             if(found->discovering!=scanning||found->discovery_generation!=engine->discovery_generation){
                 found->discovering=scanning;found->discovery_generation=engine->discovery_generation;changed=true;
             }
+            if(found->thefts!=engine->thefts){found->thefts=engine->thefts;changed=true;}
             if(changed){observations_changed=true;changed_reports.push_back(*found);}
         }
         const bool configuration_changed=cached.applied_config_revision!=owned_config_revision||cached.applied_presentation_revision!=owned_presentation_revision;
@@ -1630,7 +1619,7 @@ struct HubService::Impl : Adapter {
                     changed=received||phase!=engine->discovery.phase||generation!=engine->discovery_generation||changed;
                     pending=pending||engine->transmissions_pending()||engine->discovery_pending();
                 }
-                p.restore_path();
+                p.repair_after_theft();
                 if(p.resume_discovered()){changed=true;p.publish();}
             }
             Command* command=nullptr;
@@ -1703,8 +1692,8 @@ bool HubService::Adapter::transmissions_pending() const {
     }
 bool HubService::Adapter::activity_step_pending() const {
         if(owner.claiming()||(adapter_id==0&&owner.step_pending))return true;
-        return std::any_of(flights.begin(),flights.end(),[&](const auto& flight){
-            return owner.holds_activity(flight)&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending;
+        return std::any_of(flights.begin(),flights.end(),[](const auto& flight){
+            return flight.used&&flight.activity&&flight.completion.result.load(std::memory_order_acquire)==cec::TxResult::Pending;
         });
     }
 bool HubService::Adapter::send(BusSide side, uint8_t destination, const uint8_t *data, size_t size) {
@@ -1773,7 +1762,7 @@ bool HubService::Adapter::request_lookup_scan(BusSide side) {
         return true;
     }
 bool HubService::Adapter::request_scan(BusSide side) { return request_lookup_scan(side); }
-void HubService::Adapter::path_stolen() { owner.activity_hub.path_stolen(); }
+void HubService::Adapter::path_stolen() { ++thefts;owner.path_stolen_=true; }
 std::string HubService::Adapter::osd_name() const { return owner.osd_name ? owner.osd_name() : Transport::osd_name(); }
 bool HubService::Adapter::decides_activity() const { return owner.local_coordinator.load(); }
 bool HubService::Adapter::follows_main() const {
@@ -2169,8 +2158,10 @@ esp_err_t HubService::commit_adapter_settings(system::BootId boot,
     return reply->settings_result;
 }
 esp_err_t HubService::request_activity(int index,uint32_t* accepted,std::optional<system::ActivityId> expected) { return request_activity(index,true,accepted,expected); }
-esp_err_t HubService::repair_activity() {
-    auto& p=*impl_;if(!p.lock)return ESP_ERR_INVALID_STATE;
+esp_err_t HubService::repair_activity() { return impl_->repair_activity(); }
+esp_err_t HubService::request_activity(int index,bool notify_selection,uint32_t* accepted,std::optional<system::ActivityId> expected) { return impl_->request_activity(index,notify_selection,accepted,expected); }
+esp_err_t HubService::Impl::repair_activity() {
+    auto& p=*this;if(!p.lock)return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(p.lock,portMAX_DELAY);
     const int target=p.activity_setup_in_progress()?p.reserved_target.load():p.cached.current_activity;
     std::optional<system::ActivityId> expected;
@@ -2182,9 +2173,9 @@ esp_err_t HubService::repair_activity() {
     return request_activity(target,false,nullptr,expected);
 }
 uint32_t HubService::activity_selection() const { return impl_->activity_selection.load(); }
-esp_err_t HubService::request_activity(int index, bool notify_selection,uint32_t* accepted_selection,std::optional<system::ActivityId> expected) {
+esp_err_t HubService::Impl::request_activity(int index, bool notify_selection,uint32_t* accepted_selection,std::optional<system::ActivityId> expected) {
     uint32_t receipt=0;
-    auto &p = *impl_; if (!p.lock) return ESP_ERR_INVALID_STATE;
+    auto &p = *this; if (!p.lock) return ESP_ERR_INVALID_STATE;
     if (!p.local_coordinator.load()) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(p.lock, portMAX_DELAY);
     if(p.scoped_configurations.load()){xSemaphoreGive(p.lock);return ESP_ERR_INVALID_STATE;}

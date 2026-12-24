@@ -663,7 +663,8 @@ static void connection_lost_before_start(){
     auto from=fixture_sent.size();fixture_incoming.push_back({4,active_source(8,0x1200)});bench.pump(6);
     CHECK(messages(from,{3,4,5,6}).empty(),"Game's source may announce itself");
     from=fixture_sent.size();fixture_incoming.push_back({4,active_source(4,0x1100)});bench.pump(6);
-    CHECK(count(from,4,4,{0x36})==1&&count(from,4,15,{0x86,0x12,0x00})==1&&count(from,3,15,{0x36})==0,"Watch's source is put to sleep, and nothing else is");
+    // Only the main repairs an activity, once it can reach this Amity again.
+    CHECK(count(from,4,4,{0x36})==1&&count(from,4,15,{0x86,0x12,0x00})==0&&count(from,3,15,{0x36})==0,"Watch's source is put to sleep, and nothing else is");
     CHECK(power_status(bench,3)==0&&power_status(bench,5)==0,"both adapters report on");
     bench.reconnect();from=fixture_sent.size();
     latest_task=bench.main_task;assert(bench.main->press_key(0x04,true));run_one_command();bench.pump(2);

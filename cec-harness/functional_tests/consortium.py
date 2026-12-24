@@ -52,7 +52,7 @@ def test_consortium():
                         for component in inactive:
                             component.assert_power(PowerState.STANDBY)
                         assert active_player.active and not thief.active
-                        activity.assert_active()
+                        activity.assert_active(within=1)
 
                         stopped = activity.standby()
                         for component in active:
@@ -112,7 +112,7 @@ def test_consortium_three_duts():
                                 for component in other:
                                     component.assert_power(PowerState.STANDBY)
                             assert active_player.active and all(not other[2].active for other in inactive)
-                            activity.assert_active()
+                            activity.assert_active(within=1)
 
                         stopped = activity.standby()
                         for component in active:
@@ -178,7 +178,7 @@ def _consortium_four_duts(main_name):
                                     for component in other:
                                         component.assert_power(PowerState.STANDBY)
                                 assert active_player.active and all(not other[2].active for other in inactive)
-                                activity.assert_active()
+                                activity.assert_active(within=1)
 
                             stopped = activity.standby()
                             for component in active:

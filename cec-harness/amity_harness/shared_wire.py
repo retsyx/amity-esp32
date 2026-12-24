@@ -5,7 +5,8 @@ adapters plugged into it hear each other. On the bench every DUT CEC pin has
 its own wire. ``SharedWire`` joins two of those wires at frame level:
 
 * The TV, receiver and other equipment on the wire answer on both pins with one
-  state (``TvAttachment``, ``AvrAttachment``, ``PlaybackAttachment``).
+  state (``TvAttachment``, ``AvrAttachment``, ``PlaybackAttachment``,
+  ``SwitchAttachment``).
 * On each pin an ``AdapterStandIn`` holds the logical address of the adapter
   on the other pin. The kernel ACKs for it, and it transmits only frames which
   that adapter really sent, unchanged. It never answers a request by itself: a
@@ -27,7 +28,7 @@ import time
 from urllib.error import HTTPError, URLError
 
 from .cec import CecError
-from .components import Component, PlaybackComponent, PowerState, TvComponent
+from .components import Component, PlaybackComponent, PowerState, SwitchComponent, TvComponent
 from .connections import TentacleEndpoint
 from .discovery import _identifier
 from .dut import AmityHTTPError
@@ -99,7 +100,18 @@ class PlaybackAttachment(_DeviceAttachment, PlaybackComponent):
         self._join(player)
 
 
-for _view, _names in ((TvAttachment, ("volume", "muted")), (PlaybackAttachment, ("active", "playing"))):
+class SwitchAttachment(_DeviceAttachment, SwitchComponent):
+    """The same switch seen by the adapter plugged into one of its inputs."""
+
+    def __init__(self, switch, endpoint, *, address, hooks=None):
+        if type(switch) is not SwitchComponent:
+            raise TypeError("A switch attachment needs its original switch component")
+        super().__init__(endpoint, switch.name, address=address, vendor_id=switch.vendor_id, hooks=hooks)
+        self._join(switch)
+
+
+for _view, _names in ((TvAttachment, ("volume", "muted")), (PlaybackAttachment, ("active", "playing")),
+                      (SwitchAttachment, ())):
     for _name in (*_SHARED_FIELDS, *_names):
         setattr(_view, _name, _DeviceField(_name))
 

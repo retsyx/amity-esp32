@@ -10,8 +10,9 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from amity_harness import (AvrAttachment, AvrComponent, CecAddress, CecError, CecSession, DUT, Frame,
-                           PlaybackComponent, PowerState, TvComponent, TxResult)
-from amity_harness.shared_wire import PlaybackAttachment, SharedWire, SharedWires, TvAttachment, adapter_address
+                           PlaybackComponent, PowerState, SwitchComponent, TvComponent, TxResult)
+from amity_harness.shared_wire import (PlaybackAttachment, SharedWire, SharedWires, SwitchAttachment, TvAttachment,
+                                       adapter_address)
 from amity_harness.theater import views
 from unit_tests.virtual_time import use_virtual_time
 
@@ -178,6 +179,18 @@ class SharedWireTests(SharedWireCase):
                 self.pins[self.second.front.gpio].hear(Frame(11, 15, 0x82, b"\x20\x00"))
                 self.sent(self.outer.front)
                 session.assert_healthy()
+
+    def test_switch_stays_on_and_follows_only_what_is_behind_it(self):
+        switch = SwitchComponent(self.avr, "Shared Switch", port=2)
+        behind = SwitchAttachment(switch, self.nested.front, address=CecAddress(14, "1.2.0.0"))
+        with CecSession((self.tv, self.avr, self.avr_input, self.player, self.player_input, switch, behind),
+                        backend_factory=self.pin):
+            self.assertEqual(switch.address, behind.address)
+            behind.receive(Frame(4, 15, 0x82, b"\x12\x10", timestamp_ns=time.monotonic_ns()))
+            for opcode, operands in ((0x82, b"\x11\x00"), (0x82, b"\x12\x00"), (0x86, b"\x10\x00"), (0x36, b"")):
+                switch.receive(Frame(0, 15, opcode, operands, timestamp_ns=time.monotonic_ns()))
+            self.assertEqual((switch.active_input, behind.active_input), (0x1210, 0x1210))
+            self.assertEqual((switch.power, behind.power), (PowerState.ON, PowerState.ON))
 
     def test_attachments_need_their_original_and_another_pin(self):
         with self.assertRaises(TypeError):

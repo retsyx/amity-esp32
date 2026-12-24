@@ -44,7 +44,8 @@ from functional_tests.source_theft import (test_source_theft, test_source_theft_
                                            test_source_theft_isolated_local)
 from functional_tests.dual_display import test_dual_display, test_dual_display_local
 from functional_tests.shared_wire import (test_shared_wire, test_shared_wire_consortium, test_shared_wire_quick_choice,
-                                          test_shared_wire_theft, test_shared_wire_theft_consortium)
+                                          test_shared_wire_theft, test_shared_wire_theft_behind_switch,
+                                          test_shared_wire_theft_consortium)
 from functional_tests.split_theater import test_split_theater_main_source, test_split_theater_member_source
 from functional_tests.soak import test_soak
 from functional_tests.consortium import (
@@ -83,7 +84,8 @@ if __name__ == "__main__":
                            "source_theft_isolated": (test_source_theft_isolated,
                                                      test_source_theft_isolated_local),
                            "shared_wire": (test_shared_wire, test_shared_wire_consortium),
-                           "shared_wire_theft": (test_shared_wire_theft, test_shared_wire_theft_consortium),
+                           "shared_wire_theft": (test_shared_wire_theft, test_shared_wire_theft_consortium,
+                                                 test_shared_wire_theft_behind_switch),
                            "shared_wire_quick_choice": test_shared_wire_quick_choice,
                            "qualified_names": test_qualified_names,
                            "missing_equipment": test_missing_equipment,

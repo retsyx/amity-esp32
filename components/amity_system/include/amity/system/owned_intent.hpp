@@ -101,6 +101,8 @@ struct OwnedAdapterSnapshot {
     uint32_t discovery_generation = 0;
     bool audio_status_known = false, muted = false;
     uint8_t volume = 127;
+    // Source thefts since boot. The main repairs the activity after each one.
+    uint32_t thefts = 0;
     std::vector<OwnedDeviceObservation> devices;
     std::vector<OwnedNeighborObservation> neighbors;
 };

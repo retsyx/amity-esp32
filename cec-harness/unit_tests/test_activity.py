@@ -573,6 +573,20 @@ class ActivityTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     activity.assert_active()
 
+    def test_assert_active_waits_only_so_long_for_a_repair_to_finish(self):
+        for lasts, expected_success in ((0.8, True), (1.2, False)):
+            with self.subTest(lasts=lasts):
+                f = Fixture()
+                activity = f.activity()
+                activity.start()
+                state, ends = f.state, self.clock.now + lasts
+                f.dut.get_state = lambda: {**state(), "activity_settling": self.clock.now < ends}
+                if expected_success:
+                    self.assertIs(activity.assert_active(within=1), activity)
+                else:
+                    with self.assertRaisesRegex(AssertionError, "settling"):
+                        activity.assert_active(within=1)
+
     def test_assert_active_rejects_reboot_config_read_race_and_closed_activity(self):
         f = self.fixture
         activity = f.activity()

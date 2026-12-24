@@ -650,13 +650,21 @@ class Activity:
                   after_ms=round((action.started_ns - first.started_ns) / 1e6))
         return action
 
-    def assert_active(self):
-        """Assert this exact saved activity is active on the scanned DUT boot."""
+    def assert_active(self, *, within=0):
+        """Assert this exact saved activity is active on the scanned DUT boot.
+
+        Amity repairs the activity after a source theft. ``within`` is how many
+        seconds it may still be doing so.
+        """
         trace = self._record("assert_active")
         try:
             if self._closed or not self._created:
                 raise RuntimeError("The test activity is not available")
+            deadline = time.monotonic() + within
             document, state = self._view()
+            while state.get("activity_settling") is True and time.monotonic() < deadline:
+                time.sleep(0.05)
+                document, state = self._view()
             trace["state"] = {key: state[key] for key in _STATE if key in state}
             matches = [index for index, row in enumerate(document["activities"])
                        if row.get("activity_id") == self.activity_id]

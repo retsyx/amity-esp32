@@ -28,11 +28,11 @@ def test_source_theft():
                 announcement = other.activate()
                 assert announcement.ok
                 other.wait_for_standby_after(announcement, within=0.250)
-                avr.wait_for_input(player, since=stolen, after=announcement, within=0.250)
+                avr.wait_for_input(player, since=stolen, after=announcement, within=1)
                 for component in (tv, avr, player):
                     component.assert_power(PowerState.ON)
                 assert player.active and not other.active
-                activity.assert_active()
+                activity.assert_active(within=1)
 
 
 def _source_theft_isolated(*, remote):

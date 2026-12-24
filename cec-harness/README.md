@@ -127,7 +127,8 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/shared_wire.py` (`--test shared_wire`): one TV and one
   receiver, each reached through two adapters of one Amity, and again of two
   Amities; see [Two adapters on one CEC wire](#two-adapters-on-one-cec-wire).
-  `--test shared_wire_theft` has another player take over that receiver.
+  `--test shared_wire_theft` has another player take over that receiver, also
+  with a CEC switch between the receiver and one of the adapters.
   `--test shared_wire_quick_choice` replaces an activity that is still starting
   with one whose source belongs to the other Amity.
 - `functional_tests/qualified_names.py`: uses identical equipment names and
@@ -607,13 +608,16 @@ announcement. `Component.activate()` returns the transmission's `TxResult`;
 the scenario requires a successful physical announcement.
 
 Amity must then send a fresh directed Standby command to the second player and
-a fresh Set Stream Path restoring the first player's physical address. Both
-must finish within 250 ms of the physical Active Source transmission:
+a fresh Set Stream Path restoring the first player's physical address. Standby
+must finish within 250 ms of the physical Active Source transmission and the
+restored route within 1 second:
 `other.wait_for_standby_after(announcement, within=0.250)` checks Standby and the
 resulting state, and
-`avr.wait_for_input(player, since=boundary, after=announcement, within=0.250)` checks
-route restoration against that same announcement. The 250 ms bound is an
-absolute maximum; normal remediation is expected to be much faster.
+`avr.wait_for_input(player, since=boundary, after=announcement, within=1)` checks
+route restoration against that same announcement. Amity repairs the activity as
+a long press of Power does, so its power commands come before the route. Both
+bounds are absolute maxima. `activity.assert_active(within=1)` then lets the
+repair finish.
 [Linux CEC timestamps](https://www.kernel.org/doc/html/v6.19/userspace-api/media/cec/cec-ioc-receive.html)
 mark the last transmitted/received byte, so the measured interval
 includes completion of the response frame. The helpers correlate the trigger
@@ -740,8 +744,10 @@ activity when the whole system is in standby. The activity's qualified source
 determines the owner-local mismatch; global standby permits no active source.
 There is no separate per-owner inactive state or flag.
 The wires are isolated, so this theft does not require a new Set Stream Path
-on the unaffected active owner. This differs from the shared-wire
-`source_theft.py` scenario, which requires physical route restoration.
+on the unaffected active owner. The main repairs the activity after every theft
+all the same, so the scenario gives it 1 second to finish. This differs from the
+shared-wire `source_theft.py` scenario, which requires physical route
+restoration.
 
 Returning each selected activity to standby requires fresh CEC Standby on its
 three components and leaves all six in Standby. Both temporary activities and
@@ -1056,8 +1062,8 @@ All HDMI ports of a real TV or receiver share one CEC wire, so two adapters
 plugged into it hear each other. On the bench each has its own wire.
 `amity_harness/shared_wire.py` joins two such wires at frame level:
 
-- `TvAttachment`, `AvrAttachment` and `PlaybackAttachment` give the equipment
-  one state behind both DUT pins.
+- `TvAttachment`, `AvrAttachment`, `PlaybackAttachment` and `SwitchAttachment`
+  give the equipment one state behind both DUT pins.
 - An `AdapterStandIn` on each pin holds the other adapter's logical address and
   sends only what that adapter really sent, unchanged. Requests to it are
   answered by the real adapter. Relayed records carry `relayed: true`.
@@ -1087,6 +1093,12 @@ still reaches that source. A second theft is repaired like the first, and then
 no command follows (`TheaterWatch.violations(..., quiet=True)`). The current
 source's own announcement, heard by both adapters, an announcement by the
 receiver itself and the TV's own menu are not thefts.
+
+`test_shared_wire_theft_behind_switch`, in the same group, puts a CEC switch
+(`SwitchComponent`) between the receiver and the second Amity's adapter. That
+Amity cannot tell what the receiver shows, and the one that hears the theft does
+not have the source, so the receiver returns to it only if the activity is
+repaired on both.
 
 `test_shared_wire_quick_choice` uses the two-Amity theater. The second choice,
 another activity or Off, follows the first at once or after 300 or 600 ms, from
@@ -1706,9 +1718,8 @@ separate from the ordinary hardware-free unit suite.
 operations.
 `--cec-timeout` independently defaults to one second for ordinary fresh power
 and routing assertions. Main preparation/reset use the separate 240-second
-`--enrollment-timeout`. Source-theft remediation has the stricter 250 ms physical
-window described above,
-including both Standby and shared-wire route restoration, regardless of either
+`--enrollment-timeout`. Source-theft remediation has the physical windows described above, 250 ms for
+Standby and 1 second for shared-wire route restoration, regardless of either
 option. Owner identity proof still uses bounded HTTP requests and can extend
 the caller's wall time while a request is in progress; accepted physical
 response timestamps must remain inside their original window.

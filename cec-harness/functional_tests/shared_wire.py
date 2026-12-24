@@ -3,9 +3,9 @@
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
-from amity_harness import (AvrAttachment, AvrComponent, CecAddress, DUT, Key, PlaybackComponent, PowerState, TestBed,
-                           TvComponent)
-from amity_harness.shared_wire import PlaybackAttachment, SharedWire, SharedWires, TvAttachment
+from amity_harness import (AvrAttachment, AvrComponent, CecAddress, DUT, Key, PlaybackComponent, PowerState,
+                           SwitchComponent, TestBed, TvComponent)
+from amity_harness.shared_wire import PlaybackAttachment, SharedWire, SharedWires, SwitchAttachment, TvAttachment
 from amity_harness.theater import OnCommand, TheaterFailure, TheaterWatch, views
 
 # Once the equipment reaches its expected state, watch every wire this long.
@@ -26,13 +26,15 @@ def _forget_addresses(main, *players):
 
 
 @contextmanager
-def _theater(*, remote):
+def _theater(*, remote, behind_switch=False):
     """TV input 1 leads to the receiver, TV input 2 to a console.
 
     Each path has its own adapter. The receiver's input 1 is a plain player.
     Its input 2 leads through another adapter to a nested player. A projector
     with the TV's own name is alone on a further adapter. One Amity owns all
     four adapters, or a member owns the one between the TV and the receiver.
+    With ``behind_switch``, a CEC switch is on the receiver's input 2 and the
+    nested player's adapter on the switch's input 1.
     """
     main = DUT("amity-dut")
     member = DUT("amity-dut-2") if remote else None
@@ -46,10 +48,17 @@ def _theater(*, remote):
     avr_input = AvrAttachment(avr, nested.front)
     plain = PlaybackComponent(avr, "Plain Player", port=1, address_type="tuner")
     plain_input = PlaybackAttachment(plain, nested.front, address=CecAddress(3, "1.1.0.0"))
-    nested_player = PlaybackComponent(nested.back, "Nested Player", address=CecAddress(4, "1.2.0.0"))
+    nested_address = "1.2.1.0" if behind_switch else "1.2.0.0"
+    nested_player = PlaybackComponent(nested.back, "Nested Player", address=CecAddress(4, nested_address))
     console = PlaybackComponent(second.back, "Console")
     projector = TvComponent(separate.front, tv.name)
     observed = (tv, tv_input, avr, avr_input, plain, plain_input, nested_player, console, projector)
+    receiver_wire = [(avr, avr_input), (plain, plain_input)]
+    switch = None
+    if behind_switch:
+        switch = SwitchComponent(avr, "HDMI Switch", port=2)
+        receiver_wire.append((switch, SwitchAttachment(switch, nested.front, address=CecAddress(14, "1.2.0.0"))))
+        observed += receiver_wire[-1]
 
     members = (member,) if remote else ()
     with TestBed(main, *members, *observed, members=members) as bed:
@@ -57,7 +66,7 @@ def _theater(*, remote):
             # The main's adapters have claimed. A member claims when it joins,
             # so its adapters then find the main's addresses in use.
             wires = SharedWires(bed, SharedWire(second.front, outer.front, [(tv_input, tv)]),
-                                SharedWire(nested.front, outer.back, [(avr_input, avr), (plain_input, plain)]))
+                                SharedWire(nested.front, outer.back, [(there, here) for here, there in receiver_wire]))
             wires.reserve()
             main.add_amity(member)
             wires.join()
@@ -65,20 +74,20 @@ def _theater(*, remote):
             # they find. The main started without it: scan, then select what
             # was found.
             main.scan_hdmi()
-            for connection, address in ((nested, "1.2.0.0"), (second, "2.0.0.0")):
+            for connection, address in ((nested, nested_address), (second, "2.0.0.0")):
                 setting = main.front_physical_address(connection.index, address)
                 setting.assert_address(detected=address, selected=address)
             bed.add_cleanup(lambda: _forget_addresses(main, nested_player, console))
         else:
             wires = SharedWires(bed, SharedWire(outer.front, second.front, [(tv, tv_input)]),
-                                SharedWire(outer.back, nested.front, [(avr, avr_input), (plain, plain_input)]))
+                                SharedWire(outer.back, nested.front, receiver_wire))
             wires.restart_main(main)
         scan = main.scan_hdmi()
         scan.assert_contains(*observed)
         for component in observed:
             scan.assert_on(component, component.endpoint)
         yield SimpleNamespace(main=main, bed=bed, tv=tv, tv_input=tv_input, avr=avr, avr_input=avr_input,
-                              plain=plain, nested_player=nested_player, console=console, projector=projector,
+                              plain=plain, nested_player=nested_player, console=console, projector=projector, switch=switch,
                               equipment=(tv, avr, plain, nested_player, console, projector))
 
 
@@ -266,6 +275,43 @@ def test_shared_wire_theft():
 
 def test_shared_wire_theft_consortium():
     _shared_wire_theft(remote=True)
+
+
+def test_shared_wire_theft_behind_switch():
+    """A player takes over a receiver whose current source is behind a CEC switch.
+
+    The member hears the theft and has no part in the way to the source. The
+    main's adapter has the source, but the switch hides from it what the
+    receiver shows. Only repairing the activity on both brings the source back.
+    """
+    failures = []
+    with _theater(remote=True, behind_switch=True) as room:
+        tv, avr, plain, nested, *_ = room.equipment
+        activity = room.main.create_activity("Nested player", display=tv, audio=avr, source=nested)
+
+        def act(step, action, *, on, inputs=None, hold=HOLD_SECONDS, quiet=False):
+            """Take one action and judge every command that followed it."""
+            with TheaterWatch(room.bed.session, (*room.equipment, room.switch), hold=hold) as watch:
+                action()
+                failures.extend(watch.violations(step, on=(*on, room.switch), inputs=inputs, quiet=quiet))
+
+        def take_over():
+            """The plain player starts by itself and the receiver follows it."""
+            seen = len(avr.routing_events)
+            assert plain.activate().ok
+            assert any(routing["physical_address"] == plain.address.physical and routing["applied"]
+                       for routing in avr.routing_events[seen:]), "The receiver did not follow the player that took over"
+
+        watching = {"on": (tv, avr, nested), "inputs": {tv: 1, avr: 2, room.switch: 1}}
+        act("Start the nested player", activity.start, **watching)
+        for attempt in ("first", "second"):
+            step = f"The plain player takes over, {attempt} time"
+            act(step, take_over, **watching)
+            act(f"{step}: nothing follows", lambda: None, hold=QUIET_SECONDS, quiet=True, **watching)
+        act("Turn the nested player off", activity.standby, on=())
+
+    if failures:
+        raise TheaterFailure("; ".join(failures))
 
 
 def test_shared_wire_quick_choice():

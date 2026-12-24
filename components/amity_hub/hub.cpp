@@ -752,10 +752,11 @@ void Hub::asked_by(BusSide side, uint8_t address) {
 }
 
 // A source puts itself on the display. Any other than the current one goes to
-// Standby, and the owner sets up the activity's path again.
+// Standby, and the activity is repaired. An adapter answers for what is behind it.
+// What it hears on its Display side is behind the adapter ahead of the receiver.
 void Hub::source_thief(BusSide side, uint8_t address, uint64_t at) {
-    const bool behind = side == BusSide::Back;
-    auto &neighbor = neighbors_[behind ? 1 : 0][address];
+    if (side == BusSide::Front) return;
+    auto &neighbor = neighbors_[1][address];
     // What the sender told about itself.
     const auto* sender = discovery_device(side, address);
     const auto physical = sender ? sender->physical_address : uint16_t{0xffff};
@@ -768,7 +769,7 @@ void Hub::source_thief(BusSide side, uint8_t address, uint64_t at) {
         discovered(side, address, 0x04); // Asks one that has not introduced itself.
         return true;
     };
-    auto& asked = asked_for_[behind ? 1 : 0];
+    auto& asked = asked_for_[1];
     const bool requested = !transport_.decides_activity() && !amity && asked.physical == physical && at < asked.at + answer_time_us;
     // Another Amity's input, or a source that it asked for, has made way since.
     if ((amity || (requested && asked.amity)) && replaced(side, at)) return;
@@ -779,7 +780,6 @@ void Hub::source_thief(BusSide side, uint8_t address, uint64_t at) {
         return true;
     };
     if (selected_ < 0) {
-        if (!behind) return;
         // Another Amity can have heard of an activity's start before this one.
         if (!transport_.decides_activity() && (amity || (own_adapter && !neighbor.answered) || wait())) return;
         // It can have asked for this source. A request from before this Amity heard
@@ -791,10 +791,6 @@ void Hub::source_thief(BusSide side, uint8_t address, uint64_t at) {
         send(BusSide::Front,15,{0x36});receive_step_=ReceiveStep::ForceBack;pending_resolution_=resume_received();
         return;
     }
-    // On its Display side an adapter answers only for the switch input that it
-    // selects for the activity. What the display or the switch shows by itself is
-    // not its concern, and the switch may say so whenever its input is selected.
-    if (!behind && !(selects_upstream_ && same_switch(physical_, physical))) return;
     // The activity's own lookup did not find the source, so this may be it.
     if (source_missing_ || wait()) return;
     const auto told = sender ? told_name(*sender) : std::string{};
@@ -823,19 +819,19 @@ void Hub::source_thief(BusSide side, uint8_t address, uint64_t at) {
     if (!amity && !requested) asked.taken_back = 0;
     else if (!(requested && std::exchange(asked.insisted, false)) && !insists(side, added) && (amity || asked.times > 1)) return;
 #ifdef ESP_PLATFORM
-    ESP_LOGI("amity_hub", "Source policy side=%s sender=%u current=%d source=%s amity=%d action=restore",
-        behind?"back":"front",address,selected_,current().source.c_str(),amity);
+    ESP_LOGI("amity_hub", "Source policy sender=%u current=%d source=%s amity=%d action=repair",
+        address,selected_,current().source.c_str(),amity);
 #endif
     // The activity's own display can announce itself, as for its menu, and so can
     // its sound device when the activity has just switched it on, before an input
     // is selected on its wire. Without them the activity would have no picture or
     // sound, so they only lose the input.
-    const auto& input = selected_input_[behind ? 1 : 0];
+    const auto& input = selected_input_[1];
     const bool own = uses(system::EquipmentRole::display, side, told) ||
         ((input.physical == 0xffff || at < input.at) && uses(system::EquipmentRole::audio, side, told));
     // What another Amity asked for is not turned off either: it can be the
     // source of the next activity, and that Amity turns off what is its own.
-    if (behind && !amity && !own && !(requested && asked.amity)) send(side, address, {0x36});
+    if (!amity && !own && !(requested && asked.amity)) send(side, address, {0x36});
     if (!replaced(side, at)) transport_.path_stolen();
 }
 
@@ -1114,7 +1110,7 @@ void ActivityHub::choose_standby(ActivityExecution& execution,const std::vector<
     execution.was_left_on=std::exchange(left_on_,std::move(kept));
 }
 void ActivityHub::stop_start(bool last_step_begun){
-    if(!activity_execution_||restoring_path())return;
+    if(!activity_execution_)return;
     using Step=ActivityExecution::Step;
     const auto& stopped=*activity_execution_;
     const size_t done=stopped.cursor-(!last_step_begun&&stopped.cursor);
@@ -1193,8 +1189,6 @@ bool ActivityHub::select_activity(int index, ActionReady ready) {
         execution.cursor=0;execution.step=Step::Announce;break;
     }
     case Step::Source:
-        // The steps from here on repair whatever happened before them.
-        if(!execution.source_started)path_stolen_=false;
         if(const auto source=target(execution.after.source);source&&source->port.octopus_id!=scoped_owner_){
             const auto sw=target(execution.after.switch_device);
             execution.step=sw&&sw->port.octopus_id==scoped_owner_?Step::Switch:Step::Audio;break;
@@ -1231,7 +1225,6 @@ bool ActivityHub::select_activity(int index, ActionReady ready) {
         }
         execution.step=Step::Source;if(pause_after_step())return false;break;
     case Step::Audio:
-        if(execution.path_only){execution.step=Step::Finish;break;}
         request_audio_status();
         execution.step=Step::Finish;if(pause_after_step())return false;break;
     case Step::ForceOwned:
@@ -1243,15 +1236,6 @@ bool ActivityHub::select_activity(int index, ActionReady ready) {
     case Step::Finish:
         activity_execution_.reset();return true;
     }
-}
-
-void ActivityHub::restore_path() {
-    if(!activity_execution_&&path_stolen_&&selected_>=0){
-        ActivityExecution execution;execution.after=current();execution.target=selected_;
-        execution.path_only=true;execution.step=ActivityExecution::Step::Announce;
-        activity_execution_=std::move(execution);
-    }
-    if(restoring_path())select_activity(selected_);
 }
 
 void ActivityHub::request_audio_status() {

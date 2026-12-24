@@ -349,7 +349,7 @@ void owned_snapshot_name_tests(){
 void owned_snapshot_wire_tests(){
     // The fullest report: every address of both wires, all values at their widest.
     m::OwnedAdapterSnapshot report;report.adapter=3;report.front_address=14;report.back_address=11;report.front_physical_address=0xf321;
-    report.discovery_generation=UINT32_MAX;report.volume=127;
+    report.discovery_generation=report.thefts=UINT32_MAX;report.volume=127;
     for(const auto side:{m::Side::front,m::Side::back})for(uint8_t address=0;address<15;++address){
         report.devices.push_back({side,std::string(14,'"'),address,255,0xffff,0xffffff,true});
         report.neighbors.push_back({side,address,uint16_t(0xfff0+address),bool(address&1)});
@@ -357,7 +357,7 @@ void owned_snapshot_wire_tests(){
     const auto body=packet(scope(),Kind::scoped_result,"{\"snapshot\":"+owned_snapshot_json(report)+"}");
     assert(frame(body).size());Envelope out;assert(parse_envelope(body,out)==Error::none);
     m::OwnedAdapterSnapshot decoded;assert(parse_owned_snapshot(*out.payload.get("snapshot"),decoded));
-    assert(decoded.front_address==14&&decoded.back_address==11&&decoded.front_physical_address==0xf321&&decoded.devices.size()==30&&decoded.neighbors.size()==30);
+    assert(decoded.front_address==14&&decoded.back_address==11&&decoded.front_physical_address==0xf321&&decoded.thefts==UINT32_MAX&&decoded.devices.size()==30&&decoded.neighbors.size()==30);
     for(size_t i=0;i<30;++i){const auto& sent=report.neighbors[i];const auto& got=decoded.neighbors[i];
         assert(got.side==sent.side&&got.logical_address==sent.logical_address&&got.physical_address==sent.physical_address&&got.amity==sent.amity);}
     const auto rejected=[&](auto change){Json bad=*out.payload.get("snapshot");change(bad);return !parse_owned_snapshot(bad,decoded);};
@@ -367,6 +367,7 @@ void owned_snapshot_wire_tests(){
     assert(rejected([](Json& v){*v.get("neighbors")=Json{};}));
     for(const auto* key:{"front_address","back_address"})assert(rejected([&](Json& v){v.get(key)->integer=16;}));
     assert(rejected([](Json& v){v.get("front_physical_address")->integer=65536;}));
+    assert(rejected([](Json& v){v.get("thefts")->integer=uint64_t(UINT32_MAX)+1;}));
 }
 void saved_name_transport_tests(){
     // Activity and context intents carry saved names to every member. Each name

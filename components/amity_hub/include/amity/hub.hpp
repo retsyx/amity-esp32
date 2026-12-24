@@ -70,8 +70,8 @@ public:
     virtual bool activity_step_pending() const { return false; }
     // Fence queued wire work before an endpoint can identify another appliance.
     virtual void invalidate_binding(BusSide, uint8_t) {}
-    // Something else took over a wire on the current activity's path. Its
-    // owner sets the path up again.
+    // Something else took over a wire on the current activity's path. The
+    // activity is repaired on every Amity, as by a long press of Power.
     virtual void path_stolen() {}
     // This Amity decides which activity is current. Any other one may still
     // have to learn of a new one.
@@ -303,15 +303,7 @@ public:
     // may not have begun yet. What it still had to turn off is the newer one's
     // to decide, and what it had not turned on yet is not on.
     void stop_start(bool last_step_begun);
-    void cancel_activity(){activity_execution_.reset();next_owned_generation_.reset();next_aliases_.clear();path_stolen_=false;}
-    // Another source took over a wire on the current activity's path. The
-    // steps that set the path up at its start run again, after any start in
-    // progress and without its power commands. Each call takes them further.
-    void path_stolen(){path_stolen_=true;}
-    void restore_path();
-    bool restoring_path()const{return activity_execution_&&activity_execution_->path_only;}
-    // Whatever changes the activity or its names comes first.
-    void stop_restoring_path(){if(restoring_path()){activity_execution_.reset();path_stolen_=true;}}
+    void cancel_activity(){activity_execution_.reset();next_owned_generation_.reset();next_aliases_.clear();}
     // Nothing is current any more; the next selection starts from no activity.
     void clear_selection(){left_on_.clear();if(selected_>=0){selected_=-1;++activity_generation_;}}
     Snapshot snapshot() const;
@@ -352,11 +344,10 @@ private:
     struct ActivityExecution {
         enum class Step { Release, Off, On, Source, Switch, Announce, Audio, ForceOwned, Finish };
         Activity before,after;std::vector<std::string> before_names,after_names;std::vector<system::QualifiedDeviceName> standby;std::vector<LeftOn> was_left_on;
-        int target=-1;size_t cursor=0;Step step=Step::Off;bool repair=false,path_only=false,waiting_tx=false,source_started=false,source_done=false,switch_started=false,switch_done=false;
+        int target=-1;size_t cursor=0;Step step=Step::Off;bool repair=false,waiting_tx=false,source_started=false,source_done=false,switch_started=false,switch_done=false;
         std::optional<bool> source_present;system::AdmissionCode switch_result=system::AdmissionCode::accepted;std::vector<system::CecPortRef> force_ports;
     };
     std::optional<ActivityExecution> activity_execution_;
-    bool path_stolen_ = false; // Since its first announcement last went out.
     int selected_ = -1;
     uint32_t activity_generation_ = 0;
     bool audio_status_known_ = false, muted_ = false;

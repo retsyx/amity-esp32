@@ -383,7 +383,9 @@ static void names_added_to_a_selection(){
         fixture_sent.clear();fixture_incoming.push_back({2,active(4)});run_idle(6);
         assert(!sent(2,0x36)&&!sent(1,0x82));
         fixture_incoming.push_back({2,{{0x8f,0x87,0,0,0x10},5}});fixture_incoming.push_back({2,active(8)});run_idle(6);
-        assert(sent(2,0x36)==1&&sent(1,0x82)==1);
+        // The member turns the thief off. The main has the activity repaired.
+        assert(sent(2,0x36)==1&&!sent(1,0x82));
+        const auto reports=hub.owned_snapshots();assert(reports.size()==1&&reports[0].thefts==1);
         fixture_tick=100000;
     }
 }
@@ -442,8 +444,11 @@ static void distributed_source_comparison(){
         const int thief_gpio=selected?2:4;const int source_gpio=selected?4:2;
         fixture_sent.clear();fixture_incoming.push_back({thief_gpio,active(4)});
         latest_task=selected?primary_task:other_task;run_idle(1);latest_task=primary_task;run_idle(1);
-        assert(count(thief_gpio,4,0x36)==1&&count(source_gpio,15,0x86)==0&&count(thief_gpio,15,0x86)==0);
-        assert(count(selected?1:3,15,0x82)==0);
+        // The main repairs the activity, whoever heard the theft. Nothing of the
+        // other activity takes part in that.
+        advance(32);
+        assert(count(thief_gpio,4,0x36)==1&&count(source_gpio,15,0x86)==1&&count(thief_gpio,15,0x86)==0);
+        assert(count(selected?1:3,15,0x82)==0&&count(selected?3:1,15,0x82)==1);
         assert(primary.snapshot().current_activity==selected&&primary.activity_generation()==generation);
         fixture_sent.clear();fixture_incoming.push_back({source_gpio,active(4)});
         latest_task=selected?other_task:primary_task;run_idle(1);latest_task=primary_task;run_idle(1);
@@ -515,11 +520,11 @@ static void three_owner_standby_cycles(){
             assert(count(back,15,0x86)==(owner==selected));
         }
         for(int thief:{0,1,2})if(thief!=selected){
-            fixture_sent.clear();fixture_incoming.push_back({2+2*thief,player_active});advance(2);
+            fixture_sent.clear();fixture_incoming.push_back({2+2*thief,player_active});advance(40);
             for(int owner:{0,1,2}){
                 assert(count(2+2*owner,4,0x36)==(owner==thief));
-                assert(count(2+2*owner,15,0x86)==0);
-                assert(count(1+2*owner,15,0x82)==0);
+                assert(count(2+2*owner,15,0x86)==(owner==selected));
+                assert(count(1+2*owner,15,0x82)==(owner==selected));
             }
             assert(primary.snapshot().current_activity==selected&&primary.activity_generation()==generation);
         }

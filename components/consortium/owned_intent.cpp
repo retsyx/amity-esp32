@@ -120,7 +120,7 @@ std::string owned_intent_json(const model::OwnedIntent& x) {
 // A device whose reported name the main cannot admit has no name the
 // consortium can address, so its report carries it unresolved.
 std::string owned_snapshot_json(const model::OwnedAdapterSnapshot& s) {
-    std::string out="{\"adapter\":"+std::to_string(s.adapter)+",\"front_address\":"+std::to_string(s.front_address)+",\"back_address\":"+std::to_string(s.back_address)+",\"front_physical_address\":"+std::to_string(s.front_physical_address)+",\"ready\":"+(s.ready?"true":"false")+",\"discovering\":"+(s.discovering?"true":"false")+",\"discovery_generation\":"+std::to_string(s.discovery_generation)+",\"audio_status_known\":"+(s.audio_status_known?"true":"false")+",\"muted\":"+(s.muted?"true":"false")+",\"volume\":"+std::to_string(s.volume)+",\"devices\":[";
+    std::string out="{\"adapter\":"+std::to_string(s.adapter)+",\"front_address\":"+std::to_string(s.front_address)+",\"back_address\":"+std::to_string(s.back_address)+",\"front_physical_address\":"+std::to_string(s.front_physical_address)+",\"ready\":"+(s.ready?"true":"false")+",\"discovering\":"+(s.discovering?"true":"false")+",\"discovery_generation\":"+std::to_string(s.discovery_generation)+",\"audio_status_known\":"+(s.audio_status_known?"true":"false")+",\"muted\":"+(s.muted?"true":"false")+",\"volume\":"+std::to_string(s.volume)+",\"thefts\":"+std::to_string(s.thefts)+",\"devices\":[";
     for(const auto& d:s.devices){if(out.back()!='[')out+=',';const bool named=model::valid_osd_name(d.osd_name);out+="{\"side\":\""+std::string(model::side_name(d.side))+"\",\"osd_name\":"+model::json_quote(named?std::string_view(d.osd_name):std::string_view{})+",\"logical_address\":"+std::to_string(d.logical_address)+",\"physical_address\":"+std::to_string(d.physical_address)+",\"device_type\":"+std::to_string(d.device_type)+",\"vendor_id\":"+std::to_string(d.vendor_id)+",\"resolved\":"+(d.resolved&&named?"true":"false")+"}";}
     out+="],\"neighbors\":[";
     for(const auto& n:s.neighbors){if(out.back()!='[')out+=',';out+="{\"side\":\""+std::string(model::side_name(n.side))+"\",\"logical_address\":"+std::to_string(n.logical_address)+",\"physical_address\":"+std::to_string(n.physical_address)+",\"amity\":"+(n.amity?"true":"false")+"}";}
@@ -129,7 +129,7 @@ std::string owned_snapshot_json(const model::OwnedAdapterSnapshot& s) {
 bool parse_owned_snapshot(const Json& v,model::OwnedAdapterSnapshot& out) {
     model::OwnedAdapterSnapshot x;uint64_t n=0;
     // The authenticated link identifies the reporting owner and its boot.
-    if(!closed(v,{"adapter","front_address","back_address","front_physical_address","ready","discovering","discovery_generation","audio_status_known","muted","volume","devices","neighbors"})||!json_uint(v.get("adapter"),n,0,amity::last_tentacle_id))return false;
+    if(!closed(v,{"adapter","front_address","back_address","front_physical_address","ready","discovering","discovery_generation","audio_status_known","muted","volume","thefts","devices","neighbors"})||!json_uint(v.get("adapter"),n,0,amity::last_tentacle_id))return false;
     x.adapter=static_cast<uint8_t>(n);
     if(!json_uint(v.get("front_address"),n,0,15))return false;
     x.front_address=static_cast<uint8_t>(n);
@@ -141,6 +141,8 @@ bool parse_owned_snapshot(const Json& v,model::OwnedAdapterSnapshot& out) {
     x.discovery_generation=static_cast<uint32_t>(n);
     if(!json_bool(v.get("ready"),x.ready)||!json_bool(v.get("discovering"),x.discovering)||!json_bool(v.get("audio_status_known"),x.audio_status_known)||!json_bool(v.get("muted"),x.muted)||!json_uint(v.get("volume"),n,0,127))return false;
     x.volume=static_cast<uint8_t>(n);
+    if(!json_uint(v.get("thefts"),n,0,UINT32_MAX))return false;
+    x.thefts=static_cast<uint32_t>(n);
     const auto* devices=v.get("devices");if(devices->type!=Json::Type::array||devices->array.size()>30)return false;
     for(const auto& value:devices->array){model::OwnedDeviceObservation d;std::string side;
         if(!closed(value,{"side","osd_name","logical_address","physical_address","device_type","vendor_id","resolved"})||!json_string(value.get("side"),side,4,5)||!model::parse_side(side)||!json_string(value.get("osd_name"),d.osd_name,0,14)||!json_uint(value.get("logical_address"),n,0,14))return false;

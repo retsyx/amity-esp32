@@ -305,8 +305,8 @@ static void cold_switch_resumes_after_single_suppression(){
         const auto active=std::find_if(fixture_sent.begin(),fixture_sent.end(),[](const auto& tx){return tx.gpio==1&&tx.frame.size==4&&tx.frame.data[1]==0x82;});
         assert(poll!=fixture_sent.end());
         assert(standby!=fixture_sent.end()&&standby<poll);
-        // The path is set up as at the activity's start: the display first.
-        assert(active!=fixture_sent.end()&&standby<active&&active<poll);
+        // The activity is repaired: its power commands look for what is missing first.
+        assert(active!=fixture_sent.end()&&poll<active);
         if(found)assert(input!=fixture_sent.end()&&poll<input&&input<release&&release!=fixture_sent.end());
         else assert(input==fixture_sent.end());
         fixture_admission={};fixture_send={};

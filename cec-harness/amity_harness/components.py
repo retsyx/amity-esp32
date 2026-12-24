@@ -345,12 +345,12 @@ class Component:
             raise AssertionError("The Active Source transmission belongs to a different component, session or wire")
         return announcement.timestamp_ns
 
-    def _response_timing(self, after, within):
+    def _response_timing(self, after, within, longest=0.250):
         if after is None and within is None:
             return {}
         if (after is None or isinstance(within, bool) or not isinstance(within, (int, float))
-                or not math.isfinite(within) or not 0 < within <= 0.250):
-            raise ValueError("Source-theft remediation needs a positive deadline of at most 250 ms")
+                or not math.isfinite(within) or not 0 < within <= longest):
+            raise ValueError(f"This response to a source theft needs a positive deadline of at most {longest * 1000:.0f} ms")
         return {"trigger_wire_timestamp_ns": self._activation_timestamp(after),
                 "trigger_frame": after.frame.raw.hex(":"), "max_elapsed_ns": int(within * 1_000_000_000)}
 
@@ -661,7 +661,9 @@ class Component:
         return self._wait_for_routing(number, since=since, timeout=timeout, command="select_av_input")
 
     def _wait_for_routing(self, expected, *, since, timeout, command, after=None, within=None):
-        timing = self._response_timing(after, within)
+        # The thief goes to Standby at once. The repair that brings the source
+        # back sends its power commands first.
+        timing = self._response_timing(after, within, longest=1)
         session, started, source, owner_scan = self._wire_context(since)
         switch = command == "select_av_input"
         field = "input" if switch else "physical_address"
@@ -1098,6 +1100,28 @@ class AvrComponent(Component):
             self.muted = not self.muted
         elif key in (0x65, 0x66):
             self.muted = key == 0x65
+
+
+class SwitchComponent(Component):
+    """A CEC switch. It is always on and selects the input of a source behind it."""
+
+    device_type = 6
+    logical_address_type = 5
+    logical_addresses = (14,)
+    all_device_types = 0x04
+    can_route = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, power=PowerState.ON, **kwargs)
+        self.active_input = None
+
+    def handle(self, frame):
+        if frame.opcode in (0x82, 0x86) and frame.destination == 15 and len(frame.operands) == 2:
+            physical, own = int.from_bytes(frame.operands, "big"), self.address.physical
+            if physical != own and f"{physical:04x}".startswith(f"{own:04x}".rstrip("0")):
+                self.active_input = physical
+        elif frame.opcode != 0x36:
+            super().handle(frame)
 
 
 class PlaybackComponent(Component):
