@@ -587,6 +587,41 @@ class BLEInputEvidenceTests(unittest.TestCase):
                         evidence.assert_tap(f.keyboard, f.player)
                 self.assertEqual(f.keyboard.commands[-1], ((), 0))
 
+    def test_receive_coverage_waits_for_the_last_answer_within_a_limit(self):
+        # One message each two thirds of a budget: three of them, or without an end.
+        for answers in (3, None):
+            with self.subTest(answers=answers), self.fixture() as f:
+                f.session._wire_idle_since_ns = {component.gpio: 0 for component in f.components}
+                with BLEInputEvidence(f.main, f.scan) as evidence:
+                    started, budget, wait = time.monotonic_ns(), evidence._budget(), evidence._condition.wait
+                    count = 0
+
+                    def busy(timeout):
+                        nonlocal count
+                        if answers is None or count < answers:
+                            count += 1
+                            self.clock.advance(budget * 2 / 3e9)
+                            f.session._record(f.avr, "rx", Frame(0, 5, 0x46, timestamp_ns=time.monotonic_ns()))
+                        else:
+                            f.session._wire_idle_since_ns = {gpio: time.monotonic_ns()
+                                                             for gpio in f.session._wire_idle_since_ns}
+                        return wait(0)
+
+                    evidence._condition.wait = busy
+                    try:
+                        if answers is None:
+                            with self.assertRaisesRegex(TimeoutError, "coverage did not drain"):
+                                evidence._drain(started)
+                            self.assertLess(time.monotonic_ns() - started, 6 * budget)
+                        else:
+                            self.assertEqual(set(evidence._drain(started)), {str(c.gpio) for c in f.components})
+                            self.assertGreater(time.monotonic_ns() - started, budget)
+                    finally:
+                        evidence._condition.wait = wait
+                    f.session._wire_idle_since_ns = {component.gpio: time.monotonic_ns() + 10**12
+                                                     for component in f.components}
+                    evidence.assert_tap(f.keyboard, f.player)
+
     def test_slow_ui_preflight_does_not_consume_each_input_changes_cec_budget(self):
         # Each UI preflight takes six seconds.
         with self.fixture() as f:

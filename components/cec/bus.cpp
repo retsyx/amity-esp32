@@ -344,8 +344,8 @@ void Bus::Impl::service() {
                 xQueueReset(result);
                 portENTER_CRITICAL(&r.lock);
                 const bool retry = attempt && !collided;
-                const bool begun = engine.begin(work.frame, now, collided ? FreeTime::AfterCollision :
-                    retry ? FreeTime::Retry : FreeTime::NewFrame, fence);
+                const bool begun = engine.begin(work.frame, now,
+                    attempt || collided ? FreeTime::Retry : FreeTime::NewFrame, fence);
                 if (begun && retry) ++stats.retries;
                 portEXIT_CRITICAL(&r.lock);
                 if (begun) { ++attempt; attempt_pending = true; attempt_started_us = now; return; }

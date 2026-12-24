@@ -147,14 +147,26 @@ class BLEInputEvidence:
         return self._wait(find, deadline_ns=deadline_ns, message="No fresh physical BLE key release")
 
     def _drain(self, through):
-        deadline_ns = max(time.monotonic_ns(), through) + self._budget()
-        wires = {component.gpio for component in self.components}
-        def drained(_):
+        # The budget runs from the last message. A component that has returned
+        # answers one question after another, and the wire's receive queue only
+        # empties after the last answer.
+        budget, wires = self._budget(), {component.gpio for component in self.components}
+        limit_ns = max(time.monotonic_ns(), through) + 5 * budget
+        last, deadline_ns = None, 0
+        while True:
+            self._live()
             with self.session._lock:
-                covered = all(self.session._wire_idle_since_ns.get(gpio, 0) >= through for gpio in wires)
-            return True if covered and time.monotonic_ns() >= through else None
-        self._wait(drained, deadline_ns=deadline_ns, message="BLE key receive coverage did not drain")
-        return {str(gpio): self.session._wire_idle_since_ns[gpio] for gpio in sorted(wires)}
+                idle = {str(gpio): self.session._wire_idle_since_ns.get(gpio, 0) for gpio in sorted(wires)}
+                record = self.session._records[-1] if self.session._records else None
+            now = time.monotonic_ns()
+            if now >= through and all(since >= through for since in idle.values()):
+                return idle
+            if not deadline_ns or record is not last:
+                last, deadline_ns = record, min(max(now, through) + budget, limit_ns)
+            if now >= deadline_ns:
+                raise TimeoutError("BLE key receive coverage did not drain")
+            with self._condition:
+                self._condition.wait(min((deadline_ns - now) / 1e9, .02))
 
     def _budget(self):
         return int(self.dut._runtime.cec_timeout * 1e9)

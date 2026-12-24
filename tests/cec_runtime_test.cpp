@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <vector>
 
 static cec::Frame frame(std::initializer_list<uint8_t> bytes) {
     cec::Frame f;
@@ -78,6 +79,69 @@ static void observation_tests() {
         assert(d.engines[0].take_result() == cec::TxResult::Success);
         assert(d.engines[1].take_result() == cec::TxResult::ArbitrationLost);
         cec::Frame rx; assert(d.engines[2].take_received(rx) && same(rx, f));
+    }
+}
+// HDMI-CEC, CEC Table 4: from the start of a frame's last bit, its sender waits
+// at least 7 bit periods for another one, a new sender 5, and one whose last
+// attempt was not successful 3.
+struct Timed : Domain {
+    std::vector<uint64_t> began; // Every bit on the wire.
+    void watch(uint64_t duration) {
+        for (const auto end = now + duration; now < end;) {
+            const bool was_low = low;
+            run(50);
+            if (low && !was_low) began.push_back(now - 50);
+        }
+    }
+    void finish(unsigned engine) { while (engines[engine].busy()) watch(50); }
+    // Whether the frames after the first waited this many bit periods.
+    bool waited(std::initializer_list<unsigned> periods) {
+        std::vector<uint64_t> waits;
+        for (size_t i = 1; i + 1 < began.size(); ++i) if (began[i + 1] - began[i] == 4500) waits.push_back(began[i] - began[i - 1]);
+        began.clear();
+        if (waits.size() != periods.size()) return false;
+        size_t i = 0;
+        for (const auto count : periods) { if (waits[i] < count * 2400 || waits[i] > count * 2400 + 100) return false; ++i; }
+        return true;
+    }
+};
+static void free_time_tests() {
+    using cec::FreeTime; using cec::TxResult;
+    const auto each = [](Timed &d) { for (unsigned i = 0; i < 3; ++i) d.engines[i].set_address(i == 0 ? 4 : i == 1 ? 5 : 8); };
+    // The last bit is short in a broadcast, and long where a device acknowledges.
+    for (const uint8_t to : {15, 5}) {
+        Timed d; each(d);
+        const auto from = [&](uint8_t address) { return frame({static_cast<uint8_t>(address << 4 | to), 0x36}); };
+        assert(d.engines[0].begin(from(4), d.now)); d.watch(20000);
+        assert(d.engines[2].begin(from(8), d.now)); d.finish(0);
+        // It sent the last frame but one, so it is a new sender again.
+        d.watch(20000); assert(d.engines[0].begin(from(4), d.now)); d.finish(0);
+        assert(d.engines[0].take_result() == TxResult::Success && d.engines[0].begin(from(4), d.now)); d.finish(0);
+        assert(d.engines[0].take_result() == TxResult::Success && d.engines[2].take_result() == TxResult::Success);
+        assert(d.waited({5, 5, 7}));
+    }
+    { // Nobody answers.
+        Timed d; each(d);
+        for (const auto free_time : {FreeTime::NewFrame, FreeTime::Retry, FreeTime::Retry}) {
+            assert(d.engines[0].begin(frame({0x40, 0x8f}), d.now, free_time)); d.finish(0);
+            assert(d.engines[0].take_result() == TxResult::Nack);
+        }
+        assert(d.waited({3, 3}));
+    }
+    { // One that lost a collision goes before a new frame of any other.
+        Timed d; each(d);
+        assert(d.engines[0].begin(frame({0x4f, 0x36}), d.now) && d.engines[2].begin(frame({0x8f, 0x36}), d.now));
+        d.finish(2); assert(d.engines[2].take_result() == TxResult::ArbitrationLost);
+        assert(d.engines[2].begin(frame({0x8f, 0x36}), d.now, FreeTime::Retry) && d.engines[1].begin(frame({0x5f, 0x36}), d.now));
+        d.finish(0); assert(d.engines[0].begin(frame({0x4f, 0x36}), d.now)); d.finish(2);
+        assert(d.engines[2].take_result() == TxResult::Success && d.engines[0].busy() && d.engines[1].busy());
+        assert(d.waited({3}));
+    }
+    { // A wire held low for long, as without power, was not free meanwhile.
+        cec::Engine e; assert(e.begin(frame({0x4f, 0x36}), 0));
+        uint64_t started = 0;
+        for (uint64_t now = 0; now < 100000 && !started; now += 50) if (e.tick(now, now >= 50000)) started = now;
+        assert(started >= 62000 && started <= 62100);
     }
 }
 static void parallel_line_tests() {
@@ -157,6 +221,6 @@ static void profile_tests() {
 
 }
 int main() {
-    observation_tests(); parallel_line_tests(); profile_tests();
+    observation_tests(); free_time_tests(); parallel_line_tests(); profile_tests();
     std::puts("CEC monitor ownership, frame-atomic policy, eight-engine simulation and board validation passed");
 }

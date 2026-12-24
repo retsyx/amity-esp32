@@ -70,6 +70,9 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/hdmi_scan_traffic.py` (`--test hdmi_scan_traffic`): the AVR
   keeps polling for an absent device during a scan. Amity must turn from the
   AVR's wire to the TV's about as soon as on a quiet wire.
+- `functional_tests/reply_timing.py` (`--test reply_timing`): measures on the
+  wire how long Amity waits before it answers the TV. An answer that is ready
+  starts five bit periods after the TV's last bit, not seven.
 - `functional_tests/usb_reboot.py`: verifies a USB chip reboot through `DUT.usb_reboot()`
   using a fresh authenticated boot identity and unchanged saved configuration.
 - `functional_tests/http_redirect.py` (`--test http_redirect`): sends plain HTTP

@@ -359,7 +359,9 @@ static void lost_collision_tests() {
     assert(heard.size() == 6 && same(heard[0].frame, answer) && same(heard[1].frame, press));
     assert(same(heard[2].frame, answer) && same(heard[3].frame, release));
     assert(same(heard[4].frame, answer) && same(heard[5].frame, answer));
-    assert(collisions() == before.arbitration_losses + 2 && loser.statistics().retries == before.retries);
+    // Its release starts nothing at the same time: each port in turn is the one
+    // that did not send last.
+    assert(collisions() == before.arbitration_losses + 1 && loser.statistics().retries == before.retries);
     assert(loser.statistics().tx_errors == before.tx_errors && warning_logs.size() == logged);
     assert(winner.statistics().arbitration_losses == 0);
 
@@ -383,7 +385,7 @@ static void lost_collision_tests() {
     for (const bool waiting : {false, true}) {
         settle(); before = loser.statistics(); generation.store(1);
         meanwhile = [&] {
-            if (waiting ? !heard.empty() && now >= heard.front().at + 8000 : collisions() > before.arbitration_losses)
+            if (waiting ? !heard.empty() && now >= heard.front().at + 4000 : collisions() > before.arbitration_losses)
                 generation.store(2);
         };
         assert(winner.send_guarded(answer, {}) && loser.send_async_guarded(press, {&generation, 1}, pressed, 1));
@@ -417,6 +419,22 @@ static void lost_collision_tests() {
     assert(pressed.result.load() == cec::TxResult::LineError && collisions() == before.arbitration_losses);
     assert(warning_logs.back().find("result LineError, attempts 1, started true, reason LowLine, ") != std::string::npos);
     before_tick = {}; external_low = 0; joined_pins = 0; gpio_set_level(winner_pin, 1);
+}
+
+// Three ports on one wire with more to say than a frame may lose collisions.
+// Two must not take turns for as long as the third, which always loses, waits.
+static void shared_wire_turns_tests() {
+    constexpr std::array<unsigned, 3> pins{32, 33, 34};
+    constexpr std::array<uint8_t, 3> addresses{4, 8, 11};
+    joined_pins = 0; for (const auto pin : pins) joined_pins |= uint64_t{1} << pin;
+    std::array<cec::Bus, 3> ports; std::array<std::array<cec::TxCompletion, fifo_capacity>, 3> sent;
+    for (size_t i = 0; i < ports.size(); ++i) { assert(ports[i].start(static_cast<int>(pins[i])) == ESP_OK); ports[i].set_address(addresses[i]); }
+    const auto began = now;
+    for (size_t i = 0; i < ports.size(); ++i) for (auto& frame : sent[i])
+        assert(ports[i].send_async_guarded({{static_cast<uint8_t>(addresses[i] << 4 | 15), 0x36}, 2}, {}, frame, 1));
+    finish(sent[2][0]); assert(now - began < 400000); // At most two frames go first.
+    for (auto& port : sent) for (auto& frame : port) { finish(frame); assert(frame.result.load() == cec::TxResult::Success); }
+    joined_pins = 0;
 }
 
 static void begin_rejection_diagnostics_tests() {
@@ -685,7 +703,7 @@ int main() {
         key_generation.store(4); pump();
         assert(low_edges == 0 && a.statistics().cancelled == 3);
         key_fence.expected_secondary_generation = 4;
-        const auto key_cancel_at = now + 5000;
+        const auto key_cancel_at = now + 3000;
         before_tick = [&] { if (now >= key_cancel_at) key_generation.store(5); };
         cec::TxCompletion tracked;
         const auto key_admitted_at=now;
@@ -696,7 +714,7 @@ int main() {
         assert(low_edges == 0 && a.statistics().cancelled == 4);
         // Cancel after Engine::begin, during the mandatory free-time wait.
         fence.expected_generation = 8;
-        const auto cancel_at = now + 5000;
+        const auto cancel_at = now + 3000;
         before_tick = [&] { if (now >= cancel_at) generation.store(9); };
         assert(a.send_async_guarded(f,fence,tracked));finish(tracked);
         assert(tracked.result.load(std::memory_order_acquire)==cec::TxResult::Cancelled);
@@ -775,6 +793,7 @@ int main() {
     caller_attempt_tests();
     terminal_failure_diagnostics_tests();
     lost_collision_tests();
+    shared_wire_turns_tests();
     begin_rejection_diagnostics_tests();
     async_completion_contract_tests();
     copied_frame_fifo_tests();

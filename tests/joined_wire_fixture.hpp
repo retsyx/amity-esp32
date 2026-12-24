@@ -48,7 +48,7 @@ inline void service(Port& p){
         if(outcome!=cec::TxResult::Success&&outcome!=cec::TxResult::Cancelled&&p.collisions<15&&p.attempt<p.work.attempts){
             p.result=cec::TxResult::Pending;
             if(!cec::fence_current(p.work.fence))outcome=cec::TxResult::Cancelled;
-            else if(p.engine.begin(p.work.frame,fixture_time,collided?cec::FreeTime::AfterCollision:p.attempt?cec::FreeTime::Retry:cec::FreeTime::NewFrame,p.work.fence)){++p.attempt;p.on_wire=true;return;}
+            else if(p.engine.begin(p.work.frame,fixture_time,collided||p.attempt?cec::FreeTime::Retry:cec::FreeTime::NewFrame,p.work.fence)){++p.attempt;p.on_wire=true;return;}
             else outcome=cec::TxResult::LineError;
         }
         p.active=false;completed(p,p.work.frame,outcome);

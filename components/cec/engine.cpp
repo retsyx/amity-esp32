@@ -39,7 +39,7 @@ bool Engine::begin(const Frame &frame, uint64_t now, FreeTime free_time, Executi
     pending_ = true;
     tx_started_ = false;
     requested_ = now;
-    free_time_ = static_cast<uint32_t>(free_time);
+    free_time_ = free_time;
     result_ = TxResult::Pending;
     diagnostic_ = {};
     return true;
@@ -95,8 +95,10 @@ void Engine::receive_tick(uint64_t now, bool high) {
             }
             falling_ = now;
         } else {
-            high_since_ = now;
             const auto low = now - falling_;
+            // The free time counts from the start of a frame's last bit. After
+            // anything longer than a bit it counts from the wire's release.
+            free_since_ = low <= 1750 ? falling_ : now;
             if (low >= 3500 && low <= 3900) {
                 receiving_ = start_seen_ = true;
                 sampled_ = true;
@@ -154,11 +156,13 @@ bool Engine::tick(uint64_t now, bool high) {
         policy_pending_ = false;
     }
     if (pending_) {
+        // self_rx_ still tells whether this engine sent the last frame.
+        const uint32_t free_time = 2400 * (free_time_ == FreeTime::Retry ? 3 : self_rx_ ? 7 : 5);
         // Recheck at the actual first wire edge, after arbitrary bus free-time
         // waits. In-flight frames finish normally; they cannot be unsent.
         if (!fence_current(tx_fence_)) fail(TxResult::Cancelled);
         else if (now - requested_ > 1000000) fail(TxResult::Timeout);
-        else if (high && !receiving_ && now - high_since_ >= free_time_) {
+        else if (high && !receiving_ && now - free_since_ >= free_time) {
             pending_ = false;
             transmitting_ = true;
             tx_started_ = true;

@@ -46,6 +46,7 @@ from functional_tests.main_reboot import test_activity_main_reboot
 from functional_tests.main_absence import test_main_absence
 from functional_tests.hostname import test_hostname_local, test_hostname_consortium
 from functional_tests.firmware_upgrade import test_firmware_upgrade, test_firmware_upgrade_main4
+from functional_tests.reply_timing import test_reply_timing
 from functional_tests.source_theft import (test_source_theft, test_source_theft_isolated,
                                            test_source_theft_isolated_local)
 from functional_tests.dual_display import test_dual_display, test_dual_display_local
@@ -61,6 +62,7 @@ from functional_tests.consortium import (
 if __name__ == "__main__":
     raise SystemExit(main({"hdmi_scan": test_hdmi_scan,
                            "hdmi_scan_traffic": test_hdmi_scan_traffic,
+                           "reply_timing": test_reply_timing,
                            "usb_reboot": test_usb_reboot,
                            "http_redirect": test_http_redirect,
                            "matter": (test_matter_accessory_local, test_matter_accessory_remote),
