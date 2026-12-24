@@ -18,7 +18,7 @@ RECORDS={
     'amity::consortium::RuntimeLifecycleHooks','amity::consortium::RuntimeSettingsHooks',
     'amity::consortium::DeviceSettingsWrite','amity::consortium::AdapterSettingChange',
     'amity::consortium::HelloFrame','amity::consortium::platform::TlsLink',
-    'config_store::Configuration','config_store::ConfiguredComponent',
+    'config_store::Configuration','config_store::ConfiguredActivity',
     'config_store::ReplacementApproval','config_store::ReplacementPort','config_store::ReplacementEquipment',
     'amity::Snapshot','amity::ConfigurationActivationStatus','amity::AdapterRuntimeState',
     'amity::HubService','amity::SystemControl',

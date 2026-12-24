@@ -31,13 +31,13 @@ class RebootFixture:
         self.skip_reboot = False
         self.activity_current, self.activity_settling, self.activity_error = 0, False, ""
         self.config = {
-            "version": 4, "consortium_id": self.group,
+            "version": 5, "consortium_id": self.group,
             "controller_octopus_id": self.main.identity.device_id,
             "config_revision": "7", "presentation_revision": "8",
             "octopuses": [{"octopus_id": dut.identity.device_id, "supported_tentacles": 2}
                           for dut in self.owners],
-            "activities": [{"activity_id": "9" * 32, "label": "Watch"}],
-            "components": [{"component_id": "a" * 32, "label": "Player"}],
+            "activities": [{"activity_id": "9" * 32, "label": "Watch",
+                            "source": {"octopus_id": self.main.identity.device_id, "tentacle_id": 0, "side": "back", "osd_name": "Player"}}],
         }
         self.settings_changes = {}
         self.tv = TvComponent(self.main.tentacle(0).front, "TV", address=CecAddress(0, 0), power="on")
@@ -258,7 +258,7 @@ class ActiveMemberRebootTests(unittest.TestCase):
 
                 def mutate_saved_state():
                     if changed == "configuration":
-                        fixture.config["components"][0]["label"] = "Changed equipment"
+                        fixture.config["activities"][0]["source"]["osd_name"] = "Changed"
                     else:
                         fixture.settings_changes[fixture.secondary.identity.device_id] = {
                             "adapters": [{"tentacle_id": 0, "configured": False,

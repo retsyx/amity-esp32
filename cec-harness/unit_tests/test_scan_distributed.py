@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from amity_harness import AvrComponent, DUT, Frame, PlaybackComponent, TvComponent, assign_addresses
-from amity_harness.discovery import _native_selector, scan_hdmi
+from amity_harness.discovery import _selector, scan_hdmi
 from amity_harness.testbed import _scan_report
 from amity_harness.trace import failure_fields, stdio_logging
 from unit_tests.virtual_time import use_virtual_time
@@ -67,7 +67,7 @@ class DistributedScanTests(unittest.TestCase):
             runtime["logical_address"] = component.address.logical
             self.system["observations"].append({"qualified_name": name, "runtime_address": runtime,
                                                 "kind": component.device_type, "resolved": True, "stale": False})
-            self.after["devices"].append({"name": _native_selector(name), "title": component.name,
+            self.after["devices"].append({"name": _selector(name), "title": component.name,
                                            "bus": component.direction, "address": component.address.logical,
                                            "physical_address": component.address.physical, "type": component.device_type})
             initiator = 4 if component.direction == "front" else 0
@@ -269,7 +269,7 @@ class DistributedScanTests(unittest.TestCase):
         observation["runtime_address"]["octopus_id"] = "e" * 32
         self.system["observations"].append(observation)
         row = deepcopy(self.after["devices"][0])
-        row["name"] = _native_selector(observation["qualified_name"])
+        row["name"] = _selector(observation["qualified_name"])
         result.status["devices"].append(row)
         with self.assertRaisesRegex(AssertionError, "unsolicited"):
             result.assert_contains(self.components[0])

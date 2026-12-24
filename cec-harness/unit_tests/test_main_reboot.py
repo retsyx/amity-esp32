@@ -32,11 +32,12 @@ class MainRebootFixture:
         self.current, self.settling, self.error = 0, False, ""
         self.roster = [self.member_id]
         self.config = {
-            "version": 4, "consortium_id": self.group, "controller_octopus_id": self.main_id,
+            "version": 5, "consortium_id": self.group, "controller_octopus_id": self.main_id,
             "config_revision": "7", "presentation_revision": "8",
             "octopuses": [{"octopus_id": dut.identity.device_id, "supported_tentacles": 4} for dut in self.owners],
-            "activities": [{"activity_id": "9" * 32, "label": "Movie"}, {"activity_id": "8" * 32, "label": "Game"}],
-            "components": [{"component_id": "a" * 32, "label": "Player"}],
+            "activities": [{"activity_id": "9" * 32, "label": "Movie",
+                            "source": {"octopus_id": self.main_id, "tentacle_id": 0, "side": "back", "osd_name": "Player"}},
+                           {"activity_id": "8" * 32, "label": "Game"}],
         }
         self.settings_changes = {}
         self.tv = TvComponent(self.main.tentacle(0).front, "TV", address=CecAddress(0, 0), power="on")
@@ -370,7 +371,7 @@ class MainRebootTests(unittest.TestCase):
 
                 def mutate():
                     if changed == "configuration":
-                        fixture.config["components"][0]["label"] = "Changed equipment"
+                        fixture.config["activities"][0]["source"]["osd_name"] = "Changed"
                     elif changed == "settings":
                         fixture.settings_changes[fixture.member_id] = {
                             "adapters": [{"tentacle_id": 0, "configured": False,

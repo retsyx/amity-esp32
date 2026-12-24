@@ -14,6 +14,7 @@ from amity_harness.backup import MainFactoryReset, download_backup, restore_back
 from amity_harness.dut import AmityHTTPError
 from amity_harness.enrollment import EnrollmentError
 from test_activity import Fixture
+from test_scan_assertions import selector
 from unit_tests.virtual_time import use_virtual_time
 
 
@@ -24,7 +25,6 @@ class BackupFixture(Fixture):
         self.refuse = None
         super().__init__()
         self.rows = []
-        self.full["components"] = []
         self.sync_full()
         self.bed._activities = []
 
@@ -33,17 +33,13 @@ class BackupFixture(Fixture):
             raise self.refuse
         result = super().restore(data)
         self.rows = [{"activity_id": row["activity_id"], "name": row["label"],
-                      **{role: "component:" + row[role] if row[role] else "" for role in ("display", "source", "audio")}}
+                      **{role: selector(row[role]) if row[role] else "" for role in ("display", "source", "audio")}}
                      for row in self.full["activities"]]
-        for component in self.source.components:
-            for record in self.full["components"]:
-                if record["label"] == component.name:
-                    self.selectors[component.name] = "component:" + record["component_id"]
         return result
 
     def erase(self):
         """What a factory reset leaves: the same board, nothing saved, a new boot."""
-        self.rows, self.full["components"] = [], []
+        self.rows = []
         self.sync_full()
         self.source.system["boot_id"] = "e" * 32
 
@@ -59,9 +55,7 @@ class RestoreTests(unittest.TestCase):
     def delete(self):
         for original in reversed(self.originals):
             original.close()
-        # The fixture keeps component: selectors of pruned equipment; a new
-        # scan would list that equipment under its native selector again.
-        self.assertEqual(self.fixture.full["components"], [])
+        self.assertEqual(self.fixture.rows, [])
 
     def observations(self, kind):
         return [row for row in getattr(self.fixture.bed, "control_observations", ()) if row["kind"] == kind]
@@ -79,7 +73,7 @@ class RestoreTests(unittest.TestCase):
         for activity in reversed(restored):
             self.assertIn(activity.close, self.fixture.callbacks)
             activity.close()
-        self.assertEqual((self.fixture.rows, self.fixture.full["components"]), ([], []))
+        self.assertEqual(self.fixture.rows, [])
 
     def test_refusal_fails_with_the_http_status_and_leaves_nothing_to_clean_up(self):
         self.delete()

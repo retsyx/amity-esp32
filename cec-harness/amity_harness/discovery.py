@@ -8,8 +8,6 @@ virtual component traffic cannot establish a successful physical scan.
 from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import wraps
-import hashlib
-import json
 import logging
 import math
 import re
@@ -71,19 +69,16 @@ def _qualified(value, *, runtime=False):
     return {key: value[key] for key in (*_PORT_KEYS, extra)}
 
 
+ROLES = ("source", "display", "audio", "switch_device")
 _SAVED_NAME_KEYS = frozenset(("octopus_id", "tentacle_id", "side", "osd_name"))
 
 
-def _saved_name(configuration, component):
-    """Return a saved component's qualified name, scoped by its configuration.
+def _saved_name(configuration, saved):
+    """Return the qualified name in an activity's equipment field.
 
-    Saved names omit consortium_id, which the configuration states once. Only
-    a placeholder without CEC identity saves null, which returns None. A
-    missing or malformed field fails, so it never passes as "no selector".
+    Saved names omit consortium_id, which the configuration states once. A
+    field without equipment is null, which returns None.
     """
-    if not isinstance(component, dict) or "qualified_name" not in component:
-        raise AssertionError("Saved equipment has no qualified_name field")
-    saved = component["qualified_name"]
     if saved is None:
         return None
     consortium = configuration.get("consortium_id") if isinstance(configuration, dict) else None
@@ -95,17 +90,20 @@ def _saved_name(configuration, component):
         raise AssertionError("Malformed saved equipment qualified name") from error
 
 
-def _saved_owner(configuration, component):
-    """Return the Amity that owns a saved component, or None for a placeholder."""
-    name = _saved_name(configuration, component)
-    return None if name is None else name["octopus_id"]
+def _saved_names(configuration, activity):
+    """Return the qualified name, or None, of each role of a saved activity.
+
+    A missing field fails, so it never passes as "no equipment".
+    """
+    if not isinstance(activity, dict) or any(role not in activity for role in ROLES):
+        raise AssertionError("Saved activity has no complete equipment selection")
+    return {role: _saved_name(configuration, activity[role]) for role in ROLES}
 
 
-def _native_selector(qualified):
-    # model.cpp::name_json uses these exact keys/order, compact formatting and
-    # literal UTF-8. Valid OSD names contain no JSON control characters.
-    encoded = json.dumps(_qualified(qualified), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return "native:" + hashlib.sha256(encoded).hexdigest()
+def _selector(qualified):
+    """Return the value that the activity editor uses for this equipment."""
+    name = _qualified(qualified)
+    return "{octopus_id}:{tentacle_id}:{side}:{osd_name}".format(**name)
 
 
 class _ObservedEquipment:
@@ -123,37 +121,12 @@ class _ObservedEquipment:
         if (not _identifier(status.get("expected_boot_id"))
                 or self.system.get("boot_id") != status["expected_boot_id"]):
             raise AssertionError("DUT boot changed before the equipment location assertion")
-        self.configuration = None
-
-    def _stored_name(self, selector):
-        identity = selector[len("component:"):]
-        if not _identifier(identity):
-            raise AssertionError("Malformed saved equipment selector")
-        if self.configuration is None:
-            self.configuration = self.dut.request("/api/config")
-        config = self.configuration
-        if (not isinstance(config, dict) or not isinstance(config.get("components"), list)
-                or config.get("consortium_id") != self.system["consortium_id"]
-                or not isinstance(self.status.get("expected_config_revision"), str)
-                or not isinstance(self.status.get("expected_presentation_revision"), str)
-                or config.get("config_revision") != self.status["expected_config_revision"]
-                or config.get("presentation_revision") != self.status["expected_presentation_revision"]):
-            raise AssertionError("Saved equipment configuration does not match the observed system")
-        selected = [item for item in config["components"]
-                    if isinstance(item, dict) and item.get("component_id") == identity]
-        if len(selected) != 1:
-            raise AssertionError("Saved equipment identity is missing or ambiguous")
-        name = _saved_name(config, selected[0])
-        if name is None:
-            raise AssertionError("Saved equipment has no qualified name")
-        return name
 
     def resolve(self, row):
         if not isinstance(row, dict) or not isinstance(row.get("name"), str):
             raise AssertionError("Equipment row has no typed selector")
         selector = row["name"]
-        selected_name = self._stored_name(selector) if selector.startswith("component:") else None
-        if selected_name is None and re.fullmatch(r"native:[0-9a-f]{64}", selector) is None:
+        if re.fullmatch(r"[0-9a-f]{32}:[0-9]+:(?:front|back):.+", selector, re.DOTALL) is None:
             raise AssertionError("Unknown or malformed equipment selector")
         observations = []
         for observation in self.system["observations"]:
@@ -167,7 +140,7 @@ class _ObservedEquipment:
                 name = _qualified(observation.get("qualified_name"))
             except AssertionError:
                 continue
-            if (name == selected_name if selected_name is not None else _native_selector(name) == selector):
+            if _selector(name) == selector:
                 observations.append((observation, name))
         if len(observations) != 1:
             raise AssertionError("Equipment observation is missing or ambiguous")
@@ -495,14 +468,9 @@ class ScanResult:
         identities = [(component.name, component.direction, component.address, component.device_type)
                       for component in self.expected]
         repeated = len(set(identities)) != len(identities)
-        matches = None if distributed or repeated else _matching_devices(self.status, components)
-        if matches is not None:
-            return matches
-        # Persisted equipment labels are UI presentation, not the OSD selector.
-        # Only those rows need the existing config API to recover the name.
+        if not distributed and not repeated:
+            return _matching_devices(self.status, components)
         rows = self.status.get("devices", [])
-        if not distributed and not repeated and not any(isinstance(row, dict) and str(row.get("name", "")).startswith("component:") for row in rows):
-            return None
         catalog = _ObservedEquipment(self.dut, self.status)
         if distributed:
             self.validate_owners(_system=catalog.system)

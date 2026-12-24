@@ -7,7 +7,6 @@ struct ReplacementPort {
     model::CecPortRef previous, replacement;
 };
 struct ReplacementEquipment {
-    model::ComponentId component;
     model::QualifiedDeviceName previous, replacement;
     bool same_equipment_confirmed = false;
 };

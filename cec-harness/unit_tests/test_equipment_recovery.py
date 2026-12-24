@@ -50,13 +50,11 @@ class SavedEquipmentTests(unittest.TestCase):
                              ("side", "front"), ("osd_name", "Other"), ("consortium_id", "e" * 32)):
             with self.subTest(field=field):
                 fixture, activity = self.activity()
-                identity = fixture.selectors[fixture.player.name].removeprefix("component:")
-                record = next(record for record in fixture.full["components"] if record["component_id"] == identity)
                 # Saved names leave their consortium to the configuration.
                 if field == "consortium_id":
                     fixture.full["consortium_id"] = value
                 else:
-                    record["qualified_name"][field] = value
+                    fixture.full["activities"][-1]["source"][field] = value
                 before = len(fixture.calls)
                 with self.assertRaisesRegex(AssertionError, "equipment changed"):
                     activity.start()

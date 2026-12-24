@@ -10,19 +10,27 @@ namespace web_admin::activity_editor {
 namespace cs = config_store;
 namespace {
 template<class T> bool contains(const std::vector<T>& list, const T& value) { return std::find(list.begin(),list.end(),value)!=list.end(); }
-std::vector<std::string> roles(const std::string& kind) {
-    if(kind=="display")return {"display","audio"};
-    if(kind=="source")return {"source"};
-    if(kind=="receiver"||kind=="audio")return {"audio","switch"};
-    if(kind=="switch")return {"switch"};
+void add_role(Choice& choice,const std::string& role) { if(!contains(choice.roles,role))choice.roles.push_back(role); }
+// The activity fields that a type of device is offered in.
+std::vector<std::string> type_roles(uint8_t type) {
+    if(type==0)return {"display","audio"};
+    if(type==1||type==3||type==4)return {"source"};
+    if(type==5)return {"audio","switch"};
+    if(type==6||type==7)return {"switch"};
     return {};
 }
-std::string kind(uint8_t type) {
-    if(type==0)return "display";
-    if(type==1||type==3||type==4)return "source";
-    if(type==5)return "receiver";
-    if(type==6||type==7)return "switch";
-    return "placeholder";
+bool typed(const Choice& choice) { return choice.observation&&!type_roles(choice.observation->device_type).empty(); }
+// Without a type that was heard, what equipment is used as stands for one.
+void add_likely_roles(Choice& choice,const std::vector<std::string>& used) {
+    const auto as=[&](const char* role){return contains(used,std::string(role));};
+    for(const auto& role:type_roles(as("display")?0:as("source")?4:as("audio")?5:6))add_role(choice,role);
+}
+using Use=std::pair<const char*,const std::optional<m::QualifiedDeviceName>*>;
+std::array<Use,4> uses(const cs::ConfiguredActivity& a) { return {{{"display",&a.display},{"source",&a.source},{"audio",&a.audio},{"switch",&a.switch_device}}}; }
+// Whether an activity uses this equipment, in this field if one is given.
+bool used(const cs::Configuration& config,const m::QualifiedDeviceName& name,const char* field=nullptr) {
+    for(const auto& a:config.activities)for(const auto& [role,saved]:uses(a))if(*saved==name&&(!field||!strcmp(field,role)))return true;
+    return false;
 }
 std::string location(const cs::Configuration& config,const OwnerHostnames& names,const m::QualifiedDeviceName& name,bool has_added_amities,bool several_adapters) {
     const std::string adapter=several_adapters?"Adapter "+std::to_string(name.port.tentacle_id+1):"";
@@ -49,6 +57,20 @@ bool names_amity(const std::vector<m::CecObservation>& observations,const m::Qua
     for(const auto& o:observations)if(o.osd_name&&o.endpoint.port==name.port&&*o.osd_name==name.osd_name){if(!m::is_amity_vendor_id(o.vendor_id))return false;amity=true;}
     return amity;
 }
+// Labels leave the adapter out while all of an Amity's equipment is on its
+// first one, and name it on every label otherwise. Another Amity is not
+// equipment here either.
+void locate(std::vector<Choice>& choices,const cs::Configuration& config,const std::vector<m::CecObservation>& observations,const OwnerHostnames& names,bool has_added_amities) {
+    std::set<m::OctopusId> several;
+    for(const auto& c:choices)if(c.name.port.tentacle_id&&!names_amity(observations,c.name))several.insert(c.name.port.octopus_id);
+    for(auto& c:choices)c.location=location(config,names,c.name,has_added_amities,several.count(c.name.port.octopus_id));
+}
+// New equipment is on an adapter that its Amity has now, which can be one that
+// the saved configuration does not know yet.
+const ComponentOwner* connected(const std::vector<ComponentOwner>& owners,const m::QualifiedDeviceName& name,std::string& error) {
+    for(const auto& owner:owners)if(owner.id==name.port.octopus_id&&owner.supported_tentacles<=amity::max_tentacles&&name.port.tentacle_id<owner.supported_tentacles)return &owner;
+    error="Choose an added Amity and one of its supported adapters";return nullptr;
+}
 bool dto_keys(const cJSON* value,std::initializer_list<const char*> allowed){
     if(!cJSON_IsObject(value))return false;
     std::set<std::string> seen;
@@ -61,7 +83,6 @@ bool dto_string(const cJSON* value,const char* key,std::string& out,size_t maxim
     out=field->valuestring;for(unsigned char ch:out)if(ch<32||ch==127)return false;return true;
 }
 }
-std::string component_value(std::optional<m::ComponentId> id) { return id?"component:"+id->str():std::string{}; }
 std::vector<ComponentOwner> component_owners(const cs::Configuration& config,const OwnerHostnames& names,
     const std::vector<m::OctopusId>& enrolled,const OwnerCapacities& capacities) {
     std::vector<ComponentOwner> out;
@@ -76,10 +97,8 @@ std::vector<ComponentOwner> component_owners(const cs::Configuration& config,con
 }
 bool parse_component_submission(const cJSON* root,const cs::Configuration& config,ComponentSubmission& out,std::string& error) {
     const auto fail=[&](const char* message){error=message;return false;};
-    if(!dto_keys(root,{"request_id","expected_config_revision","expected_presentation_revision","octopus_id","tentacle_id","osd_name","side","role"}))return fail("Unknown or invalid equipment field");
-    ComponentSubmission value;const auto request=m::MessageId::parse(dto_text(root,"request_id"));const auto semantic=m::parse_uint64(dto_text(root,"expected_config_revision"));const auto presentation=m::parse_uint64(dto_text(root,"expected_presentation_revision"));
-    if(!request||!semantic||!presentation)return fail("Equipment requests require current saved revisions");
-    value.request_id=*request;value.expected={*semantic,*presentation};if(value.expected!=config.revisions())return fail("Equipment changed. Reload before adding a component");
+    if(!dto_keys(root,{"octopus_id","tentacle_id","osd_name","side","role"}))return fail("Unknown or invalid equipment field");
+    ComponentSubmission value;
     const auto owner=m::OctopusId::parse(dto_text(root,"octopus_id"));const auto side=m::parse_side(dto_text(root,"side"));const auto* adapter=cJSON_GetObjectItemCaseSensitive(root,"tentacle_id");
     if(!owner||!side||!cJSON_IsNumber(adapter)||adapter->valuedouble!=adapter->valueint||adapter->valueint<0||adapter->valueint>static_cast<int>(amity::last_tentacle_id))return fail("Choose an Amity, adapter and connection side");
     value.role=dto_text(root,"role");if(value.role!="display"&&value.role!="source"&&value.role!="audio"&&value.role!="switch")return fail("Choose a component type");
@@ -87,33 +106,20 @@ bool parse_component_submission(const cJSON* root,const cs::Configuration& confi
     if(!dto_string(root,"osd_name",value.name.osd_name,14)||!value.name.valid())return fail("Use an OSD name of 1 to 14 printable bytes");
     out=std::move(value);error.clear();return true;
 }
-bool add_component(const cs::Configuration& previous,const ComponentSubmission& submission,const std::vector<ComponentOwner>& owners,
-    const std::function<bool(uint8_t*,size_t)>& random,cs::Configuration& out,m::ComponentId& id,std::string& error,
-    const std::vector<m::CecObservation>& observations) {
+bool component_choice(const cs::Configuration& config,const ComponentSubmission& submission,const std::vector<ComponentOwner>& owners,
+    const std::vector<m::CecObservation>& observations,const OwnerHostnames& names,bool has_added_amities,Choice& out,std::string& error) {
     const auto fail=[&](const char* message){error=message;return false;};
-    if(submission.expected!=previous.revisions()||!cs::validate_configuration(previous,error))return fail("The saved equipment changed. Reload before adding a component");
     const auto& name=submission.name;
-    if(!name.valid()||name.port.consortium_id!=previous.consortium_id)return fail("Use a valid OSD name and connection");
+    if(!name.valid()||name.port.consortium_id!=config.consortium_id)return fail("Use a valid OSD name and connection");
     if(names_amity(observations,name))return fail("This is an Amity's name. Enter the name of your equipment");
-    const auto owner=std::find_if(owners.begin(),owners.end(),[&](const auto& item){return item.id==name.port.octopus_id;});
-    if(owner==owners.end()||!owner->supported_tentacles||owner->supported_tentacles>amity::max_tentacles||name.port.tentacle_id>=owner->supported_tentacles)return fail("Choose an added Amity and one of its supported adapters");
-    const std::string kind=submission.role=="display"?"display":submission.role=="source"?"source":submission.role=="audio"?"receiver":submission.role=="switch"?"switch":"";
-    if(kind.empty())return fail("Choose a component type");
-    auto candidate=previous;
-    for(const auto& component:candidate.components)if(component.record.qualified_name==name){
-        if(!contains(roles(component.kind),submission.role))return fail("This OSD name and connection are already saved as another component type");
-        id=component.record.component_id;out=std::move(candidate);error.clear();return true;
-    }
-    // A newer owner's reported capacity may exceed its retained configuration.
-    // Preserve existing selectors while admitting the owner's current adapters.
-    const auto configured=std::find_if(candidate.octopuses.begin(),candidate.octopuses.end(),[&](const auto& item){return item.octopus_id==owner->id;});
-    if(configured==candidate.octopuses.end())return fail("Choose an added Amity");
-    configured->supported_tentacles=std::max(configured->supported_tentacles,owner->supported_tentacles);
-    cs::ConfiguredComponent component;const auto allocated=m::ComponentId::generate(random);
-    if(!allocated||std::any_of(candidate.components.begin(),candidate.components.end(),[&](const auto& item){return item.record.component_id==*allocated;}))return fail("Component identity allocation failed");
-    component.record.component_id=*allocated;component.record.qualified_name=name;component.record.label=name.osd_name;component.kind=kind;candidate.components.push_back(std::move(component));
-    if(!cs::validate_configuration(candidate,error))return false;
-    id=*allocated;out=std::move(candidate);error.clear();return true;
+    if(!connected(owners,name,error))return false;
+    auto available=choices(config,observations,names,has_added_amities);
+    auto choice=std::find_if(available.begin(),available.end(),[&](const auto& c){return c.name==name;});
+    if(choice==available.end()){choice=available.insert(available.end(),Choice{});choice->name=name;}
+    if(!typed(*choice))add_likely_roles(*choice,{submission.role});
+    add_role(*choice,submission.role);
+    locate(available,config,observations,names,has_added_amities);
+    out=std::move(*choice);error.clear();return true;
 }
 bool parse_submission(const std::string& body,const cs::Configuration& config,Submission& out,std::string& error) {
     const auto fail=[&](const char* message){error=message;return false;};
@@ -126,57 +132,45 @@ bool parse_submission(const std::string& body,const cs::Configuration& config,Su
     const auto* version=cJSON_GetObjectItemCaseSensitive(root.get(),"version");const auto* rows=cJSON_GetObjectItemCaseSensitive(root.get(),"activities");
     if(!cJSON_IsNumber(version)||version->valuedouble!=1||!cJSON_IsArray(rows)||cJSON_GetArraySize(rows)>16)return fail("Use activity editor version 1 with at most sixteen activities");
     for(const auto* row=rows->child;row;row=row->next){
-        Row entry;if(!dto_keys(row,{"activity_id","name","display","source","audio","switch"})||!dto_string(row,"name",entry.name,63)||!dto_string(row,"display",entry.display,80,true)||!dto_string(row,"source",entry.source,80,true)||!dto_string(row,"audio",entry.audio,80,true))return fail("Invalid activity field");
+        const auto equipment=[&](const cJSON* from,const char* key,std::optional<m::QualifiedDeviceName>& name){
+            std::string value;if(!dto_string(from,key,value,80,true))return false;
+            if(!value.empty())name=m::parse_name_key(config.consortium_id,value);
+            return value.empty()||name;
+        };
+        Row entry;if(!dto_keys(row,{"activity_id","name","display","source","audio","switch"})||!dto_string(row,"name",entry.name,63)||!equipment(row,"display",entry.display)||!equipment(row,"source",entry.source)||!equipment(row,"audio",entry.audio))return fail("Invalid activity field");
         if(cJSON_GetObjectItemCaseSensitive(row,"activity_id")){entry.activity_id=m::ActivityId::parse(dto_text(row,"activity_id"));if(!entry.activity_id)return fail("Invalid stable activity identity");}
         const auto* sw=cJSON_GetObjectItemCaseSensitive(row,"switch");
         if(sw&&!cJSON_IsNull(sw)){
             const auto* input=cJSON_GetObjectItemCaseSensitive(sw,"input");
-            if(!dto_keys(sw,{"device","input"})||!dto_string(sw,"device",entry.switch_device,80)||!cJSON_IsNumber(input)||input->valuedouble!=input->valueint||input->valueint<0||input->valueint>255)return fail("Switch input must be between 0 and 255");
+            if(!dto_keys(sw,{"device","input"})||!cJSON_HasObjectItem(sw,"device")||!equipment(sw,"device",entry.switch_device)||!cJSON_IsNumber(input)||input->valuedouble!=input->valueint||input->valueint<0||input->valueint>255)return fail("Switch input must be between 0 and 255");
             entry.switch_input=static_cast<uint8_t>(input->valueint);
         }
         value.rows.push_back(std::move(entry));
     }
     out=std::move(value);error.clear();return true;
 }
-// An Amity saved as equipment before is offered only in the fields that an
-// activity still uses it for.
+// What the activities use, and what was heard. An Amity that an activity uses as
+// equipment is offered only in the fields that it is used for.
 std::vector<Choice> choices(const cs::Configuration& config,const std::vector<m::CecObservation>& observations,const OwnerHostnames& names,bool has_added_amities) {
     std::vector<Choice> out;
-    // Labels leave the adapter out while all of an Amity's equipment is on its
-    // first one, and name it on every label otherwise. Another Amity is not
-    // equipment here either.
-    std::set<m::OctopusId> several;
-    for(const auto& c:config.components){
-        Choice choice;choice.value=component_value(c.record.component_id);choice.component_id=c.record.component_id;
-        choice.title=!c.record.label.empty()?c.record.label:(c.record.qualified_name?c.record.qualified_name->osd_name:"Not identified yet");
-        const bool amity=c.record.qualified_name&&names_amity(observations,*c.record.qualified_name);
-        if(!amity)choice.roles=roles(c.kind);
-        if(c.record.qualified_name){
-            choice.native_name=c.record.qualified_name;
-            if(const auto* o=observed(observations,*choice.native_name))choice.observation=*o;
-            if(!amity&&choice.native_name->port.tentacle_id)several.insert(choice.native_name->port.octopus_id);
-        }else choice.location="Connection needs assignment";
-        // Existing unresolved fields remain editable without silently removing
-        // their logical identity, even when their former type is unavailable.
-        for(const auto& a:config.activities){
-            for(const auto& entry:std::vector<std::pair<std::optional<m::ComponentId>,std::string>>{{a.display,"display"},{a.source,"source"},{a.audio,"audio"},{a.switch_device,"switch"}})
-                if(entry.first==c.record.component_id&&!contains(choice.roles,entry.second))choice.roles.push_back(entry.second);
-        }
-        out.push_back(std::move(choice));
+    const auto at=[&](const m::QualifiedDeviceName& name){return std::find_if(out.begin(),out.end(),[&](const auto& c){return c.name==name;});};
+    for(const auto& a:config.activities)for(const auto& [role,name]:uses(a))if(*name){
+        auto choice=at(**name);if(choice==out.end()){choice=out.insert(out.end(),Choice{});choice->name=**name;}
+        add_role(*choice,role);
     }
-    std::set<std::string> seen;
+    for(auto& choice:out){
+        if(const auto* o=observed(observations,choice.name))choice.observation=*o;
+        if(typed(choice))for(const auto& role:type_roles(choice.observation->device_type))add_role(choice,role);
+        else if(!names_amity(observations,choice.name))add_likely_roles(choice,std::vector(choice.roles));
+    }
     for(const auto& o:observations){
         if(o.stale||!o.osd_name||m::is_amity_vendor_id(o.vendor_id))continue;
-        m::QualifiedDeviceName name{o.endpoint.port,*o.osd_name};if(!name.valid()||!observed(observations,name))continue;
-        const auto key=m::name_json(name);
-        if(!seen.insert(key).second||std::any_of(config.components.begin(),config.components.end(),[&](const auto& c){return c.record.qualified_name==name;}))continue;
+        m::QualifiedDeviceName name{o.endpoint.port,*o.osd_name};if(!name.valid()||!observed(observations,name)||at(name)!=out.end())continue;
         if(std::none_of(config.octopuses.begin(),config.octopuses.end(),[&](const auto& b){return b.octopus_id==name.port.octopus_id&&name.port.tentacle_id<b.supported_tentacles;}))continue;
-        Choice choice;choice.value="native:"+cs::sha256_hex(key);choice.title=name.osd_name;choice.roles=roles(kind(o.device_type));choice.native_name=name;choice.observation=o;
-        if(choice.roles.empty())continue;
-        if(name.port.tentacle_id)several.insert(name.port.octopus_id);
-        out.push_back(std::move(choice));
+        Choice choice;choice.name=name;choice.roles=type_roles(o.device_type);choice.observation=o;
+        if(!choice.roles.empty())out.push_back(std::move(choice));
     }
-    for(auto& choice:out)if(choice.native_name)choice.location=location(config,names,*choice.native_name,has_added_amities,several.count(choice.native_name->port.octopus_id));
+    locate(out,config,observations,names,has_added_amities);
     return out;
 }
 bool parse_restore_request(const cJSON* root,const cs::Configuration& current,m::BootId boot,cs::Configuration& backup,std::string& error){
@@ -194,22 +188,22 @@ std::vector<m::ActivityId> projected_activities(const cs::Configuration& config)
     auto result=cs::ordered_activities(config);if(result.size()>16)result.resize(16);
     return result;
 }
-bool edit(const cs::Configuration& previous,const std::vector<Row>& rows,const std::vector<Choice>& available,
-    const std::function<bool(uint8_t*,size_t)>& random,cs::Configuration& out,std::vector<std::string>& unresolved,std::string& error) {
+bool edit(const cs::Configuration& previous,const std::vector<Row>& rows,const std::vector<ComponentOwner>& owners,
+    const std::vector<m::CecObservation>& observations,const std::function<bool(uint8_t*,size_t)>& random,cs::Configuration& out,std::vector<std::string>& unresolved,std::string& error) {
     const auto fail=[&](const char* reason){error=reason;return false;};
     if(!previous.controller_octopus_id||!cs::validate_configuration(previous,error)||rows.size()>16)return fail("The saved activity configuration is not ready for editing");
     const auto projection=projected_activities(previous);auto candidate=previous;
     std::set<m::ActivityId> retained;std::set<std::string> names;std::vector<m::ActivityId> order;unresolved.clear();
     const auto fresh=[&](auto tag){using Id=decltype(tag);auto value=Id::generate(random);return value.value_or(Id{});};
-    const auto selected=[&](const std::string& value,const char* role,std::optional<m::ComponentId>& id)->bool{
-        id.reset();if(value.empty())return true;
-        const auto choice=std::find_if(available.begin(),available.end(),[&](const auto& c){return c.value==value&&contains(c.roles,std::string(role));});
-        if(choice==available.end()){error="Choose identified equipment from this activity field's list";return false;}
-        if(choice->component_id){id=choice->component_id;return true;}
-        if(!choice->native_name)return fail("The selected equipment has no scoped OSD name");
-        for(const auto& c:candidate.components)if(c.record.qualified_name==*choice->native_name){id=c.record.component_id;return true;}
-        cs::ConfiguredComponent c;c.record.component_id=fresh(m::ComponentId{});if(!c.record.component_id)return fail("Equipment identity allocation failed");
-        c.record.qualified_name=*choice->native_name;c.record.label=choice->title;c.kind=choice->observation?kind(choice->observation->device_type):(std::string(role)=="display"?"display":std::string(role)=="source"?"source":"receiver");id=c.record.component_id;candidate.components.push_back(std::move(c));return true;
+    // Equipment that an activity uses stays available while its Amity is away.
+    // Other equipment does not have to be heard, only to have a connection.
+    const auto accepts=[&](const std::optional<m::QualifiedDeviceName>& name,const char* role)->bool{
+        if(!name)return true;
+        if(names_amity(observations,*name)&&!used(previous,*name,role))return fail("This is an Amity's name. Choose your equipment instead");
+        if(used(previous,*name))return true;
+        const auto* owner=connected(owners,*name,error);if(!owner)return false;
+        for(auto& saved:candidate.octopuses)if(saved.octopus_id==owner->id)saved.supported_tentacles=std::max(saved.supported_tentacles,owner->supported_tentacles);
+        return true;
     };
     for(const auto& row:rows){
         if(row.name.empty()||row.name.size()>63||!names.insert(row.name).second)return fail("Use distinct activity names of at most 63 bytes");
@@ -223,7 +217,8 @@ bool edit(const cs::Configuration& previous,const std::vector<Row>& rows,const s
         }
         activity.label=row.name;
         activity.switch_input=row.switch_input;
-        if(!selected(row.display,"display",activity.display)||!selected(row.source,"source",activity.source)||!selected(row.audio,"audio",activity.audio)||!selected(row.switch_device,"switch",activity.switch_device))return false;
+        activity.display=row.display;activity.source=row.source;activity.audio=row.audio;activity.switch_device=row.switch_device;
+        for(const auto& [role,name]:uses(activity))if(!accepts(*name,role))return false;
         candidate.activities.erase(std::remove_if(candidate.activities.begin(),candidate.activities.end(),[&](const auto& a){return a.activity_id==activity.activity_id;}),candidate.activities.end());candidate.activities.push_back(activity);order.push_back(activity.activity_id);
     }
     const auto removed=[&](m::ActivityId id){return contains(projection,id)&&!retained.count(id);};

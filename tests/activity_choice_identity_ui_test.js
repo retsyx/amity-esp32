@@ -1,8 +1,8 @@
 'use strict';
 // Exercise the shipped activity editor projection/submission boundary without
-// a browser or firmware. Equal presentation labels must not replace scoped IDs.
+// a browser or firmware. Equal presentation labels must not replace scoped names.
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),crypto=require('node:crypto');
-const A='component:'+'a'.repeat(32),B='component:'+'b'.repeat(32),C='component:'+'c'.repeat(32);
+const BOARD='4'.repeat(32),A=BOARD+':0:front:Twin',B=BOARD+':0:back:Twin',C=BOARD+':1:back:Unique player';
 const FIRST='1'.repeat(32),SECOND='2'.repeat(32),THIRD='3'.repeat(32);
 const label='Twin · Adapter 1';
 const choices=[
@@ -88,29 +88,19 @@ function assertOriginalReferences(document){
  failed.adapter.accept({stage:'failed',saved:false},failed.adapter.submission(failedDraft).activities);
  await assert.rejects(()=>failed.load(applied),/Activities changed in another session/);
 
- // A saved activity edited to use unsaved equipment submits its native choice.
- // The firmware saves that as a component with the same title and location,
- // so the next read adopts the component instead of reporting a conflict.
- const TV='native:'+'e'.repeat(64),AVR='native:'+'f'.repeat(64),D='component:'+'d'.repeat(32),E='component:'+'e'.repeat(32);
- const tv={title:'New TV',location:'Adapter 1',roles:['display','audio']},avr={title:'New AVR',location:'Adapter 1',roles:['audio','switch']};
- const unsaved={...original,device_choices:[...choices,{...tv,value:TV},{...avr,value:AVR}]};
- const stored={...copy(original),expected_config_revision:'8',device_choices:[...choices,{...tv,value:D},{...avr,value:E}]};
- stored.activities[0].display=D;stored.activities[1].switch.device=E;
- const adopted=fixture(),adoptedDraft=await adopted.load(unsaved);
- adoptedDraft.activities[0].display='New TV · Adapter 1';adoptedDraft.activities[1].switch.device='New AVR · Adapter 1';
- const nativeSave=adopted.save(adoptedDraft);
- assert.equal(nativeSave.activities[0].display,TV);assert.equal(nativeSave.activities[1].switch.device,AVR);
- adopted.adapter.accept({stage:'applied',saved:true},nativeSave.activities);
- const storedProjected=await adopted.load(stored);
- assert.equal(storedProjected.activities[0].display,'New TV · Adapter 1');assert.equal(storedProjected.activities[1].switch.device,'New AVR · Adapter 1');
- const resaved=adopted.save(storedProjected);
- assert.equal(resaved.activities[0].display,D);assert.equal(resaved.activities[1].switch.device,E);
- // Other fields of that activity still detect a hidden overwrite.
- const overwritten=fixture(),overwrittenDraft=await overwritten.load(unsaved);
- overwrittenDraft.activities[0].display='New TV · Adapter 1';
- overwritten.adapter.accept({stage:'applied',saved:true},overwritten.save(overwrittenDraft).activities);
+ // Equipment that no activity used keeps its selector once an activity is saved
+ // with it, so the next read shows no conflict and a hidden overwrite still does.
+ const TV=BOARD+':0:front:New TV',AVR=BOARD+':0:back:New AVR';
+ const heard={...copy(original),device_choices:[...choices,{value:TV,title:'New TV',location:'Adapter 1',roles:['display','audio']},{value:AVR,title:'New AVR',location:'Adapter 1',roles:['audio','switch']}]};
+ const chosen=fixture(),chosenDraft=await chosen.load(heard);
+ chosenDraft.activities[0].display='New TV · Adapter 1';chosenDraft.activities[1].switch.device='New AVR · Adapter 1';
+ const chosenSave=chosen.save(chosenDraft);
+ assert.equal(chosenSave.activities[0].display,TV);assert.equal(chosenSave.activities[1].switch.device,AVR);
+ chosen.adapter.accept({stage:'applied',saved:true},chosenSave.activities);
+ const stored={...copy(heard),expected_config_revision:'8',activities:chosenSave.activities};
+ assert.deepEqual(chosen.save(await chosen.load(stored)).activities,chosenSave.activities);
  const hidden=copy(stored);hidden.activities[0].source=A;
- await assert.rejects(()=>overwritten.load(hidden),/Activities changed in another session/);
+ await assert.rejects(()=>chosen.load(hidden),/Activities changed in another session/);
 
  // A confirmed restore drops the old selectors, so the restored document
  // loads even where equal labels now name other equipment; so does a new session.

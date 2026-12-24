@@ -82,7 +82,7 @@ class CleanupExceptionTests(unittest.TestCase):
         self.assertEqual(bed.report["cleanup_errors"], [])
         self.assertEqual(len(fixture.rows), 1)
 
-    def test_deferred_shared_member_equipment_is_pruned_in_both_row_orders(self):
+    def test_deferred_activities_leave_no_member_equipment_in_both_row_orders(self):
         for reverse_creation in (False, True):
             with self.subTest(reverse_creation=reverse_creation):
                 with self.activities() as (fixture, bed):
@@ -103,20 +103,19 @@ class CleanupExceptionTests(unittest.TestCase):
                     self.assertFalse(unused._closed)
                     self.assertTrue(selected._closed)
                     # Use the same saved-baseline checker that blocks member
-                    # removal when any fixture equipment is accidentally left.
+                    # removal when any fixture activity is accidentally left.
                     member = object.__new__(AddedAmity)
                     member.main, member.candidate = fixture.dut, fixture.member
                     member.device_id, member.group = fixture.member.identity.device_id, fixture.source.group
                     member._baseline = baseline
                     member._request = lambda path, data=None, **kwargs: fixture.dut.request(path, data)
                     member._removed_owners = lambda: set()
-                self.assertEqual(fixture.full["components"], baseline["components"])
-                self.assertEqual(member._config(deadline=time.monotonic() + 1)["components"], baseline["components"])
+                self.assertEqual(member._config(deadline=time.monotonic() + 1)["activities"], baseline["activities"])
                 traces = [row for row in bed.report["activities"] if row["phase"] == "cleanup"]
                 self.assertEqual(len(traces), 2)
-                self.assertTrue(all(row["removed_activity"] and not row["retained_equipment"] for row in traces))
+                self.assertTrue(all(row["removed_activity"] for row in traces))
 
-    def test_sibling_row_removed_on_retry_rechecks_closed_activity_equipment(self):
+    def test_activity_row_removed_on_retry_precedes_member_cleanup(self):
         with self.activities() as (fixture, bed):
             fixture.full.update(consortium_id=fixture.source.group,
                                 octopuses=[{"octopus_id": fixture.dut.identity.device_id},
@@ -129,7 +128,6 @@ class CleanupExceptionTests(unittest.TestCase):
                 with unused:
                     selected.start()
             self.assertTrue(selected._closed)
-            self.assertTrue(selected.retained_equipment)
             self.assertFalse(unused._closed)
             original_remove_row = unused._remove_row
             attempts = []
@@ -150,13 +148,11 @@ class CleanupExceptionTests(unittest.TestCase):
             later_checks = []
 
             def check_before_member_cleanup():
-                later_checks.append(member._config(deadline=time.monotonic() + 1)["components"])
+                later_checks.append(member._config(deadline=time.monotonic() + 1)["activities"])
 
             bed.add_cleanup(check_before_member_cleanup)
         self.assertEqual(len(attempts), 2)
-        self.assertEqual(later_checks, [baseline["components"]])
-        self.assertEqual(fixture.full["components"], baseline["components"])
-        self.assertEqual(selected.retained_equipment, [])
+        self.assertEqual(later_checks, [baseline["activities"]])
         self.assertEqual(bed.report["cleanup_errors"], [])
         self.assertEqual(len(fixture.rows), 1)
 

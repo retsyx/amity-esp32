@@ -76,10 +76,6 @@ template<class T> bool identifier(cJSON* o, const char* k, T& out) {
     std::string s; if (!text(o, k, s, 32)) return false;
     auto parsed = T::parse(s); if (!parsed) return false; out = *parsed; return true;
 }
-template<class T> bool optional_id(cJSON* o, const char* k, std::optional<T>& out) {
-    auto* v = field(o, k); if (!v) return false; if (cJSON_IsNull(v)) { out.reset(); return true; }
-    T id; if (!identifier(o, k, id)) return false; out = id; return true;
-}
 template<class T, class F> bool list(cJSON* o, const char* k, std::vector<T>& out, size_t maximum, F decoder) {
     auto* a = field(o, k); if (!cJSON_IsArray(a) || cJSON_GetArraySize(a) > static_cast<int>(maximum)) return false;
     out.clear(); for (auto* item = a->child; item; item = item->next) { T value; if (!decoder(item, value)) return false; out.push_back(std::move(value)); }
@@ -138,7 +134,6 @@ public:
     void boolean(const char* key,bool value){field(key);raw(value?"true":"false");}
     void integer(const char* key,uint64_t value){field(key);number(value);}
     template<class T> void id(const char* key,T value){field(key);identifier(value);}
-    template<class T> void optional(const char* key,const std::optional<T>& value){field(key);if(value)identifier(*value);else raw("null");}
     template<class F> void object(F write) { const bool previous=first_;first_=true;raw("{");write();raw("}");first_=previous; }
     template<class T> void ids(const char* key,const std::vector<T>& values) {
         field(key);raw("[");bool first=true;for(const auto& value:values){if(!first)raw(",");first=false;identifier(value);}raw("]");
@@ -163,6 +158,12 @@ private:
 void encode_configuration(ConfigurationWriter& w,const Configuration& c,Projection projection) {
     const bool saved=projection==Projection::saved,executable=projection==Projection::executable;
     const auto label=[&](const std::string& value){if(!executable)w.text("label",value);};
+    // The document's consortium scopes every saved name.
+    const auto equipment=[&](const char* role,const std::optional<model::QualifiedDeviceName>& name){
+        w.field(role);
+        if(name)w.object([&]{w.id("octopus_id",name->port.octopus_id);w.integer("tentacle_id",name->port.tentacle_id);w.text("side",model::side_name(name->port.side));w.text("osd_name",name->osd_name);});
+        else w.raw("null");
+    };
     w.object([&]{
         if(projection!=Projection::presentation){
             w.integer("version",current_configuration_version);w.id("consortium_id",c.consortium_id);
@@ -173,19 +174,9 @@ void encode_configuration(ConfigurationWriter& w,const Configuration& c,Projecti
         if(projection!=Projection::presentation)w.array("octopuses",c.octopuses,[](const auto& value){return value.octopus_id;},[&](const auto& value){
             w.id("octopus_id",value.octopus_id);w.integer("supported_tentacles",value.supported_tentacles);
         });
-        w.array("components",c.components,[](const auto& value){return value.record.component_id;},[&](const auto& value){
-            w.id("component_id",value.record.component_id);label(value.record.label);
-            if(saved)w.text("kind",value.kind);
-            if(projection!=Projection::presentation){
-                // The document's consortium scopes every saved selector.
-                const auto& selector=value.record.qualified_name;w.field("qualified_name");
-                if(selector)w.object([&]{w.id("octopus_id",selector->port.octopus_id);w.integer("tentacle_id",selector->port.tentacle_id);w.text("side",model::side_name(selector->port.side));w.text("osd_name",selector->osd_name);});
-                else w.raw("null");
-            }
-        });
         w.array("activities",c.activities,[](const auto& value){return value.activity_id;},[&](const auto& value){
             w.id("activity_id",value.activity_id);label(value.label);
-            if(projection!=Projection::presentation){w.optional("source",value.source);w.optional("display",value.display);w.optional("audio",value.audio);w.optional("switch_device",value.switch_device);w.integer("switch_input",value.switch_input);}
+            if(projection!=Projection::presentation){equipment("source",value.source);equipment("display",value.display);equipment("audio",value.audio);equipment("switch_device",value.switch_device);w.integer("switch_input",value.switch_input);}
         });
         w.array("external_slots",c.external_slots,[](const auto& value){return value.slot;},[&](const auto& value){
             w.integer("slot",value.slot);w.id("activity_id",value.activity_id);if(projection!=Projection::presentation)w.boolean("tombstone",value.tombstone);if(!executable){w.boolean("hidden",value.hidden);w.text("alias",value.alias);}
@@ -214,11 +205,10 @@ bool parse_configuration(const std::string& input, Configuration& out, std::stri
     auto root=parse(input);Configuration c;uint64_t version=0;
     const auto fail=[&]{error="Invalid saved activity field, selector, identifier or revision";return false;};
     if(!root||!number(root.get(),"version",version,current_configuration_version)||version!=current_configuration_version)return fail();
-    if(!keys(root.get(),{"version","consortium_id","config_revision","presentation_revision","controller_octopus_id","activity_order","octopuses","components","activities","external_slots"})||
+    if(!keys(root.get(),{"version","consortium_id","config_revision","presentation_revision","controller_octopus_id","activity_order","octopuses","activities","external_slots"})||
         !identifier(root.get(),"consortium_id",c.consortium_id)||!revision(root.get(),"config_revision",c.config_revision)||!revision(root.get(),"presentation_revision",c.presentation_revision))return fail();
     if(!list(root.get(),"octopuses",c.octopuses,64,[](cJSON* o,ConfiguredOctopus& b){uint64_t capacity=0;return keys(o,{"octopus_id","supported_tentacles"})&&identifier(o,"octopus_id",b.octopus_id)&&number(o,"supported_tentacles",capacity,amity::max_tentacles)&&(b.supported_tentacles=static_cast<uint8_t>(capacity),true);})||
-       !list(root.get(),"components",c.components,64,[&](cJSON* o,ConfiguredComponent& v){return keys(o,{"component_id","label","kind","qualified_name"})&&identifier(o,"component_id",v.record.component_id)&&text(o,"label",v.record.label)&&text(o,"kind",v.kind,32)&&optional_name(o,"qualified_name",c.consortium_id,v.record.qualified_name);})||
-       !list(root.get(),"activities",c.activities,max_configured_activities,[&](cJSON* o,ConfiguredActivity& a){uint64_t input=0;if(!keys(o,{"activity_id","label","source","display","audio","switch_device","switch_input"})||!identifier(o,"activity_id",a.activity_id)||!text(o,"label",a.label)||!optional_id(o,"source",a.source)||!optional_id(o,"display",a.display)||!optional_id(o,"audio",a.audio)||!optional_id(o,"switch_device",a.switch_device)||!number(o,"switch_input",input,255))return false;a.switch_input=static_cast<uint8_t>(input);return true;})||
+       !list(root.get(),"activities",c.activities,max_configured_activities,[&](cJSON* o,ConfiguredActivity& a){uint64_t input=0;if(!keys(o,{"activity_id","label","source","display","audio","switch_device","switch_input"})||!identifier(o,"activity_id",a.activity_id)||!text(o,"label",a.label)||!optional_name(o,"source",c.consortium_id,a.source)||!optional_name(o,"display",c.consortium_id,a.display)||!optional_name(o,"audio",c.consortium_id,a.audio)||!optional_name(o,"switch_device",c.consortium_id,a.switch_device)||!number(o,"switch_input",input,255))return false;a.switch_input=static_cast<uint8_t>(input);return true;})||
        !list(root.get(),"external_slots",c.external_slots,external_slot_count,[](cJSON* o,ExternalSlot& s){uint64_t index;if(!keys(o,{"slot","activity_id","tombstone","hidden","alias"})||!number(o,"slot",index,external_slot_count-1)||!identifier(o,"activity_id",s.activity_id)||!boolean(o,"tombstone",s.tombstone)||!boolean(o,"hidden",s.hidden)||!text(o,"alias",s.alias))return false;s.slot=static_cast<uint16_t>(index);return true;}))return fail();
     if(field(root.get(),"controller_octopus_id")){model::OctopusId controller;if(!identifier(root.get(),"controller_octopus_id",controller))return fail();c.controller_octopus_id=controller;}
     if(!c.controller_octopus_id)return fail();
@@ -269,15 +259,9 @@ bool retains_activity(const Configuration& previous,const Configuration& candida
         return found==config.activities.end()?nullptr:&*found;
     };
     const auto* before=find(previous);const auto* after=find(candidate);
-    if(!before||!after||before->label!=after->label||
-       before->source!=after->source||before->display!=after->display||before->audio!=after->audio||
-       before->switch_device!=after->switch_device||before->switch_input!=after->switch_input)return false;
-    for(const auto& selected:{before->source,before->display,before->audio,before->switch_device})if(selected){
-        const auto old=std::find_if(previous.components.begin(),previous.components.end(),[&](const auto& c){return c.record.component_id==*selected;});
-        const auto next=std::find_if(candidate.components.begin(),candidate.components.end(),[&](const auto& c){return c.record.component_id==*selected;});
-        if(old==previous.components.end()||next==candidate.components.end()||old->record.qualified_name!=next->record.qualified_name)return false;
-    }
-    return true;
+    return before&&after&&before->label==after->label&&
+        before->source==after->source&&before->display==after->display&&before->audio==after->audio&&
+        before->switch_device==after->switch_device&&before->switch_input==after->switch_input;
 }
 std::vector<model::ActivityId> ordered_activities(const Configuration& c) {
     std::vector<model::ActivityId> result;
@@ -320,18 +304,11 @@ bool propose_octopus_removal(const Configuration& previous,model::OctopusId owne
     const auto fail=[&](const char* reason){error=reason;return false;};affected.clear();
     if(!validate_configuration(previous,error))return false;
     if(!owner||previous.controller_octopus_id==owner)return fail("The original Amity cannot remove itself");
-    std::set<model::ComponentId> equipment;
-    for(const auto& component:previous.components)
-        if(component.record.qualified_name&&component.record.qualified_name->port.octopus_id==owner)equipment.insert(component.record.component_id);
     std::set<model::ActivityId> removed;
-    for(const auto& activity:previous.activities)
-        if((activity.source&&equipment.count(*activity.source))||(activity.display&&equipment.count(*activity.display))||
-           (activity.audio&&equipment.count(*activity.audio))||(activity.switch_device&&equipment.count(*activity.switch_device)))
-            removed.insert(activity.activity_id);
+    for(const auto& activity:previous.activities)if(activity.uses(owner))removed.insert(activity.activity_id);
     for(auto id:ordered_activities(previous))if(removed.count(id))affected.push_back(id);
     auto out=previous;
     out.octopuses.erase(std::remove_if(out.octopuses.begin(),out.octopuses.end(),[&](const auto& board){return board.octopus_id==owner;}),out.octopuses.end());
-    out.components.erase(std::remove_if(out.components.begin(),out.components.end(),[&](const auto& component){return equipment.count(component.record.component_id);}),out.components.end());
     out.activities.erase(std::remove_if(out.activities.begin(),out.activities.end(),[&](const auto& activity){return removed.count(activity.activity_id);}),out.activities.end());
     const auto prune=[&](auto& order){order.erase(std::remove_if(order.begin(),order.end(),[&](auto id){return removed.count(id);}),order.end());};
     prune(out.activity_order);
@@ -342,25 +319,19 @@ bool propose_octopus_removal(const Configuration& previous,model::OctopusId owne
 
 bool validate_configuration(const Configuration& c,std::string& error) {
     const auto fail=[&](const char* reason){error=reason;return false;};
-    if(!c.consortium_id||!c.config_revision||!c.presentation_revision||c.components.size()>64||c.activities.size()>max_configured_activities||c.external_slots.size()>external_slot_count||c.octopuses.empty()||c.octopuses.size()>64)return fail("Configuration identifiers, revisions or capacity invalid");
+    if(!c.consortium_id||!c.config_revision||!c.presentation_revision||c.activities.size()>max_configured_activities||c.external_slots.size()>external_slot_count||c.octopuses.empty()||c.octopuses.size()>64)return fail("Configuration identifiers, revisions or capacity invalid");
     const auto valid_label=[](const std::string& value){return value.size()<=128&&std::none_of(value.begin(),value.end(),[](unsigned char byte){return byte<32||byte==127;});};
-    std::set<model::OctopusId> owners;std::set<model::ComponentId> components;std::set<model::ActivityId> activities;std::set<std::string> selectors;
+    std::set<model::OctopusId> owners;std::set<model::ActivityId> activities;
     for(const auto& b:c.octopuses)if(!b.octopus_id||!owners.insert(b.octopus_id).second||!b.supported_tentacles||b.supported_tentacles>amity::max_tentacles)return fail("Invalid Amity identity or adapter capacity");
     if(!c.controller_octopus_id||!*c.controller_octopus_id||!owners.count(*c.controller_octopus_id))return fail("The main Amity must be retained");
-    for(const auto& v:c.components){
-        if(!v.record.component_id||!components.insert(v.record.component_id).second||!valid_label(v.record.label))return fail("Invalid configured component");
-        if(v.kind!="source"&&v.kind!="display"&&v.kind!="receiver"&&v.kind!="switch"&&v.kind!="audio"&&v.kind!="placeholder")return fail("Unknown equipment presentation kind");
-        if(!v.record.qualified_name){
-            const auto& label=v.record.label;
-            const bool osd=!label.empty()&&label.size()<=14&&std::none_of(label.begin(),label.end(),[](unsigned char byte){return byte<32||byte==127;});
-            if(v.kind!="placeholder"||label.empty()||osd)return fail("Equipment requires one scoped OSD selector");
-        }else{
-            const auto& n=*v.record.qualified_name;
+    for(const auto& a:c.activities){
+        if(!a.activity_id||!activities.insert(a.activity_id).second||!valid_label(a.label))return fail("Invalid activity");
+        for(const auto* name:a.equipment())if(*name){
+            const auto& n=**name;
             const auto owner=std::find_if(c.octopuses.begin(),c.octopuses.end(),[&](const auto& b){return b.octopus_id==n.port.octopus_id;});
-            if(!n.valid()||n.port.consortium_id!=c.consortium_id||owner==c.octopuses.end()||n.port.tentacle_id>=owner->supported_tentacles||!selectors.insert(model::name_json(n)).second)return fail("Duplicate, foreign or invalid equipment selector");
+            if(!n.valid()||n.port.consortium_id!=c.consortium_id||owner==c.octopuses.end()||n.port.tentacle_id>=owner->supported_tentacles)return fail("Foreign or invalid activity equipment");
         }
     }
-    for(const auto& a:c.activities){if(!a.activity_id||!activities.insert(a.activity_id).second||!valid_label(a.label))return fail("Invalid activity");for(const auto& ref:{a.source,a.display,a.audio,a.switch_device})if(ref&&!components.count(*ref))return fail("Activity references missing equipment");}
     std::set<model::ActivityId> global;
     if(c.activity_order.size()>max_configured_activities)return fail("Activity order exceeds capacity");
     for(auto id:c.activity_order)if(!activities.count(id)||!global.insert(id).second)return fail("Invalid activity presentation order");

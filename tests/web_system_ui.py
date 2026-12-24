@@ -19,11 +19,11 @@ def main(argv=None):
                         help='check initial activity readiness and the first Start without later editing cases')
     args = parser.parse_args(argv)
     aid, second, controller, member = (f'{n:032x}' for n in (7, 8, 2, 3))
-    def choice(value, title, location, roles):
-        return dict(value='component:'+f'{value:032x}', title=title, location=location, roles=roles)
-    choices = [choice(10, 'Display', 'amity-living-room', ['display', 'audio']),
-               choice(11, 'Apple TV', 'amity-living-room', ['source']),
-               choice(12, 'Apple TV', 'amity-bedroom · Adapter 4', ['source'])]
+    def choice(owner, adapter, side, title, location, roles):
+        return dict(value=f'{owner}:{adapter}:{side}:{title}', title=title, location=location, roles=roles)
+    choices = [choice(controller, 0, 'front', 'Display', 'amity-living-room', ['display', 'audio']),
+               choice(controller, 0, 'back', 'Apple TV', 'amity-living-room', ['source']),
+               choice(member, 3, 'back', 'Apple TV', 'amity-bedroom · Adapter 4', ['source'])]
     activities = [dict(activity_id=aid, name='Watch TV', display=choices[0]['value'], source=choices[1]['value'], audio=choices[0]['value']),
                   dict(activity_id=second, name='Bedroom source', display=choices[0]['value'], source=choices[2]['value'], audio=choices[0]['value'])]
     editor = dict(version=1, expected_config_revision='1', expected_presentation_revision='1', activities=activities, device_choices=choices)
@@ -32,7 +32,7 @@ def main(argv=None):
                   current_activity=-1, front_address=4, back_address=0, tx_errors=0, rx_dropped=0,
                   expected_state_revision='0', expected_boot_id='a'*32, devices=[], device_choices=choices)
     status['devices'] = [dict(name=c['value'], title=c['title'], location=c['location'], bus='front' if i == 0 else 'back', type=0 if i == 0 else 4, address=0 if i == 0 else 4, physical_address=0 if i == 0 else 4096) for i, c in enumerate(choices)]
-    configuration = dict(version=4, consortium_id='c'*32, controller_octopus_id=controller, config_revision='1', presentation_revision='1',
+    configuration = dict(version=5, consortium_id='c'*32, controller_octopus_id=controller, config_revision='1', presentation_revision='1',
                          octopuses=[dict(octopus_id=member, supported_tentacles=4), dict(octopus_id=controller, supported_tentacles=4)],
                          activities=[], external_slots=[dict(slot=5, activity_id=aid)])
     system = dict(octopus_id=controller, hostname='amity-living-room',
@@ -50,10 +50,7 @@ def main(argv=None):
 
     def purge_removal(data):
         removed = set(data['affected_activity_ids'])
-        owned = {component['component_id'] for component in fixture['config'].get('components', [])
-                 if (component['qualified_name'] or {}).get('octopus_id') == member}
         fixture['config']['octopuses'] = [owner for owner in fixture['config']['octopuses'] if owner['octopus_id'] != member]
-        fixture['config']['components'] = [component for component in fixture['config'].get('components', []) if component['component_id'] not in owned]
         fixture['config']['activities'] = [activity for activity in fixture['config']['activities'] if activity['activity_id'] not in removed]
         editor['activities'] = [activity for activity in editor['activities'] if activity['activity_id'] not in removed]
         system['membership']['peers'] = []
@@ -119,7 +116,7 @@ def main(argv=None):
                     return self.reply(dict(error='Activities changed. Reload before saving'), 409)
                 for row in body['activities']:
                     for role in ('display', 'source', 'audio'):
-                        assert not row[role] or row[role].startswith('component:'), row
+                        assert not row[role] or row[role].split(':')[0] in (controller, member), row
                     if 'activity_id' not in row:
                         row['activity_id'] = f'{fixture["next_id"]:032x}'
                         fixture['next_id'] += 1
@@ -435,8 +432,8 @@ def main(argv=None):
             saved_editor = deepcopy(editor)
             saved_peers = deepcopy(system['membership']['peers'])
             saved_remove_config = deepcopy(saved_config)
-            saved_remove_config['components'] = [dict(component_id=f'{n:032x}', qualified_name=dict(octopus_id=member)) for n in range(31, 35)]
-            saved_remove_config['activities'] = [dict(activity_id=f'{n+40:032x}', label='Uses '+role, **{role:f'{n:032x}'})
+            member_equipment = dict(octopus_id=member, tentacle_id=3, side='back', osd_name='Apple TV')
+            saved_remove_config['activities'] = [dict(activity_id=f'{n+40:032x}', label='Uses '+role, **{role: member_equipment})
                                                 for n, role in zip(range(31, 35), ('display', 'source', 'audio', 'switch_device'))]
             saved_remove_config['activities'].append(dict(activity_id='f'*32, label='Unrelated local activity'))
             fixture['config'] = deepcopy(saved_remove_config)
@@ -477,7 +474,7 @@ def main(argv=None):
                     system['membership']['peers'][0]['boot_id'] = 'c'*32
                 elif mode == 'stale_configuration':
                     fixture['config']['config_revision'] = str(int(saved_remove_config['config_revision'])+1)
-                    fixture['config']['activities'].append(dict(activity_id='e'*32, label='New unreviewed activity', source=f'{31:032x}'))
+                    fixture['config']['activities'].append(dict(activity_id='e'*32, label='New unreviewed activity', source=member_equipment))
                 if mode.startswith('stale_'):
                     page.evaluate('amityInterface.refresh()')
                 with page.expect_response(lambda r: r.url.endswith('/api/membership/remove')):
@@ -520,7 +517,6 @@ def main(argv=None):
                     expect(dialog.get_by_role('button', name='Remove Amity', exact=True)).to_be_hidden()
                     dialog.get_by_role('button', name='Close', exact=True).click()
                     assert [row['octopus_id'] for row in fixture['config']['octopuses']] == [controller]
-                    assert fixture['config']['components'] == []
                     assert fixture['config']['activities'] == [dict(activity_id='f'*32, label='Unrelated local activity')]
                 page.evaluate('amityInterface.refresh()')
                 assert len([p for p, _ in fixture['posts'] if p == '/api/membership/remove']) == before + 1
@@ -678,15 +674,14 @@ def main(argv=None):
                 system.update(saved_system)
             saved_configuration, saved_management_system = deepcopy(fixture['config']), deepcopy(system)
             try:
-                retained, replacement, component = (f'{n:032x}' for n in (91, 92, 93))
+                retained, replacement = (f'{n:032x}' for n in (91, 92))
                 # Saved names leave their consortium to the configuration; observations name it.
                 old_name = dict(octopus_id=retained, tentacle_id=0, side='front', osd_name='Stored TV')
                 replacement_name = {'consortium_id': 'c'*32, **old_name, 'octopus_id': replacement}
                 fixture['config']['octopuses'] = [dict(octopus_id=controller, supported_tentacles=4),
                                                   dict(octopus_id=retained, supported_tentacles=4),
                                                   dict(octopus_id=replacement, supported_tentacles=4)]
-                fixture['config']['components'] = [dict(component_id=component, kind='display', label='Stored TV',
-                                                       qualified_name=old_name)]
+                fixture['config']['activities'] = [dict(activity_id=aid, label='Watch TV', display=old_name)]
                 system['named_devices'] = [dict(octopus_id=controller, hostname='amity-living-room'),
                                            dict(octopus_id=retained, hostname='amity-retained'),
                                            dict(octopus_id=replacement, hostname='amity-replacement')]
@@ -722,7 +717,7 @@ def main(argv=None):
                 expect(connection.locator('option')).to_have_count(8)
                 expect(connection).to_have_value('2:front')
                 replacement_dialog.get_by_role('button', name='Cancel', exact=True).click()
-                passed('management loads canonical saved owners and components while the activity editor keeps its projection, and Replace offers every adapter, also of an Amity it lost')
+                passed('management loads canonical saved owners and activities while the activity editor keeps its projection, and Replace offers every adapter, also of an Amity it lost')
             finally:
                 fixture['config'].clear()
                 fixture['config'].update(saved_configuration)

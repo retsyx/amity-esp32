@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "consortium_id": "c0000000000000000000000000000001",
   "config_revision": "1",
   "presentation_revision": "1",
@@ -15,89 +15,82 @@
       "supported_tentacles": 1
     }
   ],
-  "components": [
-    {
-      "component_id": "d0000000000000000000000000000001",
-      "label": "TV",
-      "kind": "display",
-      "qualified_name": {
-        "octopus_id": "a0000000000000000000000000000001",
-        "tentacle_id": 0,
-        "side": "front",
-        "osd_name": "TV"
-      }
-    },
-    {
-      "component_id": "d0000000000000000000000000000002",
-      "label": "Apple TV",
-      "kind": "source",
-      "qualified_name": {
-        "octopus_id": "a0000000000000000000000000000001",
-        "tentacle_id": 0,
-        "side": "back",
-        "osd_name": "Apple TV"
-      }
-    },
-    {
-      "component_id": "d0000000000000000000000000000003",
-      "label": "PlayStation5",
-      "kind": "source",
-      "qualified_name": {
-        "octopus_id": "a0000000000000000000000000000001",
-        "tentacle_id": 0,
-        "side": "back",
-        "osd_name": "PlayStation5"
-      }
-    },
-    {
-      "component_id": "d0000000000000000000000000000004",
-      "label": "NintendoSwitch",
-      "kind": "source",
-      "qualified_name": {
-        "octopus_id": "a0000000000000000000000000000001",
-        "tentacle_id": 0,
-        "side": "back",
-        "osd_name": "NintendoSwitch"
-      }
-    },
-    {
-      "component_id": "d0000000000000000000000000000005",
-      "label": "AVR",
-      "kind": "receiver",
-      "qualified_name": {
-        "octopus_id": "a0000000000000000000000000000001",
-        "tentacle_id": 0,
-        "side": "back",
-        "osd_name": "AVR"
-      }
-    }
-  ],
   "activities": [
     {
       "activity_id": "b0000000000000000000000000000001",
       "label": "Watch Apple TV",
-      "source": "d0000000000000000000000000000002",
-      "display": "d0000000000000000000000000000001",
-      "audio": "d0000000000000000000000000000005",
+      "source": {
+        "octopus_id": "a0000000000000000000000000000001",
+        "tentacle_id": 0,
+        "side": "back",
+        "osd_name": "Apple TV"
+      },
+      "display": {
+        "octopus_id": "a0000000000000000000000000000001",
+        "tentacle_id": 0,
+        "side": "front",
+        "osd_name": "TV"
+      },
+      "audio": {
+        "octopus_id": "a0000000000000000000000000000001",
+        "tentacle_id": 0,
+        "side": "back",
+        "osd_name": "AVR"
+      },
       "switch_device": null,
       "switch_input": 0
     },
     {
       "activity_id": "b0000000000000000000000000000002",
       "label": "Play PS5",
-      "source": "d0000000000000000000000000000003",
-      "display": "d0000000000000000000000000000001",
-      "audio": "d0000000000000000000000000000005",
+      "source": {
+        "octopus_id": "a0000000000000000000000000000001",
+        "tentacle_id": 0,
+        "side": "back",
+        "osd_name": "PlayStation5"
+      },
+      "display": {
+        "octopus_id": "a0000000000000000000000000000001",
+        "tentacle_id": 0,
+        "side": "front",
+        "osd_name": "TV"
+      },
+      "audio": {
+        "octopus_id": "a0000000000000000000000000000001",
+        "tentacle_id": 0,
+        "side": "back",
+        "osd_name": "AVR"
+      },
       "switch_device": null,
       "switch_input": 0
     },
     {
       "activity_id": "b0000000000000000000000000000003",
       "label": "Play Switch",
-      "source": "d0000000000000000000000000000004",
-      "display": "d0000000000000000000000000000001",
-      "audio": "d0000000000000000000000000000005",
-      "switch_device": "d0000000000000000000000000000005",
+      "source": {
+        "octopus_id": "a0000000000000000000000000000001",
+        "tentacle_id": 0,
+        "side": "back",
+        "osd_name": "NintendoSwitch"
+      },
+      "display": {
+        "octopus_id": "a0000000000000000000000000000001",
+        "tentacle_id": 0,
+        "side": "front",
+        "osd_name": "TV"
+      },
+      "audio": {
+        "octopus_id": "a0000000000000000000000000000001",
+        "tentacle_id": 0,
+        "side": "back",
+        "osd_name": "AVR"
+      },
+      "switch_device": {
+        "octopus_id": "a0000000000000000000000000000001",
+        "tentacle_id": 0,
+        "side": "back",
+        "osd_name": "AVR"
+      },
       "switch_input": 4
     }
   ],

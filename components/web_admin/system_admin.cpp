@@ -406,10 +406,10 @@ bool admin_request(httpd_req_t* req,const std::string& path,esp_err_t& result){
             approval.ports.push_back(std::move(mapping));
         }
         for(auto* item=equipment->child;item;item=item->next){
-            if(!object_fields(item,{"component_id","previous","replacement","same_equipment_confirmed"})){result=error(req,"invalid_mapping","Confirm each logical piece of equipment.");return true;}
-            const auto component=m::ComponentId::parse(string(item,"component_id"));const auto from=m::parse_name_json(json(cJSON_GetObjectItemCaseSensitive(item,"previous"))),to=m::parse_name_json(json(cJSON_GetObjectItemCaseSensitive(item,"replacement")));
-            if(!component||!from||!to){result=error(req,"invalid_mapping","Choose the intended equipment location on the mapped connector.");return true;}
-            approval.equipment.push_back({*component,*from,*to,bool(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item,"same_equipment_confirmed")))});
+            if(!object_fields(item,{"previous","replacement","same_equipment_confirmed"})){result=error(req,"invalid_mapping","Confirm each logical piece of equipment.");return true;}
+            const auto from=m::parse_name_json(json(cJSON_GetObjectItemCaseSensitive(item,"previous"))),to=m::parse_name_json(json(cJSON_GetObjectItemCaseSensitive(item,"replacement")));
+            if(!from||!to){result=error(req,"invalid_mapping","Choose the intended equipment location on the mapped connector.");return true;}
+            approval.equipment.push_back({*from,*to,bool(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item,"same_equipment_confirmed")))});
         }
         config_store::Configuration candidate;std::vector<m::ActivityId> affected;
         if(!config_store::propose_octopus_replacement(*active,approval,candidate,affected,message)){result=error(req,"replacement_not_ready",message,"409 Conflict");return true;}

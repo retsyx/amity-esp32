@@ -17,7 +17,7 @@ def equipment(owner, adapter, title, kind, address=None, side=None, physical=0xf
     roles, usual_side = KINDS[kind]
     side = side or usual_side
     port = dict(consortium_id=GROUP, octopus_id=owner, tentacle_id=adapter, side=side, osd_name=title[:14])
-    value = 'qualified:' + json.dumps(port)
+    value = f'{owner}:{adapter}:{side}:{title[:14]}'
     return (dict(value=value, qualified_name=port, title=title, roles=roles),
             dict(name=value, title=title, bus=side, type=kind, address=kind if address is None else address,
                  physical_address=physical, vendor_id=1))
@@ -71,7 +71,7 @@ class Handler(SimpleHTTPRequestHandler):
                   '/api/activity-editor/status': dict(version='test', hostname=HOSTS[MAIN], ready=True, current_activity=-1, discovering=False,
                                                       discovery_generation=fixture['scans'], expected_state_revision='1', expected_boot_id=BOOT,
                                                       activity_settling=False, component_owners=[], devices=devices, **revisions),
-                  '/api/config': dict(version=4, consortium_id=GROUP, controller_octopus_id=MAIN, components=[], activities=[],
+                  '/api/config': dict(version=5, consortium_id=GROUP, controller_octopus_id=MAIN, activities=[],
                                       octopuses=[dict(octopus_id=o, supported_tentacles=4) for o in HOSTS]),
                   '/api/system': dict(octopus_id=MAIN, hostname=HOSTS[MAIN], named_devices=[dict(octopus_id=o, hostname=n) for o, n in HOSTS.items()],
                                       membership=dict(peers=[dict(octopus_id=o, enrolled=True, ready=True) for o in (BEDROOM, OFFICE)])),

@@ -48,22 +48,11 @@ def main():
     # DTO as shipping Amity; the backup endpoint serves only current saved data.
     group, controller, boot = (f'{value:032x}' for value in (1, 2, 4))
     fixture.update(config_revision=1, presentation_revision=1, state_revision=1, next_activity_id=100)
-    equipment = {}
-    saved_equipment = set()
+    type_roles = {0: ['display', 'audio'], 1: ['source'], 3: ['source'], 4: ['source'], 5: ['audio', 'switch'], 6: ['switch'], 7: ['switch']}
+    likely_roles = {'display': ['display', 'audio'], 'source': ['source'], 'audio': ['audio', 'switch'], 'switch': ['switch']}
 
-    def component(name, role=None):
-        if not name:
-            return ''
-        if role:
-            saved_equipment.add(name)
-        if name not in equipment:
-            observed = next((d for d in fixture['status']['devices'] if d['name'] == name), {})
-            kind = observed.get('type', {'display': 0, 'audio': 5, 'switch': 6}.get(role, 4))
-            roles = ['display', 'audio'] if kind == 0 else ['audio', 'switch'] if kind == 5 else ['switch'] if kind in (6, 7) else ['source'] if kind in (1, 3, 4) else []
-            equipment[name] = dict(value='component:' + f'{len(equipment) + 20:032x}', title=name, location='', roles=roles)
-        if role and role not in equipment[name]['roles']:
-            equipment[name]['roles'].append(role)
-        return equipment[name]['value']
+    def component(name):
+        return f'{controller}:0:back:{name}' if name else ''
 
     def normalize_rows():
         for row in fixture['config']['activities']:
@@ -72,25 +61,33 @@ def main():
                 fixture['next_activity_id'] += 1
             for role in ('display', 'source', 'audio'):
                 row.setdefault(role, '')
-                component(row[role], role)
-            if row.get('switch'):
-                component(row['switch']['device'], 'switch')
 
     def choices():
+        """What the activities use and what a scan found."""
         normalize_rows()
-        for device in fixture['status']['devices']:
-            component(device['name'])
-        observed = {d['name'] for d in fixture['status']['devices']}
-        return deepcopy([choice for name, choice in equipment.items() if choice['roles'] and (name in saved_equipment or name in observed)])
+        used = {}
+        for row in fixture['config']['activities']:
+            for role in ('display', 'source', 'audio', 'switch'):
+                name = (row.get('switch') or {}).get('device') if role == 'switch' else row[role]
+                if name:
+                    used.setdefault(name, []).append(role)
+        found = {device['name']: type_roles.get(device.get('type'), []) for device in fixture['status']['devices']}
+        result = []
+        for name in dict.fromkeys([*used, *found]):
+            roles = found.get(name) or [likely for role in used.get(name, []) for likely in likely_roles[role]]
+            roles = list(dict.fromkeys([*roles, *used.get(name, [])]))
+            if roles:
+                result.append(dict(value=component(name), title=name, location='', roles=roles))
+        return result
 
     def editor():
         available = choices()
         rows = deepcopy(fixture['config']['activities'])
         for row in rows:
             for role in ('display', 'source', 'audio'):
-                row[role] = component(row[role], role)
+                row[role] = component(row[role])
             if row.get('switch'):
-                row['switch']['device'] = component(row['switch']['device'], 'switch')
+                row['switch']['device'] = component(row['switch']['device'])
         return dict(version=1, expected_config_revision=str(fixture['config_revision']),
                     expected_presentation_revision=str(fixture['presentation_revision']),
                     activities=rows, device_choices=available)
@@ -108,34 +105,26 @@ def main():
     def configuration():
         dto = editor()
         rows = []
+        def saved(value):
+            return dict(octopus_id=controller, tentacle_id=0, side='back', osd_name=visible_name(value)) if value else None
         for row in dto['activities']:
             value = dict(activity_id=row['activity_id'], label=row['name'],
-                         **{role: row[role].removeprefix('component:') or None for role in ('display', 'source', 'audio')},
-                         switch_device=row.get('switch', {}).get('device', '').removeprefix('component:') or None,
+                         **{role: saved(row[role]) for role in ('display', 'source', 'audio')},
+                         switch_device=saved(row.get('switch', {}).get('device', '')),
                          switch_input=row.get('switch', {}).get('input', 0))
             rows.append(value)
         order = [row['activity_id'] for row in rows]
-        return dict(version=4, consortium_id=group, controller_octopus_id=controller,
+        return dict(version=5, consortium_id=group, controller_octopus_id=controller,
                     config_revision=str(fixture['config_revision']), presentation_revision=str(fixture['presentation_revision']),
                     octopuses=[dict(octopus_id=controller, supported_tentacles=4)],
-                    components=[dict(component_id=c['value'].removeprefix('component:'), label=c['title'],
-                                     kind='display' if 'display' in c['roles'] else 'receiver' if 'audio' in c['roles'] else 'switch' if 'switch' in c['roles'] else 'source',
-                                     qualified_name=dict(octopus_id=controller, tentacle_id=0,
-                                                         side='front' if 'display' in c['roles'] else 'back', osd_name=c['title'][:14]))
-                                for c in dto['device_choices']],
                     activities=rows, activity_order=order,
                     external_slots=[dict(slot=index, activity_id=value, tombstone=False, hidden=False, alias='') for index, value in enumerate(order)])
 
     def visible_name(value):
         if not value:
             return ''
-        matches = [name for name, choice in equipment.items() if choice['value'] == value]
-        assert len(matches) == 1, 'Editor saves must retain exact current equipment selectors'
-        return matches[0]
-
-    # An unused retained selection is available to the current editor even
-    # while absent from scan results and activity-derived suggestions.
-    component('New Console', 'source')
+        assert value.startswith(component(' ')[:-1]), 'Editor saves must retain exact current equipment selectors'
+        return value.split(':', 3)[3]
 
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
@@ -1242,13 +1231,9 @@ def main():
                      'switch': {'device': 'HDMI Switch', 'input': 3}},
                     {'name': 'Games', 'display': 'Offline TV', 'source': 'Offline Console', 'audio': ''},
                     {'name': 'Quiet', 'display': 'Player', 'source': 'Player', 'audio': '   '}]}
-                # Start this scenario with its own retained components. Saved
-                # equipment outlives activities; observations alone do not.
-                equipment.clear()
-                saved_equipment.clear()
-                component('New Console', 'source')
+                new_console = {'name': 'New Console', 'type': 4, 'address': 8}
                 fixture['status']['devices'] = [device for device in fixture['status']['devices']
-                                                 if device['name'] in ['Player', 'Receiver', 'TV']]
+                                                 if device['name'] in ['Player', 'Receiver', 'TV']] + [new_console]
                 page.reload()
                 expect(page.locator('#admin')).to_be_visible()
                 page.wait_for_function('() => !polling')
@@ -1257,7 +1242,7 @@ def main():
                     return options.evaluate_all('(options) => [...new Set(options.map(option => option.value))].sort((a,b) => a.localeCompare(b))')
                 expected_names = ['HDMI Switch', 'New Console', 'Offline Console', 'Offline Receiver', 'Offline TV', 'Player', 'Receiver', 'TV']
                 assert device_names() == expected_names, device_names()
-                passed('device suggestions merge all saved components with scan results, deduplicated without blank names')
+                passed('device suggestions merge the equipment of every activity with scan results, deduplicated without blank names')
                 page.locator('#addActivity').click()
                 expect(page.locator('#activityFields input[data-device-list$=DeviceNames]')).to_have_count(4)
                 assert device_names() == expected_names
@@ -1296,7 +1281,7 @@ def main():
                 passed('create and edit dialogs bind each field to its own filtered device list')
                 fixture['status']['devices'] = []
                 page.evaluate('() => refresh()')
-                offline_names = ['HDMI Switch', 'New Console', 'Offline Console', 'Offline Receiver', 'Offline TV', 'Player']
+                offline_names = ['HDMI Switch', 'Offline Console', 'Offline Receiver', 'Offline TV', 'Player']
                 assert device_names() == offline_names
                 page.evaluate('() => refresh()')
                 assert device_names() == offline_names
@@ -1310,8 +1295,12 @@ def main():
                 fixture['fail_save'] = False
                 save.click()
                 expect(save).to_be_hidden()
-                assert device_names() == offline_names
-                passed('deleting an activity and saving does not delete its saved equipment suggestions')
+                assert device_names() == ['Offline Console', 'Offline TV', 'Player'], device_names()
+                passed('equipment is suggested until the deletion of its last activity is saved')
+                fixture['status']['devices'] = [new_console]
+                page.evaluate('() => refresh()')
+                offline_names = ['New Console', 'Offline Console', 'Offline TV', 'Player']
+                assert device_names() == offline_names, device_names()
                 edit()
                 page.locator('#activityFields input').nth(2).fill('New Console')
                 page.locator('#activityForm').get_by_role('button', name='OK', exact=True).click()
@@ -1323,12 +1312,15 @@ def main():
                 page.locator('#activityForm').get_by_role('button', name='OK', exact=True).click()
                 save.click()
                 expect(save).to_be_hidden()
-                assert device_names() == offline_names
+                fixture['status']['devices'] = []
+                used_names = ['New Console', 'Offline TV', 'Player']
+                page.evaluate('() => refresh()')
+                assert device_names() == used_names, device_names()
                 page.reload()
                 expect(page.locator('#admin')).to_be_visible()
                 page.wait_for_function('() => !polling')
-                assert device_names() == offline_names
-                passed('changing activity equipment keeps both old and new saved components available after reload; discarded drafts do not change suggestions')
+                assert device_names() == used_names
+                passed('suggestions follow the equipment that saved activities use, also after a reload; drafts do not change them')
                 route_calls = []
 
                 def missing(route):

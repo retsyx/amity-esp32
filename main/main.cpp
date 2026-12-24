@@ -239,7 +239,7 @@ bool station_has_address() {
 [[gnu::noinline]] void setup_matter(const amity::consortium::RuntimeStatus &group) {
     if(group.member)return;
     const auto config=hub.active_configuration();
-    const bool configured=config?(!config->activities.empty()||!config->components.empty()):!hub.snapshot().activities.empty();
+    const bool configured=config?!config->activities.empty():!hub.snapshot().activities.empty();
     const bool first_setup=amity::consortium::runtime_original_setup_eligible()&&!group.coordinator&&!configured;
     const bool unreachable_main=group.coordinator&&group.authority_ready&&!station_has_address();
     if((first_setup||unreachable_main)&&no_matter_pairing())amity_matter_open_commissioning(300);

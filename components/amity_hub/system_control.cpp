@@ -10,7 +10,7 @@ esp_err_t SystemControl::transition_coordinator_authority(bool enabled){
 std::vector<Activity> SystemControl::activities(const config_store::Configuration& config)const{
     std::vector<Activity> out;
     for(auto id:config_store::ordered_activities(config))for(const auto& a:config.activities)if(a.activity_id==id){
-        auto value=[](const auto& ref){return ref?ref->str():std::string{};};
+        auto value=[](const auto& name){return name?system::name_key(*name):std::string{};};
         out.push_back({a.label,value(a.display),value(a.source),value(a.audio),value(a.switch_device),a.switch_input,a.activity_id});
     }
     return out;
@@ -24,8 +24,8 @@ esp_err_t SystemControl::configure(config_store::ConfigurationSnapshot published
     const auto& config=published->configuration;
     if(config.consortium_id!=consortium_||config.controller_octopus_id!=octopus_)return ESP_ERR_INVALID_ARG;
     std::vector<system::ScopedSelector> selectors;
-    for(const auto& c:config.components)if(c.record.qualified_name)
-        selectors.push_back({c.record.component_id.str(),*c.record.qualified_name});
+    for(const auto& activity:config.activities)for(const auto* name:activity.equipment())
+        if(*name&&std::none_of(selectors.begin(),selectors.end(),[&](const auto& known){return known.target==**name;}))selectors.push_back({system::name_key(**name),**name});
     std::vector<system::OctopusId> owners;
     for(const auto& owner:config.octopuses)owners.push_back(owner.octopus_id);
     const auto previous=active_configuration();

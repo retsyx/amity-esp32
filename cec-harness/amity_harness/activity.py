@@ -1,10 +1,7 @@
 """Temporary activities through the existing authenticated activity-editor UI.
 
-No firmware test API is used. Cleanup merges against the latest configuration,
-removes only this activity, and prunes only unchanged, unreferenced equipment
-records allocated while creating its fixture selections. The UI deletes such
-records only by restoring an edited backup, so pruning restores the current
-backup without them.
+No firmware test API is used. Cleanup merges against the latest configuration
+and removes only this activity.
 """
 
 from copy import deepcopy
@@ -13,7 +10,7 @@ import logging
 import time
 from uuid import uuid4
 
-from .discovery import _ObservedEquipment, _fresh_discovery, _identifier, _observed_matches, _saved_name
+from .discovery import _ObservedEquipment, _fresh_discovery, _identifier, _observed_matches, _saved_names, _selector
 from .dut import AmityHTTPError, _positive_seconds
 from .trace import event
 
@@ -130,10 +127,8 @@ class Activity:
         self._validate_owners()
         self._action_scan = self.scan
         self.activity_id = None
-        self._before_ids, self._before_equipment = set(), set()
-        self._new_equipment = {}
-        self._component_writes = []
-        self._allocated_equipment = set()
+        self._before_ids = set()
+        self._added_choices = []
         self._creation_request_id = None
         self._creation_operation = None
         self._creation_rejected = False
@@ -143,9 +138,7 @@ class Activity:
         self._row_removed = False
         self._created_row = None
         self._saved_group = None
-        self._cleanup_trace = None
         self._cleanup_deferred = False
-        self.retained_equipment = []
         bed.add_cleanup(self.close)
         if not hasattr(bed, "_activities"):
             bed._activities = []
@@ -249,10 +242,10 @@ class Activity:
 
     def _full_configuration(self, document):
         full = self.dut.request("/api/config")
-        if (not isinstance(full, dict) or not isinstance(full.get("components"), list)
+        if (not isinstance(full, dict) or not isinstance(full.get("activities"), list)
                 or full.get("config_revision") != document["expected_config_revision"]
                 or full.get("presentation_revision") != document["expected_presentation_revision"]):
-            raise ActivityConflict("Activity configuration changed while reading its equipment")
+            raise ActivityConflict("Activity configuration changed while reading its saved data")
         return full
 
     def _selectors(self, document, state):
@@ -265,15 +258,10 @@ class Activity:
                 selections[role] = ""
                 continue
             if component in self._manual_components:
-                full = self._full_configuration(document)
-                records = [record for record in full["components"]
-                           if _saved_name(full, record) == self._qualified_name(component)]
-                if len(records) != 1 or not _identifier(records[0].get("component_id")):
-                    raise AssertionError("Added equipment has no unique saved scoped identity")
-                selector = "component:" + records[0]["component_id"]
-                choices = [choice for choice in document.get("device_choices", [])
-                           if choice.get("value") == selector and role in choice.get("roles", [])]
-                if len(choices) != 1:
+                # The page offers added equipment itself until an activity uses it.
+                selector = _selector(self._qualified_name(component))
+                if not any(choice.get("value") == selector and role in choice.get("roles", [])
+                           for choice in (*document.get("device_choices", []), *self._added_choices)):
                     raise AssertionError("The added selection is unavailable for this activity role")
                 selections[role] = selector
                 continue
@@ -293,53 +281,23 @@ class Activity:
         return {"consortium_id": self._saved_group, "octopus_id": component.dut.identity.device_id,
                 "tentacle_id": component.tentacle, "side": component.direction, "osd_name": component.name}
 
-    def _recognize_component(self, write, result):
-        if (result.get("operation_id") != write["request_id"] or result.get("stage") != "applied"
-                or not _identifier(result.get("component_id"))):
-            raise AssertionError("The Add component operation did not persist a component identity")
-        document, _ = self._view(check_health=False)
-        full = self._full_configuration(document)
-        identity = result["component_id"]
-        records = [record for record in full["components"] if record.get("component_id") == identity]
-        if len(records) != 1 or _saved_name(full, records[0]) != self._qualified_name(write["component"]):
-            raise AssertionError("The added component differs from its requested scoped OSD name")
-        if identity not in self._before_equipment:
-            self._allocated_equipment.add(identity)
-            self._new_equipment[identity] = deepcopy(records[0])
-        write["complete"] = True
-        write["trace"].update(component_id=identity, operation={key: result[key] for key in _OPERATION if key in result})
-
     def _add_components(self, document, deadline):
+        """Enter equipment by hand. The answer is a choice; nothing is saved."""
+        before = self._full_configuration(document) if self._manual_components else None
         for component in self._manual_components:
-            role = next(role for role, selected in self.components.items() if selected is component)
-            payload = {"request_id": uuid4().hex,
-                       "expected_config_revision": document["expected_config_revision"],
-                       "expected_presentation_revision": document["expected_presentation_revision"],
-                       **{key: value for key, value in self._qualified_name(component).items() if key != "consortium_id"},
-                       "role": role}
-            trace = self._record("add_component", request_id=payload["request_id"],
-                                 owner=component.dut.identity.device_id, tentacle=component.tentacle,
-                                 side=component.direction, osd_name=component.name, role=role)
-            write = {"request_id": payload["request_id"], "component": component,
-                     "trace": trace, "complete": False, "rejected": False}
-            self._component_writes.append(write)
-            try:
-                result = self._write("/api/activity-editor/components", payload, deadline, trace, stage="applied")
-            except AmityHTTPError:
-                write["rejected"] = trace.get("rejected", False)
-                raise
-            self._recognize_component(write, result)
-            document, state = self._view()
-            self._require_standby(state)
-        return document
-
-    def _recover_components(self, deadline):
-        for write in self._component_writes:
-            if not write["complete"] and not write["rejected"]:
-                operation = self.dut.request("/api/operations/" + write["request_id"],
-                                             timeout=min(15, self._remaining(deadline)))
-                result = self.dut.wait_operation(operation, timeout=self._remaining(deadline))
-                self._recognize_component(write, result)
+            name = self._qualified_name(component)
+            for role in (role for role, selected in self.components.items() if selected is component):
+                self._record("add_component", owner=component.dut.identity.device_id, tentacle=component.tentacle,
+                             side=component.direction, osd_name=component.name, role=role)
+                choice = self.dut.request("/api/activity-editor/components",
+                                          {**{key: value for key, value in name.items() if key != "consortium_id"},
+                                           "role": role}, timeout=min(15, self._remaining(deadline)))
+                if (not isinstance(choice, dict) or choice.get("value") != _selector(name)
+                        or choice.get("qualified_name") != name or role not in choice.get("roles", [])):
+                    raise AssertionError("The added component differs from its requested scoped OSD name")
+                self._added_choices.append(choice)
+        if before is not None and self._full_configuration(self._view()[0]) != before:
+            raise AssertionError("Add component changed the saved configuration")
 
     def _editor_payload(self, document, rows):
         return {"version": 1, "request_id": uuid4().hex,
@@ -372,30 +330,22 @@ class Activity:
     def _saved_selections_match(self, document):
         """Validate saved intent without requiring a current CEC observation.
 
-        Creation proves discovered selections or explicit Add component records.
+        Creation proves discovered selections or explicit Add component entries.
         Later starts must also work while that equipment is absent. Keep both
-        the activity row and its saved qualified equipment records fenced.
+        the editor's row and the saved qualified names fenced.
         """
         self._validate_owners()
         rows = [row for row in document["activities"] if row.get("activity_id") == self.activity_id]
         if len(rows) != 1 or rows[0] != self._created_row:
             return False
         full = self._full_configuration(document)
-        selectors = self._row_selectors(rows[0])
-        group = self._saved_group
-        if not group or full.get("consortium_id") != group:
+        saved = [row for row in full["activities"] if row.get("activity_id") == self.activity_id]
+        if not self._saved_group or full.get("consortium_id") != self._saved_group or len(saved) != 1:
             return False
-        for role, component in self.components.items():
-            if component is None:
-                continue
-            identity = selectors[role].removeprefix("component:")
-            records = [record for record in full["components"] if record.get("component_id") == identity]
-            expected = {"consortium_id": group, "octopus_id": component.dut.identity.device_id,
-                        "tentacle_id": component.tentacle, "side": component.direction,
-                        "osd_name": component.name}
-            if len(records) != 1 or _saved_name(full, records[0]) != expected:
-                return False
-        return True
+        names = _saved_names(full, saved[0])
+        return all(names["switch_device" if role == "switch" else role]
+                   == (None if component is None else self._qualified_name(component))
+                   for role, component in self.components.items())
 
     def _write(self, path, payload, deadline, trace, *, stage, wait=True):
         try:
@@ -405,8 +355,6 @@ class Activity:
                 self._creation_rejected = True
             elif trace["phase"] == "start":
                 self._last_start_terminal = True  # Explicit rejection admitted no own work.
-            elif trace["phase"] == "add_component":
-                trace["rejected"] = True
             raise
         if trace["phase"] == "create":
             self._creation_operation = deepcopy(response)
@@ -439,17 +387,8 @@ class Activity:
         self.activity_id = row["activity_id"]
         self._created = True
         self._created_row = deepcopy(row)
-        selectors = self._row_selectors(row)
-        if any(not selectors[role].startswith("component:") or not _identifier(selectors[role][len("component:"):])
-               for role, component in self.components.items() if component is not None):
-            raise AssertionError("The created activity has no persisted scoped equipment identities")
-        selected = {selector.removeprefix("component:") for selector in selectors.values() if selector}
-        self._allocated_equipment = selected - self._before_equipment
-        full = self._full_configuration(document)
-        for record in full["components"]:
-            identity = record.get("component_id")
-            if identity in selected and identity not in self._before_equipment:
-                self._new_equipment[identity] = deepcopy(record)
+        if not self._saved_selections_match(document):
+            raise AssertionError("The created activity did not save the qualified names of its equipment")
         return True
 
     def create(self):
@@ -470,8 +409,7 @@ class Activity:
                     or self.scan._group and self._saved_group != self.scan._group):
                 raise AssertionError("Saved activity configuration belongs to another system")
             self._before_ids = {row["activity_id"] for row in document["activities"]}
-            self._before_equipment = {record["component_id"] for record in full["components"]}
-            document = self._add_components(document, deadline)
+            self._add_components(document, deadline)
             document, state = self._view()
             rows = [*document["activities"], {"name": self.name, **self._selection_fields(document, state)}]
             payload = self._editor_payload(document, rows)
@@ -727,45 +665,6 @@ class Activity:
         if not self._recognize(*self._view(check_health=False)):
             raise AssertionError("The partial activity creation could not be identified safely")
 
-    def _prune_equipment(self, deadline):
-        if not self._new_equipment:
-            return sorted(self._allocated_equipment)
-        for attempt in range(3):
-            try:
-                document, state = self._view(check_health=False)
-                self._require_standby(state)
-                full = self._full_configuration(document)
-                references = {row.get(role) for row in full.get("activities", [])
-                              for role in ("source", "display", "audio", "switch_device")}
-                removable = {record["component_id"] for record in full["components"]
-                             if record.get("component_id") in self._new_equipment
-                             and record == self._new_equipment[record["component_id"]]
-                             and record["component_id"] not in references}
-                retained = [record["component_id"] for record in full["components"]
-                            if record.get("component_id") in self._new_equipment and record["component_id"] not in removable]
-                if removable:
-                    # The UI deletes main-owned equipment only by restoring an
-                    # edited backup: this same backup without those records.
-                    candidate = deepcopy(full)
-                    candidate["components"] = [record for record in candidate["components"] if record["component_id"] not in removable]
-                    payload = {"request_id": uuid4().hex,
-                               "expected_config_revision": document["expected_config_revision"],
-                               "expected_presentation_revision": document["expected_presentation_revision"],
-                               "expected_boot_id": state["expected_boot_id"], "confirm": True,
-                               "previous_controller_isolated": True, "configuration": candidate}
-                    trace = self._record("remove_equipment", removed_equipment=sorted(removable))
-                    self._write("/api/activity-editor/restore", payload, deadline, trace, stage="applied")
-                    after = self._full_configuration(self._view(check_health=False)[0])
-                    if any(record.get("component_id") in removable for record in after["components"]):
-                        raise AssertionError("New fixture equipment remains after cleanup")
-                    self._log("activity.equipment.removed", component_ids=sorted(removable))
-                return sorted(set(retained) | (self._allocated_equipment - set(self._new_equipment)))
-            except (ActivityConflict, AmityHTTPError) as error:
-                self._log("activity.equipment.conflict", level=logging.WARNING,
-                          attempt=attempt + 1, error_type=type(error).__name__)
-                if attempt == 2 or isinstance(error, AmityHTTPError) and error.status != 409:
-                    raise
-
     def _cleanup_standby(self):
         document, state = self._view(check_health=False)
         index = state.get("current_activity", -1)
@@ -787,21 +686,6 @@ class Activity:
 
     def close(self):
         if self._closed:
-            # A sibling fixture may still have referenced equipment when this
-            # activity's own row was removed. Its registered bed callback runs
-            # after deferred rows have closed and must finish that same exact
-            # ownership-limited pruning work.
-            if self.retained_equipment and self._new_equipment:
-                try:
-                    self.retained_equipment = self._prune_equipment(time.monotonic() + self.timeout)
-                except BaseException as error:
-                    if self._cleanup_trace is not None:
-                        self._cleanup_trace["error_type"] = type(error).__name__
-                    raise ActivityCleanupError([error]) from error
-                if self._cleanup_trace is not None:
-                    self._cleanup_trace["retained_equipment"] = list(self.retained_equipment)
-                    self._cleanup_trace.pop("error_type", None)
-                self._log("activity.cleanup.equipment_rechecked", retained_equipment=list(self.retained_equipment))
             return
         self._cleanup_deferred = False
         # An unused fixture may close before the selected fixture's context.
@@ -825,7 +709,6 @@ class Activity:
         self._log("activity.cleanup.start")
         errors = []
         deadline = time.monotonic() + self.timeout
-        self.retained_equipment = sorted(self._allocated_equipment)
         if self._needs_standby:
             try:
                 self._cleanup_standby()
@@ -837,29 +720,19 @@ class Activity:
                 self._remove_row(deadline)
             except BaseException as error:
                 errors.append(error)
-        try:
-            self._recover_components(deadline)
-            self.retained_equipment = self._prune_equipment(deadline)
-        except BaseException as error:
-            errors.append(error)
-        trace = self._record("cleanup", removed_activity=self._row_removed or not self._write_attempted or self._creation_rejected,
-                             retained_equipment=list(self.retained_equipment))
-        self._cleanup_trace = trace
+        trace = self._record("cleanup", removed_activity=self._row_removed or not self._write_attempted or self._creation_rejected)
         if errors:
             trace["error_type"] = ",".join(type(error).__name__ for error in errors)
             self._log("activity.cleanup.failed", level=logging.ERROR,
                       error_types=[type(error).__name__ for error in errors],
-                      removed_activity=trace["removed_activity"],
-                      retained_equipment=list(self.retained_equipment))
+                      removed_activity=trace["removed_activity"])
             raise ActivityCleanupError(errors)
         self._closed = True
-        self._log("activity.cleanup.complete", removed_activity=trace["removed_activity"],
-                  retained_equipment=list(self.retained_equipment))
+        self._log("activity.cleanup.complete", removed_activity=trace["removed_activity"])
 
     def erased(self):
-        """A factory reset removed this activity and its equipment records."""
+        """A factory reset removed this activity."""
         self._needs_standby = self._created = False
-        self._new_equipment, self.retained_equipment = {}, []
         self._closed = True
         self._log("activity.erased")
 

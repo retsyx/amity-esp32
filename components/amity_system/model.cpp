@@ -102,6 +102,20 @@ std::optional<CecPortRef> decode_port(const std::map<std::string, JsonValue>& fi
 std::string name_json(const QualifiedDeviceName& n) {
     return n.valid() ? port_json_prefix(n.port) + ",\"osd_name\":" + json_quote(n.osd_name) + "}" : std::string{};
 }
+std::string name_key(const QualifiedDeviceName& n) {
+    return n.valid() ? n.port.octopus_id.str() + ":" + std::to_string(n.port.tentacle_id) + ":" + side_name(n.port.side) + ":" + n.osd_name : std::string{};
+}
+std::optional<QualifiedDeviceName> parse_name_key(ConsortiumId consortium, std::string_view text) {
+    std::array<std::string_view, 3> port;
+    for (auto& part : port) {
+        const auto end = text.find(':'); if (end == std::string_view::npos) return {};
+        part = text.substr(0, end); text.remove_prefix(end + 1);
+    }
+    const auto owner = OctopusId::parse(port[0]); const auto tentacle = parse_uint64(port[1]); const auto side = parse_side(port[2]);
+    if (!owner || !tentacle || *tentacle > amity::last_tentacle_id || !side) return {};
+    QualifiedDeviceName name{{consortium, *owner, static_cast<uint8_t>(*tentacle), *side}, std::string(text)};
+    return name.valid() ? std::optional(name) : std::nullopt;
+}
 std::string address_json(const FullyQualifiedCecAddress& a) {
     return a.valid() ? port_json_prefix(a.port) + ",\"logical_address\":" + std::to_string(a.logical_address) + "}" : std::string{};
 }

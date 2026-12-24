@@ -38,7 +38,7 @@ class Handler(SimpleHTTPRequestHandler):
             assert fixture['hold'].wait(10), 'The held editor read was not released'
         if self.path == '/api/activity-editor' or (self.path == '/api/activity-editor/status' and not readable):
             return self.reply(fixture['editor'][1], fixture['editor'][0])
-        config = dict(version=4, controller_octopus_id=MAIN, components=[], activities=[], octopuses=[dict(octopus_id=MAIN, supported_tentacles=4)])
+        config = dict(version=5, controller_octopus_id=MAIN, activities=[], octopuses=[dict(octopus_id=MAIN, supported_tentacles=4)])
         updated = fixture['updated']
         values = {'/api/setup': dict(required=False, hostname='amity-main', version=VERSION if updated else OLD, ready=True,
                                      image_elf_sha256=IDENTITY if updated else OLD_IDENTITY, boot_id=fixture['boot'], update_manifest_required=True),

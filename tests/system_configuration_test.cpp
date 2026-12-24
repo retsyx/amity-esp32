@@ -10,19 +10,19 @@ void canonical_bytes_and_projections(){
     // Frozen current-format example, independent of the C++ encoder. cJSON
     // supplies the established escaping and field-preserving hash projections.
     const char* fixture=R"JSON({
-      "version":4,"consortium_id":"00000000000000000000000000000001",
+      "version":5,"consortium_id":"00000000000000000000000000000001",
       "config_revision":"18446744073709551615","presentation_revision":"18446744073709551614",
       "controller_octopus_id":"00000000000000000000000000000002",
       "activity_order":["0000000000000000000000000000001f","0000000000000000000000000000001e"],
       "octopuses":[
         {"octopus_id":"00000000000000000000000000000002","supported_tentacles":4},
         {"octopus_id":"00000000000000000000000000000003","supported_tentacles":1}],
-      "components":[
-        {"component_id":"00000000000000000000000000000014","label":"Player \"A\"","kind":"source","qualified_name":{"octopus_id":"00000000000000000000000000000002","tentacle_id":3,"side":"back","osd_name":"Player \"A\""}},
-        {"component_id":"00000000000000000000000000000015","label":"Café / TV","kind":"display","qualified_name":{"octopus_id":"00000000000000000000000000000003","tentacle_id":0,"side":"front","osd_name":"TV"}},
-        {"component_id":"00000000000000000000000000000016","label":"Turntable (analog input)","kind":"placeholder","qualified_name":null}],
       "activities":[
-        {"activity_id":"0000000000000000000000000000001e","label":"Watch \\","source":"00000000000000000000000000000014","display":"00000000000000000000000000000015","audio":"00000000000000000000000000000015","switch_device":"00000000000000000000000000000015","switch_input":255},
+        {"activity_id":"0000000000000000000000000000001e","label":"Watch \\",
+         "source":{"octopus_id":"00000000000000000000000000000002","tentacle_id":3,"side":"back","osd_name":"Player \"A\""},
+         "display":{"octopus_id":"00000000000000000000000000000003","tentacle_id":0,"side":"front","osd_name":"Café / TV"},
+         "audio":{"octopus_id":"00000000000000000000000000000003","tentacle_id":0,"side":"front","osd_name":"Café / TV"},
+         "switch_device":{"octopus_id":"00000000000000000000000000000003","tentacle_id":0,"side":"front","osd_name":"Café / TV"},"switch_input":255},
         {"activity_id":"0000000000000000000000000000001f","label":"Empty","source":null,"display":null,"audio":null,"switch_device":null,"switch_input":0}],
       "external_slots":[
         {"slot":0,"activity_id":"0000000000000000000000000000001e","tombstone":false,"hidden":true,"alias":"Favorite 🐙"},
@@ -33,25 +33,25 @@ void canonical_bytes_and_projections(){
         if(!global_order)cJSON_DeleteItemFromObjectCaseSensitive(saved,"activity_order");
         const auto expected=json_text(saved);Configuration c;std::string error;
         assert(parse_configuration(expected,c,error));
-        std::reverse(c.octopuses.begin(),c.octopuses.end());std::reverse(c.components.begin(),c.components.end());
+        std::reverse(c.octopuses.begin(),c.octopuses.end());
         std::reverse(c.activities.begin(),c.activities.end());std::reverse(c.external_slots.begin(),c.external_slots.end());
         assert(serialize_configuration(c)==expected);
         const auto retain=[](cJSON* object,const std::set<std::string>& fields){for(auto* field=object->child;field;){auto* next=field->next;if(!fields.count(field->string))cJSON_DeleteItemFromObjectCaseSensitive(object,field->string);field=next;}};
         auto* presentation=cJSON_Duplicate(saved,true);assert(presentation);
-        retain(presentation,{"components","activities","external_slots","activity_order"});
-        for(const auto* category:{"components","activities","external_slots"})
+        retain(presentation,{"activities","external_slots","activity_order"});
+        for(const auto* category:{"activities","external_slots"})
             for(auto* row=cJSON_GetObjectItemCaseSensitive(presentation,category)->child;row;row=row->next)
-                retain(row,{"component_id","activity_id","slot","label","hidden","alias"});
+                retain(row,{"activity_id","slot","label","hidden","alias"});
         assert(presentation_hash(c)==sha256_hex(json_text(presentation)));cJSON_Delete(presentation);
         for(const auto* field:{"config_revision","presentation_revision","activity_order"})cJSON_DeleteItemFromObjectCaseSensitive(saved,field);
-        for(const auto* category:{"octopuses","components","activities","external_slots"})
+        for(const auto* category:{"octopuses","activities","external_slots"})
             for(auto* row=cJSON_GetObjectItemCaseSensitive(saved,category)->child;row;row=row->next)
-                for(const auto* field:{"label","kind","hidden","alias"})cJSON_DeleteItemFromObjectCaseSensitive(row,field);
+                for(const auto* field:{"label","hidden","alias"})cJSON_DeleteItemFromObjectCaseSensitive(row,field);
         assert(serialize_configuration(c,true)==json_text(saved));assert(executable_policy_hash(c)==sha256_hex(json_text(saved)));cJSON_Delete(saved);
         // Canonicalization must reorder the owned candidate without changing
         // presentation order or bytes across a restart.
         Memory memory;ConfigurationStore store(memory);ConfigurationSnapshot active;commit(store,c,{},active);
-        assert(std::is_sorted(active->configuration.components.begin(),active->configuration.components.end(),[](const auto& a,const auto& b){return a.record.component_id<b.record.component_id;}));
+        assert(std::is_sorted(active->configuration.activities.begin(),active->configuration.activities.end(),[](const auto& a,const auto& b){return a.activity_id<b.activity_id;}));
         ConfigurationStore reboot(memory);ConfigurationSnapshot recovered;assert(reboot.recover(recovered,error)==ConfigResult::ok);
         assert(active->canonical==recovered->canonical);
     }
@@ -60,7 +60,7 @@ void canonical_bytes_and_projections(){
 void saved_text_and_staged_record_integrity(){
     for(unsigned field=0;field<3;++field)for(char invalid:{'\0','\n','\x1f','\x7f'}){
         auto c=direct_configuration();std::string* value=nullptr;
-        switch(field){case 0:value=&c.components[0].record.label;break;
+        switch(field){case 0:value=&c.activities[0].source->osd_name;break;
         case 1:value=&c.activities[0].label;break;default:value=&c.external_slots[0].alias;break;}
         value->assign("before");value->push_back(invalid);value->append("after");
         std::string error;Memory memory;ConfigurationStore store(memory);
@@ -76,72 +76,71 @@ void saved_text_and_staged_record_integrity(){
 
 void codecs(){
     std::string error;auto c=direct_configuration();Configuration decoded;const auto text=serialize_configuration(c);
-    assert(text.find("\"version\":4")!=std::string::npos&&parse_configuration(text,decoded,error)&&serialize_configuration(decoded)==text);
-    for(const auto* field:{"enabled","route_id","domains","binding_policies","resources","signal_edges","routes","capabilities","physical_address","logical_address","zones","primary_zone_id","zone_id","generated_label","label_override","qualified_names"})assert(text.find(std::string("\"")+field+"\"")==std::string::npos);
-    // Saved selectors omit the consortium; parsing scopes them by the document's.
+    assert(text.find("\"version\":5")!=std::string::npos&&parse_configuration(text,decoded,error)&&serialize_configuration(decoded)==text);
+    for(const auto* field:{"enabled","route_id","domains","binding_policies","resources","signal_edges","routes","capabilities","physical_address","logical_address","zones","primary_zone_id","zone_id","generated_label","label_override","qualified_names","components","component_id","kind"})assert(text.find(std::string("\"")+field+"\"")==std::string::npos);
+    // Saved names omit the consortium; parsing scopes them by the document's.
     const auto group=c.consortium_id.str();const auto first=text.find("\"consortium_id\"");
     assert(first!=std::string::npos&&text.find("\"consortium_id\"",first+1)==std::string::npos);
     auto moved=text;moved.replace(moved.find(group),group.size(),id<model::ConsortiumId>(9).str());Configuration rescoped;
-    assert(parse_configuration(moved,rescoped,error)&&rescoped.consortium_id==id<model::ConsortiumId>(9)&&rescoped.components.size()==2);
-    for(const auto& component:rescoped.components)assert(component.record.qualified_name&&component.record.qualified_name->port.consortium_id==rescoped.consortium_id);
+    assert(parse_configuration(moved,rescoped,error)&&rescoped.consortium_id==id<model::ConsortiumId>(9)&&rescoped.activities.size()==1);
+    unsigned scoped=0;for(const auto* name:rescoped.activities[0].equipment())if(*name){++scoped;assert((*name)->port.consortium_id==rescoped.consortium_id);}
+    assert(scoped==3);
     auto reject=[&](std::string raw){Configuration ignored;assert(!parse_configuration(raw,ignored,error));};
     reject(text+" trailing");reject(std::string(9,'[')+std::string(9,']'));reject(std::string(configuration_payload_limit+1,' '));reject(text.substr(0,text.size()-1)+",\"version\":3}");
     auto extra=text;extra.insert(extra.size()-1,",\"enabled\":true");reject(extra);
     extra=text;auto at=extra.find("\"config_revision\":\"1\"");extra.replace(at,21,"\"config_revision\":1");reject(extra);
     extra=text;at=extra.find("\"osd_name\":\"Source\"");extra.replace(at,19,"\"logical_address\":4");reject(extra);
-    auto presentation=c;presentation.activities[0].label="Renamed";presentation.components[0].record.label="Player";assert(executable_policy_hash(presentation)==executable_policy_hash(c));
+    auto presentation=c;presentation.activities[0].label="Renamed";assert(executable_policy_hash(presentation)==executable_policy_hash(c));
     auto semantic=c;semantic.activities[0].switch_input=6;assert(executable_policy_hash(semantic)!=executable_policy_hash(c));
-    semantic=c;semantic.components[0].record.qualified_name->port.tentacle_id=1;assert(!validate_configuration(semantic,error));
-    semantic=c;semantic.components[0].record.qualified_name->port.consortium_id=id<model::ConsortiumId>(9);assert(!validate_configuration(semantic,error));
-    semantic=c;semantic.components.push_back(semantic.components[0]);assert(!validate_configuration(semantic,error));
-    semantic=c;auto copy=semantic.components[0];copy.record.component_id=id<model::ComponentId>(500);semantic.components.push_back(copy);assert(!validate_configuration(semantic,error));
-    semantic=c;semantic.components[0].record.qualified_name.reset();semantic.components[0].kind="placeholder";assert(!validate_configuration(semantic,error));
-    semantic.components[0].record.label="Non-CEC console input";assert(validate_configuration(semantic,error));
-    const auto unnamed=serialize_configuration(semantic);assert(unnamed.find("\"qualified_name\":null")!=std::string::npos);
-    Configuration placeholder;assert(parse_configuration(unnamed,placeholder,error)&&serialize_configuration(placeholder)==unnamed);
-    semantic.components[0].kind="source";assert(!validate_configuration(semantic,error));
+    semantic=c;semantic.activities[0].source->osd_name="Player";assert(validate_configuration(semantic,error)&&executable_policy_hash(semantic)!=executable_policy_hash(c)&&presentation_hash(semantic)==presentation_hash(c));
+    semantic=c;semantic.activities[0].source->port.tentacle_id=1;assert(!validate_configuration(semantic,error));
+    semantic=c;semantic.activities[0].source->port.consortium_id=id<model::ConsortiumId>(9);assert(!validate_configuration(semantic,error));
+    semantic=c;semantic.activities[0].source->port.octopus_id=id<model::OctopusId>(9);assert(!validate_configuration(semantic,error));
+    for(const auto& name:std::vector<std::string>{"",std::string(15,'x'),"Bad\nName"}){semantic=c;semantic.activities[0].source->osd_name=name;assert(!validate_configuration(semantic,error));}
+    semantic=c;semantic.activities[0].source.reset();assert(validate_configuration(semantic,error));
+    const auto unnamed=serialize_configuration(semantic);assert(unnamed.find("\"source\":null")!=std::string::npos);
+    Configuration empty;assert(parse_configuration(unnamed,empty,error)&&serialize_configuration(empty)==unnamed);
 }
 void current_format_only(){
     auto c=switch_configuration(direct_configuration());std::string error;Configuration decoded;
     const auto encoded=serialize_configuration(c);
     const auto rejected=[&](const std::string& raw){Configuration unchanged=c;assert(!parse_configuration(raw,unchanged,error));assert(serialize_configuration(unchanged)==encoded);};
     const auto modify=[&](const std::function<void(cJSON*)>& change){auto* root=cJSON_Parse(encoded.c_str());assert(root);change(root);char* text=cJSON_PrintUnformatted(root);std::string raw(text);cJSON_free(text);cJSON_Delete(root);return raw;};
-    for(int version:{1,2,3,5})rejected(modify([&](cJSON* root){cJSON_ReplaceItemInObjectCaseSensitive(root,"version",cJSON_CreateNumber(version));}));
+    for(int version:{1,2,3,4,6})rejected(modify([&](cJSON* root){cJSON_ReplaceItemInObjectCaseSensitive(root,"version",cJSON_CreateNumber(version));}));
     rejected(modify([](cJSON* root){cJSON_ReplaceItemInObjectCaseSensitive(root,"version",cJSON_CreateBool(true));}));
     rejected(modify([](cJSON* root){cJSON_ReplaceItemInObjectCaseSensitive(root,"version",cJSON_CreateNumber(3.5));}));
-    for(const auto* key:{"version","consortium_id","config_revision","presentation_revision","controller_octopus_id","octopuses","components","activities","external_slots"})
+    for(const auto* key:{"version","consortium_id","config_revision","presentation_revision","controller_octopus_id","octopuses","activities","external_slots"})
         rejected(modify([&](cJSON* root){cJSON_DeleteItemFromObjectCaseSensitive(root,key);}));
-    for(const auto* category:{"octopuses","components","activities","external_slots"}){
+    for(const auto* category:{"octopuses","activities","external_slots"}){
         auto* root=cJSON_Parse(encoded.c_str());auto* row=cJSON_GetObjectItemCaseSensitive(root,category)->child;std::vector<std::string> required;
         for(auto* field=row->child;field;field=field->next)required.push_back(field->string);
         cJSON_Delete(root);
         for(const auto& key:required)rejected(modify([&](cJSON* value){cJSON_DeleteItemFromObjectCaseSensitive(cJSON_GetObjectItemCaseSensitive(value,category)->child,key.c_str());}));
         rejected(modify([&](cJSON* value){cJSON_AddBoolToObject(cJSON_GetObjectItemCaseSensitive(value,category)->child,"unrecognized",true);}));
     }
-    // Saved selectors are scoped by the document's consortium only.
-    const auto selector=[](cJSON* root){return cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root,"components")->child,"qualified_name");};
+    // Saved names are scoped by the document's consortium only.
+    const auto selector=[](cJSON* root){return cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root,"activities")->child,"source");};
     rejected(modify([&](cJSON* root){cJSON_AddStringToObject(selector(root),"consortium_id","00000000000000000000000000000001");}));
     for(const auto* key:{"octopus_id","tentacle_id","side","osd_name"})rejected(modify([&](cJSON* root){cJSON_DeleteItemFromObjectCaseSensitive(selector(root),key);}));
-    rejected(modify([](cJSON* root){auto* row=cJSON_GetObjectItemCaseSensitive(root,"components")->child;auto* names=cJSON_CreateArray();
-        cJSON_AddItemToArray(names,cJSON_DetachItemFromObjectCaseSensitive(row,"qualified_name"));cJSON_AddItemToObject(row,"qualified_name",names);}));
+    rejected(modify([](cJSON* root){auto* row=cJSON_GetObjectItemCaseSensitive(root,"activities")->child;auto* names=cJSON_CreateArray();
+        cJSON_AddItemToArray(names,cJSON_DetachItemFromObjectCaseSensitive(row,"source"));cJSON_AddItemToObject(row,"source",names);}));
+    // Version 4 kept a list of equipment, which activities referred to.
+    rejected(modify([](cJSON* root){cJSON_AddItemToObject(root,"components",cJSON_CreateArray());}));
+    rejected(modify([](cJSON* root){cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetObjectItemCaseSensitive(root,"activities")->child,"source",cJSON_CreateString("00000000000000000000000000000014"));}));
     // Version 3 fields are rejected rather than ignored or converted.
     const auto first_row=[](cJSON* root,const char* category){return cJSON_GetObjectItemCaseSensitive(root,category)->child;};
     rejected(modify([](cJSON* root){cJSON_AddItemToObject(root,"zones",cJSON_CreateArray());}));
     rejected(modify([](cJSON* root){cJSON_AddStringToObject(root,"primary_zone_id","0000000000000000000000000000000a");}));
     rejected(modify([&](cJSON* root){cJSON_AddStringToObject(first_row(root,"activities"),"zone_id","0000000000000000000000000000000a");}));
     rejected(modify([&](cJSON* root){cJSON_AddStringToObject(first_row(root,"octopuses"),"label","Amity 1");}));
-    for(const auto* category:{"components","activities"}){
-        rejected(modify([&](cJSON* root){cJSON_AddStringToObject(first_row(root,category),"generated_label","Generated");}));
-        rejected(modify([&](cJSON* root){cJSON_AddBoolToObject(first_row(root,category),"label_override",false);}));
-    }
-    rejected(modify([&](cJSON* root){auto* row=first_row(root,"components");auto* names=cJSON_CreateArray();
-        cJSON_AddItemToArray(names,cJSON_DetachItemFromObjectCaseSensitive(row,"qualified_name"));cJSON_AddItemToObject(row,"qualified_names",names);}));
+    rejected(modify([&](cJSON* root){cJSON_AddStringToObject(first_row(root,"activities"),"generated_label","Generated");}));
+    rejected(modify([&](cJSON* root){cJSON_AddBoolToObject(first_row(root,"activities"),"label_override",false);}));
     assert(parse_configuration(encoded,decoded,error)&&serialize_configuration(decoded)==encoded);
     // Offline selections are current records, not imports or observations.
     assert(decoded.activities[1].switch_input==6&&decoded.activities[1].audio==decoded.activities[1].switch_device);
     assert(decoded.activities[1].source&&decoded.activities[1].display);
     auto absent=decoded;const auto member=id<model::OctopusId>(70);absent.octopuses.push_back({member,1});
-    for(auto& component:absent.components)if(component.record.component_id==absent.activities[1].audio)component.record.qualified_name->port.octopus_id=member;
+    fixture_move(absent,*absent.activities[1].audio,[&](auto& name){name.port.octopus_id=member;});
     assert(validate_configuration(absent,error));
 }
 void activity_capacity(){
@@ -158,11 +157,26 @@ void activity_capacity(){
     assert(over.activity_order==c.activity_order&&over.external_slots.size()==c.external_slots.size());
     assert(!validate_configuration(over,error)&&!parse_configuration(serialize_configuration(over),decoded,error));
 }
+// Activities are all that uses the saved space, and as many as the editor allows
+// fit with the longest names it takes, all of them different.
+void full_configuration_fits(){
+    auto c=empty_configuration();c.config_revision=c.presentation_revision=UINT64_MAX;c.octopuses[0].supported_tentacles=amity::max_tentacles;
+    for(unsigned n=0;n<15;++n)c.octopuses.push_back({id<model::OctopusId>(70+n),amity::max_tentacles});
+    unsigned used=0;std::string error;
+    for(unsigned n=0;n<max_configured_activities;++n){
+        ConfiguredActivity activity;activity.label=std::string(61,'L')+std::to_string(10+n);activity.switch_input=255;
+        for(auto* name:activity.equipment()){*name=fixture_equipment(c,std::string(12,'N')+std::to_string(10+used++),model::Side::front);(*name)->port.tentacle_id=amity::last_tentacle_id;}
+        fixture_activity(c,activity);
+    }
+    Memory memory;ConfigurationStore store(memory);c.config_revision=c.presentation_revision=1;ConfigurationSnapshot active;commit(store,c,{},active);
+    assert(used==64&&active->canonical.size()<configuration_payload_limit);
+    std::cout<<"Full configuration: "<<active->canonical.size()<<" of "<<configuration_payload_limit<<" bytes\n";
+}
 void initialization(){
     Configuration initialized;std::string error;const auto group=id<model::ConsortiumId>(1);const auto owner=id<model::OctopusId>(2);
     assert(initialize_configuration(group,owner,4,initialized,error));
     assert(initialized.controller_octopus_id==owner&&initialized.consortium_id==group&&initialized.octopuses.size()==1&&initialized.octopuses[0].octopus_id==owner&&initialized.octopuses[0].supported_tentacles==4);
-    assert(initialized.activities.empty()&&initialized.components.empty()&&initialized.external_slots.empty()&&initialized.activity_order.empty());
+    assert(initialized.activities.empty()&&initialized.external_slots.empty()&&initialized.activity_order.empty());
     assert(validate_configuration(initialized,error));const auto before=serialize_configuration(initialized);
     for(uint8_t capacity:{uint8_t(0),uint8_t(amity::max_tentacles+1)})assert(!initialize_configuration(group,owner,capacity,initialized,error));
     assert(!initialize_configuration({},owner,4,initialized,error));assert(!initialize_configuration(group,{},4,initialized,error));
@@ -176,7 +190,7 @@ void journal(){
     for(unsigned cut=1;cut<=80;++cut){Memory memory;memory.values=before;ConfigurationStore transaction(memory);ConfigurationSnapshot old;assert(transaction.recover(old,error)==ConfigResult::ok);memory.operations=0;memory.cut_at=cut;try{if(transaction.stage(semantic,old->configuration.revisions(),error)==ConfigResult::ok){transaction.commit(old,error);}}catch(const PowerCut&){}memory.cut_at=0;ConfigurationStore reboot(memory);ConfigurationSnapshot recovered;assert(reboot.recover(recovered,error)==ConfigResult::ok);assert(recovered->configuration.activities[0].switch_input==0||recovered->configuration.activities[0].switch_input==4);assert(recovered->configuration.activities[0].activity_id==c.activities[0].activity_id);}
     // Only the current journal record header is readable. A matching digest
     // cannot authorize another saved format or cause committed data to be erased.
-    for(const auto* header:{"AMITY3", "AMITY5"}){
+    for(const auto* header:{"AMITY4", "AMITY6"}){
         Memory memory;memory.values=before;const auto marker=memory.values.count("cm1")?memory.values.at("cm1"):memory.values.at("cm0");
         const auto slot=marker.substr(4,1);const auto record_key=slot=="1"?"c1":"c0";const auto mark_key=slot=="1"?"cm1":"cm0";
         auto& record=memory.values.at(record_key);record.replace(0,6,header);memory.values[mark_key]=marker.substr(0,6)+sha256_hex(record);
@@ -185,7 +199,7 @@ void journal(){
     baseline.values["unrelated"]="application data";ConfigurationStore cleanup(baseline);assert(cleanup.recover(active,error)==ConfigResult::ok&&baseline.values.at("unrelated")=="application data");
     // Saving offline member locations does not require that device to approve
     // activity policy. Only the original controller owns this configuration.
-    auto peer=active->configuration;const auto owner=id<model::OctopusId>(70);peer.octopuses.push_back({owner,1});peer.components[0].record.qualified_name->port.octopus_id=owner;assert(cleanup.stage(peer,active->configuration.revisions(),error)==ConfigResult::ok);
+    auto peer=active->configuration;const auto owner=id<model::OctopusId>(70);peer.octopuses.push_back({owner,1});peer.activities[0].source->port.octopus_id=owner;assert(cleanup.stage(peer,active->configuration.revisions(),error)==ConfigResult::ok);
 }
 void ownership_and_slots(){
     auto c=direct_configuration();std::string error;assert(validate_configuration(c,error));
@@ -199,16 +213,13 @@ void ownership_and_slots(){
 void explicit_owner_removal(){
     auto previous=direct_configuration();std::string error;const auto removed=id<model::OctopusId>(70),other=id<model::OctopusId>(71);
     previous.octopuses.push_back({removed,1});previous.octopuses.push_back({other,1});
-    const auto selected=fixture_equipment(previous,"Remote source","source",model::Side::back);
-    for(auto& component:previous.components)if(component.record.component_id==selected)component.record.qualified_name->port.octopus_id=removed;
+    auto selected=fixture_equipment(previous,"Remote source",model::Side::back);selected.port.octopus_id=removed;
     std::vector<model::ActivityId> doomed;
     for(unsigned role=0;role<4;++role){auto activity=previous.activities.front();activity.activity_id={};activity.label="Dependent "+std::to_string(role);
         if(role==0)activity.source=selected;else if(role==1)activity.display=selected;else if(role==2)activity.audio=selected;else{activity.switch_device=selected;activity.switch_input=7;}
         fixture_activity(previous,activity);doomed.push_back(previous.activities.back().activity_id);
         previous.external_slots.back().alias="Removed Amity shortcut";previous.external_slots.back().hidden=true;
     }
-    const auto unused=fixture_equipment(previous,"Unused remote","source",model::Side::back);
-    for(auto& component:previous.components)if(component.record.component_id==unused)component.record.qualified_name->port.octopus_id=removed;
     previous.external_slots.front().alias="Keep this shortcut";previous.external_slots.front().hidden=true;
     const auto original=serialize_configuration(previous);Configuration candidate;std::vector<model::ActivityId> affected;
     assert(!propose_octopus_removal(previous,*previous.controller_octopus_id,candidate,affected,error));
@@ -217,7 +228,7 @@ void explicit_owner_removal(){
     assert(candidate.activity_order==std::vector<model::ActivityId>{previous.activities.front().activity_id});
     assert(serialize_configuration(candidate).find(removed.str())==std::string::npos);
     assert(candidate.octopuses.size()==2&&candidate.octopuses.back().octopus_id==other);
-    assert(candidate.components.size()==2&&candidate.external_slots.front().alias=="Keep this shortcut"&&candidate.external_slots.front().hidden);
+    assert(candidate.external_slots.front().alias=="Keep this shortcut"&&candidate.external_slots.front().hidden);
     // The freed slots keep nothing of the deleted activities' names or visibility.
     for(size_t index=1;index<candidate.external_slots.size();++index){const auto& slot=candidate.external_slots[index];assert(slot.activity_id==doomed[index-1]&&slot.tombstone&&!slot.hidden&&slot.alias.empty());}
     Memory memory;ConfigurationStore store(memory);ConfigurationSnapshot active;commit(store,previous,{},active);
@@ -275,7 +286,7 @@ void slot_reuse(){
     assert(stale.slot(21)==5&&external_inputs(stale.saved())[5].name=="Activity 21"&&!external_inputs(stale.saved())[5].hidden);
     // Removing an Amity frees the slots of the activities it takes with it.
     auto shared=slot_start(16);const auto member=id<model::OctopusId>(70);shared.octopuses.push_back({member,1});
-    const auto player=fixture_equipment(shared,"Player","source",model::Side::back);shared.components.back().record.qualified_name->port.octopus_id=member;
+    auto player=fixture_equipment(shared,"Player",model::Side::back);player.port.octopus_id=member;
     for(unsigned n:{2u,8u})shared.activities[n].source=player;
     SlotFixture removal(shared);Configuration remaining;std::vector<model::ActivityId> affected;
     assert(propose_octopus_removal(removal.saved(),member,remaining,affected,removal.error)&&affected.size()==2);
@@ -319,4 +330,4 @@ void example_configuration(const char* path){
     Configuration c;std::string error;assert(parse_configuration(text,c,error));
     auto* example=cJSON_Parse(text.c_str());assert(example);assert(serialize_configuration(c)==json_text(example));cJSON_Delete(example);
 }
-int main(int argc,char** argv){assert(argc==2);example_configuration(argv[1]);canonical_bytes_and_projections();saved_text_and_staged_record_integrity();codecs();current_format_only();activity_capacity();initialization();journal();ownership_and_slots();explicit_owner_removal();slot_reuse();restored_slots();std::cout<<"PASS intent-only configuration: canonical bytes/hash projections, saved-text invariants, staged-record tampering, scoped selectors, current-format rejection, sixteen activities, AVR/switch selections without discovery, explicit all-role owner deletion, kept, freed, reused and restored slots, 80 storage interruptions, current-format example\n";}
+int main(int argc,char** argv){assert(argc==2);example_configuration(argv[1]);canonical_bytes_and_projections();saved_text_and_staged_record_integrity();codecs();current_format_only();activity_capacity();full_configuration_fits();initialization();journal();ownership_and_slots();explicit_owner_removal();slot_reuse();restored_slots();std::cout<<"PASS intent-only configuration: canonical bytes/hash projections, saved-text invariants, staged-record tampering, scoped names, current-format rejection, sixteen activities, AVR/switch selections without discovery, explicit all-role owner deletion, kept, freed, reused and restored slots, 80 storage interruptions, current-format example\n";}

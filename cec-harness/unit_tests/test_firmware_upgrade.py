@@ -131,14 +131,12 @@ class UpgradeFixture:
                 _initial_system={'boot_id': MAIN_BOOT, 'membership': {'peers': [
                     {'octopus_id': old.device_id, 'boot_id': old.member_boot} for old in self.members]}})
             self.members.append(member)
-        self.config = dict(version=4, consortium_id=GROUP, controller_octopus_id=self.main.identity.device_id,
+        self.config = dict(version=5, consortium_id=GROUP, controller_octopus_id=self.main.identity.device_id,
             config_revision='7', presentation_revision='4',
             octopuses=[{'octopus_id': owner, 'supported_tentacles': 4} for owner in self.ids],
             adapter_settings=[{'octopus_id': owner, 'tentacle_id': 0, 'default_front_physical_address': '1.0.0.0'} for owner in self.ids],
-            components=[{'component_id': '5'*32, 'label': 'Saved player', 'kind': 'source',
-                'qualified_name': {'octopus_id': self.members[0].device_id,
-                                   'tentacle_id': 0, 'side': 'back', 'osd_name': 'Player'}}],
-            activities=[{'activity_id': '6'*32, 'source': '5'*32, 'label': 'Watch player'}],
+            activities=[{'activity_id': '6'*32, 'label': 'Watch player',
+                'source': {'octopus_id': self.members[0].device_id, 'tentacle_id': 0, 'side': 'back', 'osd_name': 'Player'}}],
             activity_order=['6'*32],
             external_slots=[{'slot': 0, 'activity_id': '6'*32, 'tombstone': False, 'hidden': False, 'alias': 'Watch'}])
         self.bundle = FirmwareBundle(bundle_bytes(), VERSION, len(image_bytes()), NEW_IMAGE,
@@ -431,7 +429,7 @@ class FirmwareUpgradeTests(unittest.TestCase):
 
     def test_saved_configuration_and_adapter_settings_remain_exact(self):
         edits = [lambda value: value['activities'][0].update(source=None),
-                 lambda value: value['components'][0].update(label='Edited equipment'),
+                 lambda value: value['activities'][0]['source'].update(osd_name='Other'),
                  lambda value: value['external_slots'][0].update(hidden=True),
                  lambda value: value['octopuses'].pop(),
                  lambda value: value['adapter_settings'][0].update(default_front_physical_address='2.0.0.0')]

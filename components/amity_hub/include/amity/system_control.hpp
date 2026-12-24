@@ -5,8 +5,8 @@
 #include <mutex>
 
 namespace amity {
-// Original Amity facade. Saved equipment IDs map to qualified name selectors;
-// the owner resolves each selector using its ordinary local discovery cache.
+// Original Amity facade. Activities name their equipment; the owner resolves
+// each name using its ordinary local discovery cache.
 class SystemControl {
 public:
     void set_identity(system::ConsortiumId group,system::OctopusId owner){consortium_=group;octopus_=owner;local_.set_system_identity(group,owner);}

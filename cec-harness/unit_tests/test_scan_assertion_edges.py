@@ -1,8 +1,6 @@
 """Independent adversarial checks for UI identity snapshot correlation."""
 
 from copy import deepcopy
-import hashlib
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -14,7 +12,7 @@ from amity_harness import (AvrComponent, DUT, Frame, PlaybackComponent, ScanResu
 
 
 class ScanAssertionSnapshotTests(unittest.TestCase):
-    def fixture(self, *, saved=False):
+    def fixture(self):
         dut = DUT("amity-dut")
         tentacle = dut.tentacle(0)
         tv = TvComponent(tentacle.front, "Edge TV")
@@ -25,22 +23,14 @@ class ScanAssertionSnapshotTests(unittest.TestCase):
         boot, consortium = "b" * 32, "c" * 32
         system = {"octopus_id": dut.identity.device_id, "consortium_id": consortium,
                   "boot_id": boot, "observations": []}
-        config = {"consortium_id": consortium, "config_revision": "4",
-                  "presentation_revision": "9", "components": []}
         rows, records = [], []
         for index, component in enumerate(components, start=1):
             qualified = {"consortium_id": consortium, "octopus_id": dut.identity.device_id,
                          "tentacle_id": 0, "side": component.direction, "osd_name": component.name}
             runtime = {key: value for key, value in qualified.items() if key != "osd_name"}
             runtime["logical_address"] = component.address.logical
-            encoded = json.dumps(qualified, ensure_ascii=False, separators=(",", ":")).encode()
-            selector = "native:" + hashlib.sha256(encoded).hexdigest()
-            if saved:
-                identity = str(index) * 32
-                config["components"].append({"component_id": identity, "qualified_name":
-                                             {key: value for key, value in qualified.items() if key != "consortium_id"}})
-                selector = "component:" + identity
-            rows.append({"name": selector, "title": f"Saved user label {index}" if saved else component.name,
+            selector = f"{dut.identity.device_id}:0:{component.direction}:{component.name}"
+            rows.append({"name": selector, "title": component.name,
                          # Deliberately misleading display text must never be
                          # used to establish the actual owner/adapter/side.
                          "location": "Different room · HDMI adapter 4 · unknown connection",
@@ -70,18 +60,16 @@ class ScanAssertionSnapshotTests(unittest.TestCase):
         dut.get_system = lambda: deepcopy(system)
 
         def request(path, *args, **kwargs):
-            if path != "/api/config":
-                raise AssertionError("The mapping must use only the existing UI config route")
-            return deepcopy(config)
+            raise AssertionError("The mapping must use only the scan's own UI data")
 
         dut.request = request
         result = ScanResult(dut, expected=components, devices=deepcopy(rows), status=status,
                             records=tuple(records), started=1_000_000_000,
                             initiators={tv.gpio: 4, avr.gpio: 0}, _boot=boot, _generation=1)
-        return result, components, tentacle, system, config
+        return result, components, tentacle, system
 
-    def test_saved_labels_and_human_locations_do_not_define_scoped_identity(self):
-        result, components, tentacle, _, _ = self.fixture(saved=True)
+    def test_human_locations_do_not_define_scoped_identity(self):
+        result, components, tentacle, _ = self.fixture()
         self.assertIs(result.assert_contains_only(*components), result)
         for component, endpoint in zip(components, (tentacle.front, tentacle.back, tentacle.back)):
             self.assertIs(result.assert_on(component, endpoint), result)
@@ -91,7 +79,7 @@ class ScanAssertionSnapshotTests(unittest.TestCase):
     def test_observations_after_a_reboot_cannot_reuse_previous_scan_wire_evidence(self):
         for assertion in ("exact", "port"):
             with self.subTest(assertion=assertion):
-                result, components, tentacle, system, _ = self.fixture()
+                result, components, tentacle, system = self.fixture()
                 system["boot_id"] = "d" * 32
                 with self.assertRaises(AssertionError):
                     if assertion == "exact":
@@ -99,23 +87,9 @@ class ScanAssertionSnapshotTests(unittest.TestCase):
                     else:
                         result.assert_on(components[0], tentacle.front)
 
-    def test_changed_saved_selector_revisions_cannot_rebind_old_ui_rows(self):
-        for revision in ("config_revision", "presentation_revision"):
-            with self.subTest(revision=revision):
-                result, components, tentacle, _, config = self.fixture(saved=True)
-                config[revision] = "10"
-                with self.assertRaises(AssertionError):
-                    result.assert_contains_only(*components)
-                with self.assertRaises(AssertionError):
-                    result.assert_on(components[0], tentacle.front)
-
     def test_missing_snapshot_fences_fail_closed_instead_of_guessing_consistency(self):
-        result, components, _, system, _ = self.fixture()
+        result, components, _, system = self.fixture()
         del system["boot_id"]
-        with self.assertRaises(AssertionError):
-            result.assert_contains_only(*components)
-        result, components, _, _, config = self.fixture(saved=True)
-        del config["presentation_revision"]
         with self.assertRaises(AssertionError):
             result.assert_contains_only(*components)
 

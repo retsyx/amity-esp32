@@ -147,7 +147,7 @@ class ActivityEditsTests(unittest.TestCase):
             "discovery generation": lambda f: f.source.result.status.update(discovery_generation=99),
             "cached identity": lambda f: f.source.rows[0].update(physical_address=0x3000),
             "switch input": lambda f: f.full["activities"][-1].update(switch_input=8),
-            "equipment": lambda f: f.full["components"][0].update(label="Unexpected equipment change"),
+            "equipment": lambda f: f.full["activities"][-2]["display"].update(osd_name="Other TV"),
             "home slot": lambda f: f.full["external_slots"][0].update(alias="Unexpected shortcut change"),
             "activity order": lambda f: f.full["activity_order"].reverse(),
         }

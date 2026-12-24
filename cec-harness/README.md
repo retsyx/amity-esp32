@@ -570,8 +570,9 @@ def test_activity():
 
 `DUT.create_activity()` uses the exact scanned selections and the shipping UI's
 authenticated activity editor. It retains existing activities.
-Use `add_components=(player,)` to save an unscanned fixture through the UI's
-Add component operation before selecting it. A scanned device on the same
+Use `add_components=(player,)` to enter an unscanned fixture through the UI's
+Add component operation before selecting it. The operation saves nothing; the
+activity saves the equipment's name. A scanned device on the same
 owner and wire proves ownership; it does not prove the new component exists.
 The activity tests keep that player electrically off through scanning and
 creation, then require a fresh physical OSD exchange when its responder returns.
@@ -597,8 +598,7 @@ Standby. A discovered CEC source uses its physical address instead,
 preserving Amity's original input selection behavior.
 The activity context attempts to remove its test-owned activity on exit,
 including after an assertion fails, before the component responders and HTTP
-session close. Unreferenced equipment records it allocated are pruned the only
-way the UI can delete them: restoring the current backup without those records.
+session close.
 A DUT restart or conflicting user activity can prevent safe
 cleanup; the run fails and reports retained test-owned identities. The client
 does not silently authenticate again and continue an action across a reboot.
@@ -781,9 +781,9 @@ shared-wire `source_theft.py` scenario, which requires physical route
 restoration.
 
 Returning each selected activity to standby requires fresh CEC Standby on its
-three components and leaves all six in Standby. Both temporary activities and
-their unreferenced fixture equipment are cleaned up before the member is
-removed with a scheduled reset, while component responders remain available.
+three components and leaves all six in Standby. Both temporary activities are
+cleaned up before the member is removed with a scheduled reset, while component
+responders remain available.
 Deleted activities leave free home-app slots (tombstones). Cleanup accepts only
 default-metadata tombstones tied to successfully created and removed fixture
 activity IDs, in never used slots or, once every slot was used, in slots that
@@ -800,7 +800,7 @@ tests theft from both other owners while it is selected: six directed theft
 checks in total. Each cycle requires fresh power-on and standby commands for
 its active triple, retains its AVR route and selected activity during both
 theft attempts, and leaves all nine components in Standby. All three activities
-and their fixture equipment are removed before member 3 is removed/reset,
+are removed before member 3 is removed/reset,
 followed by member 2, with responders still running. Member 2 is verified before
 the second Add and again after member 3 is removed; the distributed scan and
 activity assertions retain and recheck both members' proven boots throughout.
@@ -814,7 +814,7 @@ owner uses tentacle 0 with the same TV/AVR/player topology. The scan requires
 exactly twelve identities and typed locations across eight isolated wires.
 The four activities each run a power-on/standby cycle and receive a physical
 theft attempt from every other owner, for twelve directed theft checks with
-the same 250 ms deadline. Activities and fixture equipment are cleaned up
+the same 250 ms deadline. Activities are cleaned up
 before members are removed/reset in reverse Add order, with responders still
 running. Select it with `--test consortium_four_duts`; it also runs in
 `--test all`.
@@ -1081,7 +1081,7 @@ Every selected activity and its route are verified. Here, an unused display
 being "off" means CEC Standby; electrically unpowered `PowerState.OFF` would
 remove its CEC responder.
 
-Both activities and their fixture equipment are cleaned up before the newly
+Both activities are cleaned up before the newly
 added member is removed with acknowledged scheduled reset, while responders
 remain available. `test_dual_display_local` runs the same checks with the
 equipment on the main's own tentacles 1 and 2 and no member. Select
@@ -1201,15 +1201,13 @@ routing, key receivers and Standby are then verified.
 Source cleanup explicitly scans after disconnecting its responder before the
 ordinary adapter setting is restored.
 
-Cleanup finishes activity rows and exact, unreferenced fixture equipment before
-restoring settings and removing members. An unused activity can defer behind
-another unchanged activity from the same bed; its shared equipment is revisited
-after those references disappear. Edited records and user activity references
-remain protected. Activities with retained equipment are revisited after sibling
-cleanup retries, before settings and member removal. Explicit HTTP 409 removal rejections receive fresh reviews
-and request IDs; unknown outcomes are reconciled with their original operation
-ID. A verified inventory deletion permits independent fixture cleanup to
-continue, while a missing reset acknowledgment still fails the original cleanup.
+Cleanup finishes activity rows before restoring settings and removing members.
+An unused activity can defer behind another unchanged activity from the same
+bed. Edited rows and user activities remain protected. Explicit HTTP 409 removal
+rejections receive fresh reviews and request IDs; unknown outcomes are
+reconciled with their original operation ID. A verified inventory deletion
+permits independent fixture cleanup to continue, while a missing reset
+acknowledgment still fails the original cleanup.
 
 Failed CEC transmissions now record the GPIO, complete frame, terminal result,
 actual attempt count and whether transmission began. These diagnostics preserve
@@ -1277,7 +1275,7 @@ configuration or changing membership. A fresh review must identify the exact
 four affected activities before removal is confirmed.
 
 Confirmation must delete those activities, their ordering references, the
-member's equipment, owner record, name and adapter settings, and acknowledge
+member's owner record, name and adapter settings, and acknowledge
 its scheduled reset. Unrelated records and slot metadata remain unchanged;
 affected activity slots retain only ordinary default tombstones. The surviving
 local activity then proves fresh physical power, routing and standby commands.
@@ -1288,11 +1286,11 @@ so ordinary fixture cleanup cannot conceal a missing firmware cascade. Select
 ## Replacing an Amity
 
 `--test amity_replacement` adds a replacement member and replaces the old one
-the way the Replace dialog does: the mapping is planned from the saved equipment
-and the replacement's observed equipment, must equal the fixture's moves to a
-different adapter, and is submitted only through the apply operation. It retains
-the existing activity records,
-equipment identities, activity order and home-selector assignments. The saved
+the way the Replace dialog does: the mapping is planned from the equipment that
+activities use and the replacement's observed equipment, must equal the
+fixture's moves to a different adapter, and is submitted only through the apply
+operation. It retains the activities, their order and home-selector
+assignments, and changes only the location of their equipment. The saved
 activities must operate before and after replacement, with fresh physical CEC
 power, routing, key and standby evidence from the selected equipment. No
 activity is recreated to make the replacement work.
@@ -1300,8 +1298,8 @@ activity is recreated to make the replacement work.
 `--test amity_replacement_same_equipment` replaces `amity-dut-2` with
 `amity-dut-4` after four activities saved the same-named TV and AVR on two
 adapters of the old board and on the new one, and the player on the two old
-adapters. Replace must be accepted and leave one entry for each piece of
-equipment: the new board's own, or else the first old one. The activities then
+adapters. Replace must be accepted and leave one location for each piece of
+equipment. The activities then
 control the TV, AVR and player at the new connection, and an activity that used
 the new board before is unchanged.
 
@@ -1578,7 +1576,7 @@ configuration/settings intact. A separate, explicit upload reboots one
 secondary during its transfer and requires recovery within the same job.
 Complete staging, new boots, exact image identities and retained
 configuration/settings must pass before the same activities run again. Cleanup
-deletes its activities/equipment, removes every secondary and requires each
+deletes its activities, removes every secondary and requires each
 factory-reset acknowledgement, and verifies the main's original settings and
 empty membership. The reset acknowledgement proves durable scheduling; erased
 secondary Wi-Fi credentials prevent observing reset completion through HTTP.
@@ -1596,7 +1594,7 @@ It rejects virtual/stale/modified evidence and the same key sent to another
 fixture recipient, and rechecks the main's activity/boot and exact member boot.
 The Power button must select system Standby and produce fresh physical Standby
 commands at all three selected devices. These key cases close their fixture
-activities and equipment before member removal/reset.
+activities before member removal/reset.
 
 The web UI has no key control, so key cases press the Pi-emulated BLE remote:
 `keyboard = main.pair_ble_keyboard()` pairs it through the Remotes UI, and

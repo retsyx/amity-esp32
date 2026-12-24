@@ -45,10 +45,10 @@ _CONTROL_OBSERVATION_FIELDS = frozenset(("kind", "owner_ids", "wires", "since_mo
                                         "stale_rejected", "http_status", "error_code", "operation_not_admitted",
                                         "configuration_unchanged", "membership_unchanged", "settings_unchanged",
                                         "unchanged_config_sha256", "removed", "operation_stage", "reset",
-                                        "exact_configuration", "deleted_activity_ids", "deleted_component_ids",
+                                        "exact_configuration", "deleted_activity_ids",
                                         "preserved_activity_ids", "expected_config_sha256", "actual_config_sha256",
                                         "inventory_removed", "settings_purged", "unrelated_settings_preserved",
-                                        "survivor", "survivor_boot", "members", "activity_ids", "component_ids",
+                                        "survivor", "survivor_boot", "members", "activity_ids",
                                         "saved_sha256", "preserved", "removed_inventory_absent"))
 _OPERATION_FIELDS = frozenset(("operation_id", "stage", "status", "saved", "unresolved"))
 _PORT_FIELDS = frozenset(("consortium_id", "octopus_id", "tentacle_id", "side"))
@@ -74,8 +74,7 @@ _SETTINGS_FIELDS = frozenset(("phase", "dut", "device_id", "tentacle_id", "reque
                               "configured", "owner_boot", "detected_address", "selected_address"))
 _ACTIVITY_FIELDS = frozenset(("phase", "name", "activity_id", "request_id", "started_monotonic_ns",
                               "boot", "expected_config_revision", "expected_presentation_revision", "error_type",
-                              "removed_activity", "removed_equipment", "retained_equipment",
-                              "component_id", "owner", "tentacle", "side", "osd_name", "role"))
+                              "removed_activity", "owner", "tentacle", "side", "osd_name", "role"))
 _KEY_FIELDS = frozenset(("key", "duration_ms", "interface", "started_monotonic_ns", "boot",
                         "owner_boots", "released", "standby", "deadline_monotonic_ns",
                         "input_completed_monotonic_ns", "cec_budget_ms",
@@ -309,7 +308,6 @@ class TestBed:
                                     for callback in callbacks}):
                 pending = [callback for callback in callbacks
                            if getattr(getattr(callback, "__self__", None), "_cleanup_priority", 1) == priority]
-                completed_activities = []
                 # Only the owned resource helpers support reconciliation. A
                 # generic cleanup callback may have arbitrary effects and runs
                 # once. Keep CEC responders and authentication alive throughout.
@@ -337,34 +335,11 @@ class TestBed:
                             if self._dut_state_retained:
                                 break
                         else:
-                            if owner in self._activities and owner not in completed_activities:
-                                completed_activities.append(owner)
                             event("testbed.cleanup.callback.complete", callback=label, attempt=attempt + 1)
                     errors.extend(failures)
                     if self._dut_state_retained or not retry:
                         break
                     pending = retry
-                if self._dut_state_retained:
-                    break
-                # A sibling may remove its row only on the recovery pass.
-                # Revisit successful, closed activities before settings/member
-                # cleanup so their exact-record pruning sees those new orphans.
-                for activity in completed_activities:
-                    if not activity._closed or not activity.retained_equipment:
-                        continue
-                    event("testbed.cleanup.activity_equipment.start", activity_id=activity.activity_id)
-                    try:
-                        activity.close()
-                    except BaseException as error:
-                        errors.append(error)
-                        if self.preserve_dut_on_failure:
-                            self._retain_dut_state()
-                        event("testbed.cleanup.activity_equipment.failed", level=logging.ERROR,
-                              activity_id=activity.activity_id, error_type=type(error).__name__)
-                        if self._dut_state_retained:
-                            break
-                    else:
-                        event("testbed.cleanup.activity_equipment.complete", activity_id=activity.activity_id)
                 if self._dut_state_retained:
                     break
             if self.session is not None:

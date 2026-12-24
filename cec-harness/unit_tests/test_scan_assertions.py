@@ -1,8 +1,6 @@
 """Scan assertions bind UI identities to actual typed equipment locations."""
 
 from copy import deepcopy
-import hashlib
-import json
 from pathlib import Path
 import sys
 import threading
@@ -15,9 +13,17 @@ from amity_harness import AvrComponent, DUT, Frame, PlaybackComponent, TvCompone
 from amity_harness.discovery import ScanResult
 
 
-def native_selector(name):
-    ordered = {key: name[key] for key in ("consortium_id", "octopus_id", "tentacle_id", "side", "osd_name")}
-    return "native:" + hashlib.sha256(json.dumps(ordered, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+def selector(name):
+    """The value that the activity editor gives equipment."""
+    return f"{name['octopus_id']}:{name['tentacle_id']}:{name['side']}:{name['osd_name']}"
+
+
+def saved_name(value):
+    """The name that the configuration saves for an activity editor value."""
+    if not value:
+        return None
+    owner, tentacle, side, name = value.split(":", 3)
+    return {"octopus_id": owner, "tentacle_id": int(tentacle), "side": side, "osd_name": name}
 
 
 class ScanAssertionTests(unittest.TestCase):
@@ -38,7 +44,7 @@ class ScanAssertionTests(unittest.TestCase):
             runtime["logical_address"] = component.address.logical
             observations.append({"qualified_name": qname, "runtime_address": runtime,
                                  "kind": component.device_type, "resolved": True, "stale": False})
-            self.rows.append({"name": native_selector(qname), "title": component.name, "bus": component.direction,
+            self.rows.append({"name": selector(qname), "title": component.name, "bus": component.direction,
                               "address": component.address.logical, "physical_address": component.address.physical,
                               "type": component.device_type, "location": "Deliberately incorrect English location"})
             initiator = 4 if component.direction == "front" else 0
@@ -57,7 +63,7 @@ class ScanAssertionTests(unittest.TestCase):
                                 "timestamp": timestamp + .1, "wire_timestamp_ns": int((timestamp + .1) * 1e9), "ok": True})
         self.system = {"octopus_id": self.dut.identity.device_id, "consortium_id": self.group,
                        "boot_id": self.boot, "observations": observations, "private": "must not enter locations"}
-        self.config = {"consortium_id": self.group, "config_revision": "7", "presentation_revision": "3", "components": []}
+        self.config = {"consortium_id": self.group, "config_revision": "7", "presentation_revision": "3"}
         self.requests = []
         self.dut.get_system = lambda: deepcopy(self.system)
 
@@ -73,22 +79,14 @@ class ScanAssertionTests(unittest.TestCase):
                                  records=tuple(records), started=10_000_000_000,
                                  initiators={self.tv.gpio: 4, self.avr.gpio: 0}, _boot=self.boot, _generation=4)
 
-    def persist_tv(self, *, label="Living room display"):
-        identity = "1" * 32
-        self.rows[0]["name"] = "component:" + identity
-        self.rows[0]["title"] = label
-        observed = self.system["observations"][0]["qualified_name"]
-        self.config["components"] = [{"component_id": identity, "qualified_name":
-                                      {key: value for key, value in observed.items() if key != "consortium_id"}}]
-
-    def test_native_exact_set_and_observed_locations_ignore_english_location(self):
+    def test_exact_set_and_observed_locations_ignore_english_location(self):
         self.assertIs(self.result.assert_contains_only(*self.components), self.result)
         for component in self.components:
             self.assertIs(self.result.assert_on(component, component.endpoint), self.result)
         self.assertEqual(len(self.result.locations), 3)
         self.assertTrue(all(set(location) == {"component", "qualified_name", "runtime_address"}
                             for location in self.result.locations))
-        self.assertFalse(self.requests)  # Native observations need no config read.
+        self.assertFalse(self.requests)  # A row already names its equipment.
         self.result.assert_on(self.tv, self.tv.endpoint)
         self.assertEqual(len(self.result.locations), 3)
 
@@ -99,7 +97,7 @@ class ScanAssertionTests(unittest.TestCase):
         for name in ("qualified_name", "runtime_address"):
             observation[name]["tentacle_id"] = 2
         self.system["observations"].append(observation)
-        self.rows.append({**self.rows[0], "name": native_selector(observation["qualified_name"])})
+        self.rows.append({**self.rows[0], "name": selector(observation["qualified_name"])})
         self.result.expected = (*self.components, twin)
         self.result.initiators[twin.gpio] = 8
         front = [record for record in self.result.records if record["gpio"] == self.tv.gpio]
@@ -148,7 +146,7 @@ class ScanAssertionTests(unittest.TestCase):
 
     def test_exact_set_rejects_extra_rows_including_other_owners(self):
         extra = deepcopy(self.rows[0])
-        extra["name"] = "native:" + "f" * 64
+        extra["name"] = selector({**self.system["observations"][0]["qualified_name"], "osd_name": "Unobserved"})
         self.rows.append(extra)
         with self.assertRaises(AssertionError):
             self.result.assert_contains_only(*self.components)
@@ -169,7 +167,7 @@ class ScanAssertionTests(unittest.TestCase):
             qname[key] = value
             observations[0]["runtime_address"][key] = value
             self.system["observations"] = observations
-            self.rows[0]["name"] = native_selector(qname)
+            self.rows[0]["name"] = selector(qname)
             with self.subTest(key=key), self.assertRaises(AssertionError):
                 self.result.assert_on(self.tv, self.tv.endpoint)
             self.setUp()
@@ -179,16 +177,19 @@ class ScanAssertionTests(unittest.TestCase):
     def test_correct_display_label_cannot_override_wrong_typed_osd_identity(self):
         qname = self.system["observations"][0]["qualified_name"]
         qname["osd_name"] = "Another TV"
-        self.rows[0]["name"] = native_selector(qname)
+        self.rows[0]["name"] = selector(qname)
         for assertion in (lambda: self.result.assert_on(self.tv, self.tv.endpoint),
                           lambda: self.result.assert_contains_only(*self.components)):
             with self.assertRaises(AssertionError):
                 assertion()
 
-    def test_wrong_or_missing_native_selector_fails_despite_matching_label(self):
-        for selector in ("native:" + "0" * 64, "native:invalid", "unknown", None):
-            self.rows[0]["name"] = selector
-            with self.subTest(selector=selector), self.assertRaises(AssertionError):
+    def test_wrong_or_missing_selector_fails_despite_matching_title(self):
+        name = self.system["observations"][0]["qualified_name"]
+        for value in (selector({**name, "octopus_id": "d" * 32}), selector({**name, "tentacle_id": 1}),
+                      selector({**name, "side": "back"}), selector({**name, "osd_name": "Another TV"}),
+                      selector({**name, "osd_name": ""}), "unknown", None):
+            self.rows[0]["name"] = value
+            with self.subTest(selector=value), self.assertRaises(AssertionError):
                 self.result.assert_contains_only(*self.components)
         del self.rows[0]["name"]
         with self.assertRaises(AssertionError):
@@ -226,41 +227,6 @@ class ScanAssertionTests(unittest.TestCase):
         self.result.assert_contains_only(*self.components)
         self.result.assert_on(self.tv, self.tv.endpoint)
         self.assertEqual(self.result.locations[0]["runtime_address"]["logical_address"], 0)
-
-    def test_persisted_label_alias_resolves_the_saved_qualified_osd(self):
-        self.persist_tv()
-        self.result.assert_contains(*self.components)
-        self.result.assert_contains_only(*self.components)
-        self.result.assert_on(self.tv, self.tv.endpoint)
-        self.assertTrue(self.requests)
-        self.assertEqual(set(self.requests), {"/api/config"})
-        self.assertEqual(self.result.locations[0]["qualified_name"]["osd_name"], self.tv.name)
-
-    def test_unknown_persisted_id_or_malformed_qualified_name_is_rejected(self):
-        self.persist_tv(label=self.tv.name)
-        saved = deepcopy(self.config["components"][0])
-        self.rows[0]["name"] = "component:" + "2" * 32
-        with self.assertRaises(AssertionError):
-            self.result.assert_contains_only(*self.components)
-        self.rows[0]["name"] = "component:" + "1" * 32
-        name = saved["qualified_name"]
-        identity = {"component_id": saved["component_id"]}
-        malformed = {"list": ({**identity, "qualified_name": [deepcopy(name)]}, "Malformed saved"),
-                     "consortium_id": ({**identity, "qualified_name": {"consortium_id": self.group, **name}},
-                                       "Malformed saved"),
-                     "missing osd_name": ({**identity, "qualified_name":
-                                           {key: value for key, value in name.items() if key != "osd_name"}},
-                                          "Malformed saved"),
-                     "placeholder": ({**identity, "qualified_name": None}, "has no qualified name"),
-                     # A missing field must fail as missing, not pass as a placeholder.
-                     "version 3 list": ({**identity, "qualified_names": [{"consortium_id": self.group, **name}]},
-                                        "no qualified_name field")}
-        for case, (component, message) in malformed.items():
-            self.config["components"] = [component]
-            with self.subTest(case), self.assertRaisesRegex(AssertionError, message):
-                self.result.assert_on(self.tv, self.tv.endpoint)
-        self.config["components"] = [saved]
-        self.result.assert_on(self.tv, self.tv.endpoint)
 
     def test_numeric_booleans_and_malformed_typed_names_are_rejected(self):
         for key in ("address", "physical_address", "type"):

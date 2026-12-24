@@ -80,7 +80,7 @@ function requestId(){return crypto.randomUUID().replaceAll('-','');}
 async function readActivities(){return window.amityInterface.project(await request('activity-editor'));}
 async function readStatus(){return window.amityInterface.projectStatus(await request('activity-editor/status'));}
 // Starts a saved activity, or standby for null, against the status it was chosen from.
-// Adding an Amity or equipment raises the configuration revision too, so callers read it afresh.
+// Adding an Amity raises the configuration revision too, so callers read it afresh.
 async function selectActivity(activityId,configRevision){
  return window.amityInterface.wait(await request('activity-editor/activity',{request_id:requestId(),activity_id:activityId,expected_config_revision:configRevision,expected_state_revision:String(state.state_revision||'0'),expected_boot_id:state.boot_id}));
 }
@@ -113,7 +113,7 @@ function deviceField(text,value,onChange,list){
   const add=(title,action)=>{const b=document.createElement('button');b.type='button';b.textContent=title;b.id=options.id+'-'+options.children.length;b.setAttribute('role','option');b.setAttribute('aria-selected','false');b.tabIndex=-1;b.addEventListener('mousedown',e=>e.preventDefault());b.addEventListener('click',run(action));options.append(b);};
   const query=filter?i.value.toLocaleLowerCase():'';
   for(const option of $(list).options)if(!query||option.value.toLocaleLowerCase().includes(query))add(option.value,()=>choose(option.value));
-  if(window.amityInterface?.enabled)add('Add component…',async()=>{close();await window.amityInterface.addComponent(i.dataset.deviceRole,i.value,choose,i);});
+  if(window.amityInterface?.enabled)add('Add component…',async()=>{close();window.amityInterface.addComponent(i.dataset.deviceRole,i.value,choose);});
   options.hidden=!options.childElementCount;i.setAttribute('aria-expanded',String(!options.hidden));i.removeAttribute('aria-activedescendant');
   if(highlighted!==null){active=[...options.children].findIndex(b=>b.textContent===highlighted);highlight();}
  };

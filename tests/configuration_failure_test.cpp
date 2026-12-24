@@ -71,20 +71,16 @@ struct Scenario {
     AtomicMemory saved;
     Configuration old, candidate;
     std::string old_text, new_text, candidate_text;
-    model::ComponentId unused;
 
     Scenario() {
         auto initial = direct_configuration();
-        unused = fixture_equipment(initial, "Unused player", "source", model::Side::back);
         ConfigurationStore first(saved);
         commit(first, initial, {}, old);
         old_text = serialize_configuration(old);
         candidate = old;
         candidate.activities[0].switch_input = 4;
         candidate.activities[0].label = "Movie time";
-        for (auto& component : candidate.components) if (component.record.component_id == unused)
-            component.record.label = "Unused equipment retained across allocation failure";
-        fixture_equipment(candidate, "Spare player", "source", model::Side::back);
+        candidate.activities[0].source = fixture_equipment(candidate, "Spare player", model::Side::back);
         candidate_text = serialize_configuration(candidate);
         AtomicMemory next = saved;
         ConfigurationStore successful(next);
@@ -94,16 +90,6 @@ struct Scenario {
         commit(successful, candidate, active->configuration.revisions(), active);
         new_text = active->canonical;
         assert(old_text != new_text);
-        assert_unused(old);
-        assert_unused(active->configuration);
-    }
-
-    void assert_unused(const Configuration& configuration) const {
-        assert(std::any_of(configuration.components.begin(), configuration.components.end(),
-            [&](const auto& component) { return component.record.component_id == unused; }));
-        for (const auto& activity : configuration.activities)
-            assert(activity.source != unused && activity.display != unused &&
-                activity.audio != unused && activity.switch_device != unused);
     }
 
     std::string reboot(AtomicMemory& memory) const {
@@ -111,7 +97,6 @@ struct Scenario {
         ConfigurationSnapshot recovered;
         std::string error;
         assert(restarted.recover(recovered, error) == ConfigResult::ok);
-        assert_unused(recovered->configuration);
         const auto actual = recovered->canonical;
         assert(actual == old_text || actual == new_text);
         return actual;
@@ -211,7 +196,6 @@ size_t cjson_failures(const Scenario& scenario) {
         fault::fail_json = 0;
         assert(success == (nth > count));
         assert(serialize_configuration(decoded) == (success ? scenario.new_text : scenario.old_text));
-        scenario.assert_unused(decoded);
     }
     cJSON_InitHooks(nullptr);
     return count;

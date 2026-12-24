@@ -12,7 +12,7 @@ import re
 import time
 from uuid import uuid4
 
-from .discovery import _identifier, _saved_owner
+from .discovery import _identifier, _saved_names
 from .dut import AmityHTTPError, _positive_seconds
 from .trace import event
 
@@ -172,15 +172,10 @@ class AddedAmity:
         return system
 
     @staticmethod
-    def _owned_components(config, owners):
-        return {component.get("component_id") for component in config.get("components", [])
-                if _saved_owner(config, component) in owners}
-
-    @classmethod
-    def _affected_activities(cls, config, owners):
-        components = cls._owned_components(config, owners)
+    def _affected_activities(config, owners):
         return [activity.get("activity_id") for activity in config.get("activities", [])
-                if any(activity.get(role) in components for role in ("display", "source", "audio", "switch_device"))]
+                if any(name is not None and name["octopus_id"] in owners
+                       for name in _saved_names(config, activity).values())]
 
     def _removed_owners(self):
         """Verified removals in this bed may change a nested saved baseline.
@@ -203,16 +198,13 @@ class AddedAmity:
         config = self._request("/api/config", deadline=deadline)
         if (not isinstance(config, dict) or config.get("controller_octopus_id") != self.main.identity.device_id
                 or config.get("consortium_id") != self.group
-                or any(not isinstance(config.get(k), list) for k in ("activities", "components", "octopuses"))):
+                or any(not isinstance(config.get(k), list) for k in ("activities", "octopuses"))):
             raise MembershipConflict("The main returned an invalid saved configuration")
         if self._baseline is not None:
             removed_owners = self._removed_owners() | ({self.device_id} if removed else set())
-            removed_components = self._owned_components(self._baseline, removed_owners)
             for key, value in self._baseline.items():
                 if key == "external_slots" and self._owned_retired_slots(value, config.get(key)):
                     continue
-                if key == "components":
-                    value = [row for row in value if row.get("component_id") not in removed_components]
                 if key not in {"config_revision", "presentation_revision", "octopuses", "adapter_settings"} and config.get(key) != value:
                     raise MembershipConflict("Existing saved activity/equipment configuration changed")
             for key in ("octopuses", "adapter_settings"):
@@ -224,7 +216,7 @@ class AddedAmity:
                         or [row for row in current if row in original] != original
                         or any(row not in original and row.get("octopus_id") != self.device_id for row in current)):
                     raise MembershipConflict("Existing Amity settings changed")
-            if self._owned_components(config, removed_owners) or self._affected_activities(config, removed_owners):
+            if self._affected_activities(config, removed_owners):
                 raise MembershipConflict("Removed Amity equipment remains in saved configuration")
         return config
 
@@ -249,7 +241,7 @@ class AddedAmity:
         created = {op.get("activity_id") for op in operations if op.get("phase") == "create"
                    and op.get("operation", {}).get("stage") == "applied"}
         removed = {op.get("activity_id") for op in operations if op.get("phase") == "cleanup"
-                   and op.get("removed_activity") is True and not op.get("retained_equipment")}
+                   and op.get("removed_activity") is True}
         owned = {identity for identity in created & removed if _identifier(identity)}
         original = {slot["slot"]: slot for slot in before}
         changed = [slot for slot in after if slot != original.get(slot["slot"])]

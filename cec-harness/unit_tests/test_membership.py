@@ -47,6 +47,10 @@ class UnitSession:
         self.close()
 
 
+def saved_equipment(owner, name, side="back"):
+    return {"octopus_id": owner, "tentacle_id": 0, "side": side, "osd_name": name}
+
+
 class Fixture:
     token = "PRIVATE_CANDIDATE_TOKEN"
     candidate_name = "amity-dut-2"
@@ -85,15 +89,13 @@ class Fixture:
                            "enrollment_open": False, "phase": "idle", "last_error": "",
                            "peers": [self.peer(self.existing_id, "existing-member", "f" * 32)]}}
         self.config = {
-            "version": 4, "controller_octopus_id": self.main.identity.device_id,
+            "version": 5, "controller_octopus_id": self.main.identity.device_id,
             "consortium_id": self.group,
             "config_revision": "7", "presentation_revision": "4", "activity_order": ["2" * 32],
             "octopuses": [self.owner(self.main.identity.device_id), self.owner(self.existing_id)],
-            "components": [{"component_id": "3" * 32, "label": "Saved equipment", "kind": "source",
-                            "qualified_name": {"octopus_id": self.main.identity.device_id,
-                                               "tentacle_id": 0, "side": "back", "osd_name": "Saved player"}}],
             "activities": [{"activity_id": "2" * 32, "label": "Saved activity",
-                            "source": "3" * 32, "display": None, "audio": None,
+                            "source": saved_equipment(self.main.identity.device_id, "Saved player"),
+                            "display": None, "audio": None,
                             "switch_device": None, "switch_input": 0}],
             "external_slots": [{"slot": 0, "activity_id": "2" * 32, "tombstone": False,
                                 "hidden": False, "alias": "Saved shortcut"}]}
@@ -227,10 +229,9 @@ class Fixture:
                     or data["expected_config_revision"] != self.config["config_revision"]
                     or data["expected_presentation_revision"] != self.config["presentation_revision"]):
                 raise AmityHTTPError(409, "Removal review changed")
-            owned = {row["component_id"] for row in self.config["components"]
-                     if (row["qualified_name"] or {}).get("octopus_id") == data["octopus_id"]}
             affected = [row["activity_id"] for row in self.config["activities"]
-                        if any(row.get(role) in owned for role in ("source", "display", "audio", "switch_device"))]
+                        if any((row[role] or {}).get("octopus_id") == data["octopus_id"]
+                               for role in ("source", "display", "audio", "switch_device"))]
             if data["affected_activity_ids"] != affected:
                 raise AmityHTTPError(409, "Affected activities changed")
             self.system["membership"]["membership_revision"] = str(int(self.system["membership"]["membership_revision"]) + 1)
@@ -239,7 +240,6 @@ class Fixture:
             if "adapter_settings" in self.config:
                 self.config["adapter_settings"] = [row for row in self.config["adapter_settings"]
                                                    if row["octopus_id"] != data["octopus_id"]]
-            self.config["components"] = [row for row in self.config["components"] if row["component_id"] not in owned]
             self.config["activities"] = [row for row in self.config["activities"] if row["activity_id"] not in affected]
             self.system["named_devices"] = [row for row in self.system["named_devices"] if row["octopus_id"] != data["octopus_id"]]
             self.bump()
@@ -304,7 +304,7 @@ class MembershipTests(unittest.TestCase):
         self.assertEqual(removal[0]["affected_activity_ids"], [])
         self.assertFalse(any(row["octopus_id"] == f.candidate.identity.device_id for row in f.config["octopuses"]))
         self.assertEqual([p["octopus_id"] for p in f.system["membership"]["peers"]], [f.existing_id])
-        for field in ("activities", "components", "external_slots", "controller_octopus_id"):
+        for field in ("activities", "external_slots", "controller_octopus_id"):
             self.assertEqual(f.config[field], f.original[field])
         member.close()
         self.assertEqual(len(f.posts("remove")), 1)
@@ -320,23 +320,18 @@ class MembershipTests(unittest.TestCase):
         self.assertEqual(len(f.posts("add")), 1)
         self.assertEqual(len(f.posts("remove")), 1)
 
-    def test_cleanup_purges_retained_candidate_inventory_settings_and_unreferenced_equipment(self):
+    def test_cleanup_purges_retained_candidate_inventory_and_settings(self):
         f = Fixture()
         target = f.candidate.identity.device_id
-        target_component = {"component_id": "5" * 32, "label": "Old candidate equipment", "kind": "source",
-                            "qualified_name": {"octopus_id": target,
-                                               "tentacle_id": 0, "side": "back", "osd_name": "Old player"}}
         f.config["octopuses"].append(f.owner(target))
-        f.config["components"].append(target_component)
         f.config["adapter_settings"] = [{"octopus_id": f.main.identity.device_id, "tentacle_id": 0},
                                         {"octopus_id": target, "tentacle_id": 0}]
         before = deepcopy(f.config)
         with f.added().create():
             pass
         self.assertEqual(f.config["octopuses"], before["octopuses"][:-1])
-        self.assertEqual(f.config["components"], before["components"][:-1])
         self.assertEqual(f.config["adapter_settings"], before["adapter_settings"][:1])
-        for key in set(before) - {"octopuses", "components", "adapter_settings", "config_revision", "presentation_revision"}:
+        for key in set(before) - {"octopuses", "adapter_settings", "config_revision", "presentation_revision"}:
             self.assertEqual(f.config[key], before[key], key)
         removal = f.posts("remove")[0]
         self.assertEqual(removal["affected_activity_ids"], [])
@@ -349,10 +344,7 @@ class MembershipTests(unittest.TestCase):
             with self.subTest(role=role):
                 f = Fixture()
                 target = f.candidate.identity.device_id
-                f.config["components"].append({"component_id": "5" * 32, "label": "Saved candidate source", "kind": "source",
-                                                "qualified_name": {"octopus_id": target,
-                                                                   "tentacle_id": 0, "side": "back", "osd_name": "Saved source"}})
-                f.config["activities"][0][role] = "5" * 32
+                f.config["activities"][0][role] = saved_equipment(target, "Saved source")
                 before = deepcopy(f.config)
                 member = f.added()
                 with self.assertRaises(MembershipConflict):
@@ -367,38 +359,41 @@ class MembershipTests(unittest.TestCase):
     def test_cleanup_never_deletes_a_concurrent_user_activity_selection(self):
         f = Fixture()
         member = f.added().create()
-        f.config["components"].append({"component_id": "5" * 32, "label": "User equipment", "kind": "source",
-                                        "qualified_name": {"octopus_id": f.candidate.identity.device_id,
-                                                           "tentacle_id": 0, "side": "back", "osd_name": "User source"}})
-        f.config["activities"][0]["source"] = "5" * 32
+        f.config["activities"][0]["source"] = saved_equipment(f.candidate.identity.device_id, "User source")
         before = deepcopy(f.config)
         with self.assertRaises(MembershipCleanupError):
             member.close()
         self.assertEqual(f.posts("remove"), [])
         self.assertEqual(f.config, before)
 
-    def test_owner_filter_rejects_saved_equipment_without_a_qualified_name_field(self):
+    def test_owner_filter_rejects_a_missing_or_malformed_equipment_field(self):
         f = Fixture()
         target = f.candidate.identity.device_id
-        row = {"component_id": "5" * 32, "label": "Old source", "kind": "source"}
-        name = {"octopus_id": target, "tentacle_id": 0, "side": "back", "osd_name": "Old source"}
-        for case, component in {"missing": row,
-                                "version 3 list": {**row, "qualified_names": [{"consortium_id": f.group, **name}]}}.items():
+        name = saved_equipment(target, "Old source")
+        malformed = {"list": [name], "consortium": {"consortium_id": f.group, **name}, "selector": "Old source",
+                     "no name": {key: value for key, value in name.items() if key != "osd_name"},
+                     "empty name": {**name, "osd_name": ""}}
+        for case, value in malformed.items():
             config = deepcopy(f.config)
-            config["components"].append(component)
-            with self.subTest(case), self.assertRaisesRegex(AssertionError, "no qualified_name field"):
-                AddedAmity._owned_components(config, {target})
+            config["activities"][0]["source"] = value
+            with self.subTest(case), self.assertRaisesRegex(AssertionError, "Malformed saved"):
+                AddedAmity._affected_activities(config, {target})
+        for role in ("source", "display", "audio", "switch_device"):
+            config = deepcopy(f.config)
+            del config["activities"][0][role]
+            with self.subTest(role), self.assertRaisesRegex(AssertionError, "no complete equipment"):
+                AddedAmity._affected_activities(config, {target})
 
     def test_cleanup_rejects_retained_owner_settings_or_equipment_after_reset_acknowledgment(self):
-        for key in ("octopuses", "adapter_settings", "components"):
+        for key in ("octopuses", "adapter_settings", "activities"):
             with self.subTest(key=key):
                 f = Fixture()
                 target = f.candidate.identity.device_id
                 rows = {"octopuses": f.owner(target), "adapter_settings": {"octopus_id": target, "tentacle_id": 0},
-                        "components": {"component_id": "5" * 32, "label": "Old source", "kind": "source",
-                                       "qualified_name": {"octopus_id": target,
-                                                          "tentacle_id": 0, "side": "back", "osd_name": "Old source"}}}
-                f.config.setdefault(key, []).append(deepcopy(rows[key]))
+                        "activities": {**f.config["activities"][0], "activity_id": "5" * 32,
+                                       "audio": saved_equipment(target, "Old AVR")}}
+                if key != "activities":  # Add refuses an Amity that a saved activity uses.
+                    f.config.setdefault(key, []).append(deepcopy(rows[key]))
                 member = f.added().create()
                 original_request = f.request
 
@@ -743,21 +738,21 @@ class MembershipTests(unittest.TestCase):
         activity_id = "7" * 32
         f.main.activity_operations.extend([
             {"phase": "create", "activity_id": activity_id, "operation": {"stage": "applied"}},
-            {"phase": "cleanup", "activity_id": activity_id, "removed_activity": True, "retained_equipment": []}])
+            {"phase": "cleanup", "activity_id": activity_id, "removed_activity": True}])
         f.config["external_slots"].append({"slot": 1, "activity_id": activity_id,
                                             "tombstone": True, "hidden": False, "alias": ""})
         member.close()
         self.assertEqual(f.posts("remove")[0]["octopus_id"], f.candidate.identity.device_id)
 
     def test_retired_fixture_slot_exception_rejects_foreign_edits_and_incomplete_cleanup(self):
-        for change in ("foreign_id", "not_retired", "alias", "position", "old_slot", "not_removed", "retained_equipment"):
+        for change in ("foreign_id", "not_retired", "alias", "position", "old_slot", "not_removed"):
             with self.subTest(change=change):
                 f = Fixture()
                 member = f.added().create()
                 activity_id = "7" * 32
                 f.main.activity_operations.extend([
                     {"phase": "create", "activity_id": activity_id, "operation": {"stage": "applied"}},
-                    {"phase": "cleanup", "activity_id": activity_id, "removed_activity": True, "retained_equipment": []}])
+                    {"phase": "cleanup", "activity_id": activity_id, "removed_activity": True}])
                 slot = {"slot": 1, "activity_id": activity_id, "tombstone": True, "hidden": False, "alias": ""}
                 f.config["external_slots"].append(slot)
                 if change == "foreign_id": slot["activity_id"] = "8" * 32
@@ -765,8 +760,7 @@ class MembershipTests(unittest.TestCase):
                 elif change == "alias": slot["alias"] = "User edited"
                 elif change == "position": slot["slot"] = 4
                 elif change == "old_slot": f.config["external_slots"][0]["alias"] = "User edited"
-                elif change == "not_removed": f.main.activity_operations[-1]["removed_activity"] = False
-                else: f.main.activity_operations[-1]["retained_equipment"] = ["9" * 32]
+                else: f.main.activity_operations[-1]["removed_activity"] = False
                 with self.assertRaises(MembershipConflict):
                     member._config(deadline=time.monotonic() + 1)
 
@@ -786,7 +780,7 @@ class MembershipTests(unittest.TestCase):
         for identity in (first, second):
             f.main.activity_operations.extend([
                 {"phase": "create", "activity_id": identity, "operation": {"stage": "applied"}},
-                {"phase": "cleanup", "activity_id": identity, "removed_activity": True, "retained_equipment": []}])
+                {"phase": "cleanup", "activity_id": identity, "removed_activity": True}])
         # Slots 0 and 3 belong to saved activities; every other slot is free.
         full = [slot(number, tombstone=number not in (0, 3), alias="Saved" if number == 0 else "") for number in range(16)]
         sparse = [full[0], full[5]]

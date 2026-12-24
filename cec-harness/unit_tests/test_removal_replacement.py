@@ -64,12 +64,12 @@ class ReplacementTests(unittest.TestCase):
     def continuity_fixture(self):
         fixture = CascadeFixture()
         row = fixture.config["activities"][-1]
-        row.update(source="4" * 32, display="5" * 32, audio="6" * 32)
+        row.update({role: dict(fixture.equipment[role]) for role in ("source", "display", "audio")})
         activity = fixture.resources[-1]
         activity._created_row = fixture.editor_row(row)
         return fixture, MembershipContinuity(fixture.member, activity)
 
-    def test_continuity_accepts_owner_reordering_and_new_sibling_but_keeps_saved_ids(self):
+    def test_continuity_accepts_owner_reordering_and_new_sibling_but_keeps_saved_names(self):
         fixture, continuity = self.continuity_fixture()
         other = self.later_member(fixture)
         fixture.config["octopuses"].reverse()
@@ -88,10 +88,10 @@ class ReplacementTests(unittest.TestCase):
         mutations = {
             "boot": lambda f: f.system["membership"]["peers"][-1].update(boot_id="e" * 32),
             "identity": lambda f: f.system["membership"]["peers"][-1].update(octopus_id="e" * 32),
-            "equipment_owner": lambda f: f.config["components"][-1]["qualified_name"].update(octopus_id="e" * 32),
-            "equipment_id": lambda f: f.config["components"][-1].update(component_id="e" * 32),
+            "equipment_owner": lambda f: f.config["activities"][-1]["source"].update(octopus_id="e" * 32),
+            "equipment_name": lambda f: f.config["activities"][-1]["source"].update(osd_name="Other source"),
             "activity_id": lambda f: f.config["activities"][-1].update(activity_id="e" * 32),
-            "activity_selection": lambda f: f.config["activities"][-1].update(source="3" * 32),
+            "activity_selection": lambda f: f.config["activities"][-1].update(source=f.config["activities"][0]["source"]),
             "qualified_observation": lambda f: f.system.update(observations=[{"qualified_name": {"octopus_id": "e" * 32}}]),
             "runtime_observation": lambda f: f.system.update(observations=[{"runtime_address": {"octopus_id": "e" * 32}}]),
             "saved_name": lambda f: f.system["named_devices"].append({"octopus_id": "e" * 32, "hostname": "removed"}),
@@ -105,18 +105,20 @@ class ReplacementTests(unittest.TestCase):
                                                 removed=(SimpleNamespace(device_id="e" * 32),))
                 self.assertEqual(fixture.posts("remove"), [])
 
-    def test_removed_owner_check_rejects_saved_equipment_without_a_qualified_name_field(self):
+    def test_removed_owner_check_rejects_a_missing_or_malformed_equipment_field(self):
         removed = SimpleNamespace(device_id="e" * 32)
-        row = {"component_id": "1" * 32, "label": "Removed source", "kind": "source"}
-        name = {"octopus_id": removed.device_id, "tentacle_id": 0, "side": "back", "osd_name": "Removed source"}
-        for case in ("missing", "version 3 list"):
+        for case, message in (("missing", "no complete equipment"), ("consortium", "Malformed saved")):
             with self.subTest(case):
                 fixture, continuity = self.continuity_fixture()
-                fields = {} if case == "missing" else {"qualified_names": [{"consortium_id": fixture.group, **name}]}
-                fixture.config["components"].append({**row, **fields})
-                with self.assertRaisesRegex(AssertionError, "no qualified_name field"):
+                row = fixture.config["activities"][0]
+                if case == "missing":
+                    del row["source"]
+                else:
+                    row["source"] = {"consortium_id": fixture.group, **row["source"], "octopus_id": removed.device_id}
+                with self.assertRaisesRegex(AssertionError, message):
                     continuity.assert_preserved(fixture.member, SimpleNamespace(device_id=fixture.existing_id),
                                                 removed=(removed,))
+
 
 
 if __name__ == "__main__":

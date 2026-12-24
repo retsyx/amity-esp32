@@ -450,7 +450,6 @@ def _exercise_manual_component(owner_name):
                 rows = main.get_configuration()["activities"]
                 saved = next(row for row in rows if row["activity_id"] == activity.activity_id)
                 selector = saved["source"]
-                assert selector.startswith("component:")
                 assert all(row["name"] != selector for row in main.get_state()["devices"])
                 player.assert_power(PowerState.OFF)
                 discovery.assert_no_scan_on_witnesses()

@@ -44,7 +44,6 @@ struct Operation {
     m::MessageId id;std::string kind,stage="admitted",error;
     cs::RevisionPair revisions;m::BootId boot;
     std::vector<std::string> unresolved;
-    std::optional<m::ComponentId> component_id;
 };
 std::vector<Operation> operations;
 uint32_t scan_generation=0;
@@ -62,11 +61,12 @@ void update(amity::SystemControl& control,Operation& op){
     }
 }
 esp_err_t operation_json(httpd_req_t* req,const Operation& op){
-    Json root(cJSON_CreateObject(),cJSON_Delete);cJSON_AddStringToObject(root.get(),"operation_id",op.id.str().c_str());cJSON_AddStringToObject(root.get(),"stage",op.stage.c_str());cJSON_AddStringToObject(root.get(),"status",op.stage.c_str());cJSON_AddStringToObject(root.get(),"message",op.error.c_str());if(op.component_id)cJSON_AddStringToObject(root.get(),"component_id",op.component_id->str().c_str());if(op.stage=="complete"&&!op.error.empty()){cJSON_AddStringToObject(root.get(),"warning",op.error.c_str());cJSON_AddBoolToObject(root.get(),"partial",true);}cJSON_AddBoolToObject(root.get(),"saved",op.stage=="applied");auto* reasons=cJSON_AddArrayToObject(root.get(),"unresolved");for(const auto& reason:op.unresolved)cJSON_AddItemToArray(reasons,cJSON_CreateString(reason.c_str()));return respond(req,root.get());
+    Json root(cJSON_CreateObject(),cJSON_Delete);cJSON_AddStringToObject(root.get(),"operation_id",op.id.str().c_str());cJSON_AddStringToObject(root.get(),"stage",op.stage.c_str());cJSON_AddStringToObject(root.get(),"status",op.stage.c_str());cJSON_AddStringToObject(root.get(),"message",op.error.c_str());if(op.stage=="complete"&&!op.error.empty()){cJSON_AddStringToObject(root.get(),"warning",op.error.c_str());cJSON_AddBoolToObject(root.get(),"partial",true);}cJSON_AddBoolToObject(root.get(),"saved",op.stage=="applied");auto* reasons=cJSON_AddArrayToObject(root.get(),"unresolved");for(const auto& reason:op.unresolved)cJSON_AddItemToArray(reasons,cJSON_CreateString(reason.c_str()));return respond(req,root.get());
 }
-cJSON* encode_choices(const std::vector<ae::Choice>& choices){
-    auto* array=cJSON_CreateArray();for(const auto& c:choices){auto* value=cJSON_CreateObject();cJSON_AddItemToArray(array,value);cJSON_AddStringToObject(value,"value",c.value.c_str());cJSON_AddStringToObject(value,"title",c.title.c_str());cJSON_AddStringToObject(value,"location",c.location.c_str());if(c.native_name)cJSON_AddItemToObject(value,"qualified_name",cJSON_Parse(m::name_json(*c.native_name).c_str()));auto* roles=cJSON_AddArrayToObject(value,"roles");for(const auto& role:c.roles)cJSON_AddItemToArray(roles,cJSON_CreateString(role.c_str()));}return array;
+cJSON* encode_choice(const ae::Choice& c){
+    auto* value=cJSON_CreateObject();cJSON_AddStringToObject(value,"value",c.value().c_str());cJSON_AddStringToObject(value,"title",c.name.osd_name.c_str());cJSON_AddStringToObject(value,"location",c.location.c_str());cJSON_AddItemToObject(value,"qualified_name",cJSON_Parse(m::name_json(c.name).c_str()));auto* roles=cJSON_AddArrayToObject(value,"roles");for(const auto& role:c.roles)cJSON_AddItemToArray(roles,cJSON_CreateString(role.c_str()));return value;
 }
+cJSON* encode_choices(const std::vector<ae::Choice>& choices){auto* array=cJSON_CreateArray();for(const auto& c:choices)cJSON_AddItemToArray(array,encode_choice(c));return array;}
 cJSON* encode_component_owners(const std::vector<ae::ComponentOwner>& owners){
     auto* array=cJSON_CreateArray();for(const auto& owner:owners){auto* value=cJSON_CreateObject();cJSON_AddItemToArray(array,value);cJSON_AddStringToObject(value,"octopus_id",owner.id.str().c_str());cJSON_AddStringToObject(value,"name",owner.name.c_str());cJSON_AddNumberToObject(value,"supported_tentacles",owner.supported_tentacles);}return array;
 }
@@ -91,22 +91,23 @@ bool activity_editor_request(amity::SystemControl& control,httpd_req_t* req,cons
     amity::Snapshot snapshot;bool scanning=false;
     if(status){snapshot=control.snapshot();scanning=snapshot.discovering;for(const auto& owner:control.owned_snapshots())scanning=scanning||owner.discovering;}
     std::vector<ae::ComponentOwner> component_owners;std::vector<ae::Choice> choices;
+    ae::OwnerHostnames hostnames;bool has_added_amities=false;
     if(editor||status||components){
-        ae::OwnerHostnames hostnames;for(const auto& name:amity::consortium::runtime_known_hostnames())hostnames[name.first]=name.second;
+        for(const auto& name:amity::consortium::runtime_known_hostnames())hostnames[name.first]=name.second;
         hostnames[control.octopus_id()]=device_settings::hostname();
         const auto peers=amity::consortium::runtime_peers();
         ae::OwnerCapacities capacities{{control.octopus_id(),control.supported_tentacles()}};
         for(const auto& peer:peers)if(peer.boot_id)capacities[peer.id]=peer.supported_tentacles;
-        const bool has_added_amities=std::any_of(peers.begin(),peers.end(),[&](const auto& peer){return peer.id!=control.octopus_id()&&peer.enrolled;});
+        has_added_amities=std::any_of(peers.begin(),peers.end(),[&](const auto& peer){return peer.id!=control.octopus_id()&&peer.enrolled;});
         std::vector<m::OctopusId> enrolled;for(const auto& peer:peers)if(peer.enrolled)enrolled.push_back(peer.id);
         component_owners=ae::component_owners(*config,hostnames,enrolled,capacities);
-        if(editor||status)choices=ae::choices(*config,observations(control),hostnames,has_added_amities);
+        if(req->method==HTTP_GET)choices=ae::choices(*config,observations(control),hostnames,has_added_amities);
     }
     const auto state=(status||restore||activity||(editor&&req->method==HTTP_POST))?control.execution_snapshot():m::ExecutionSnapshot{};
     if(req->method==HTTP_GET&&path==prefix){
         Json root(cJSON_CreateObject(),cJSON_Delete);cJSON_AddNumberToObject(root.get(),"version",1);decimal(root.get(),"expected_config_revision",config->config_revision);decimal(root.get(),"expected_presentation_revision",config->presentation_revision);cJSON_AddItemToObject(root.get(),"device_choices",encode_choices(choices));auto* rows=cJSON_AddArrayToObject(root.get(),"activities");
         cJSON_AddItemToObject(root.get(),"component_owners",encode_component_owners(component_owners));
-        for(const auto& id:ae::projected_activities(*config))for(const auto& a:config->activities)if(a.activity_id==id){auto* row=cJSON_CreateObject();cJSON_AddItemToArray(rows,row);cJSON_AddStringToObject(row,"activity_id",a.activity_id.str().c_str());cJSON_AddStringToObject(row,"name",a.label.c_str());for(const auto& ref:std::vector<std::pair<const char*,std::optional<m::ComponentId>>>{{"display",a.display},{"source",a.source},{"audio",a.audio}})cJSON_AddStringToObject(row,ref.first,ae::component_value(ref.second).c_str());if(a.switch_device){auto* sw=cJSON_AddObjectToObject(row,"switch");cJSON_AddStringToObject(sw,"device",ae::component_value(a.switch_device).c_str());cJSON_AddNumberToObject(sw,"input",a.switch_input);}}
+        for(const auto& id:ae::projected_activities(*config))for(const auto& a:config->activities)if(a.activity_id==id){auto* row=cJSON_CreateObject();cJSON_AddItemToArray(rows,row);cJSON_AddStringToObject(row,"activity_id",a.activity_id.str().c_str());cJSON_AddStringToObject(row,"name",a.label.c_str());for(const auto& [role,name]:std::initializer_list<std::pair<const char*,const std::optional<m::QualifiedDeviceName>*>>{{"display",&a.display},{"source",&a.source},{"audio",&a.audio}})cJSON_AddStringToObject(row,role,*name?m::name_key(**name).c_str():"");if(a.switch_device){auto* sw=cJSON_AddObjectToObject(row,"switch");cJSON_AddStringToObject(sw,"device",m::name_key(*a.switch_device).c_str());cJSON_AddNumberToObject(sw,"input",a.switch_input);}}
         result=respond(req,root.get());return true;
     }
     if(req->method==HTTP_GET&&path==std::string(prefix)+"/status"){
@@ -117,10 +118,17 @@ bool activity_editor_request(amity::SystemControl& control,httpd_req_t* req,cons
         wifi_ap_record_t ap{};const bool connected=esp_wifi_sta_get_ap_info(&ap)==ESP_OK;cJSON_AddBoolToObject(root.get(),"wifi_connected",connected);if(connected){cJSON_AddNumberToObject(root.get(),"wifi_rssi",ap.rssi);cJSON_AddNumberToObject(root.get(),"wifi_channel",ap.primary);const auto *ssid=reinterpret_cast<const char*>(ap.ssid);const std::string network(ssid,strnlen(ssid,sizeof(ap.ssid)));if(!network.empty())cJSON_AddStringToObject(root.get(),"wifi_ssid",network.c_str());}cJSON_AddStringToObject(root.get(),"hardware","Amity Board / Fin");
         const auto projection=ae::projected_activities(*config);int current=-1;if(state.current_activity)for(size_t n=0;n<projection.size();++n)if(projection[n]==*state.current_activity)current=static_cast<int>(n);cJSON_AddNumberToObject(root.get(),"current_activity",current);
         cJSON_AddBoolToObject(root.get(),"discovering",scanning);cJSON_AddNumberToObject(root.get(),"discovery_generation",scan_generation+snapshot.discovery_generation);cJSON_AddNumberToObject(root.get(),"activity_generation",snapshot.activity_generation);cJSON_AddNumberToObject(root.get(),"tx_errors",snapshot.tx_errors);cJSON_AddNumberToObject(root.get(),"rx_dropped",snapshot.rx_dropped);
-        auto* devices=cJSON_AddArrayToObject(root.get(),"devices");for(const auto& c:choices)if(c.observation){const auto& o=*c.observation;auto* item=cJSON_CreateObject();cJSON_AddItemToArray(devices,item);cJSON_AddStringToObject(item,"name",c.value.c_str());cJSON_AddStringToObject(item,"title",c.title.c_str());cJSON_AddStringToObject(item,"location",c.location.c_str());cJSON_AddStringToObject(item,"bus",o.endpoint.port.side==m::Side::front?"front":"back");cJSON_AddNumberToObject(item,"address",o.endpoint.logical_address);cJSON_AddNumberToObject(item,"physical_address",o.physical_address);cJSON_AddNumberToObject(item,"type",o.device_type);cJSON_AddNumberToObject(item,"vendor_id",o.vendor_id);}cJSON_AddItemToObject(root.get(),"device_choices",encode_choices(choices));result=respond(req,root.get());return true;
+        auto* devices=cJSON_AddArrayToObject(root.get(),"devices");for(const auto& c:choices)if(c.observation){const auto& o=*c.observation;auto* item=cJSON_CreateObject();cJSON_AddItemToArray(devices,item);cJSON_AddStringToObject(item,"name",c.value().c_str());cJSON_AddStringToObject(item,"title",c.name.osd_name.c_str());cJSON_AddStringToObject(item,"location",c.location.c_str());cJSON_AddStringToObject(item,"bus",o.endpoint.port.side==m::Side::front?"front":"back");cJSON_AddNumberToObject(item,"address",o.endpoint.logical_address);cJSON_AddNumberToObject(item,"physical_address",o.physical_address);cJSON_AddNumberToObject(item,"type",o.device_type);cJSON_AddNumberToObject(item,"vendor_id",o.vendor_id);}cJSON_AddItemToObject(root.get(),"device_choices",encode_choices(choices));result=respond(req,root.get());return true;
     }
     std::string body;if(!web::body(req,body)){result=ESP_FAIL;return true;}Json root(parse_json_input(body),cJSON_Delete);
     if(!root||body.find('\0')!=std::string::npos){result=reject(req,"Invalid activity editor JSON","400 Bad Request");return true;}
+    // Entered equipment is only checked and labelled. An activity that uses it
+    // is what saves it.
+    if(components){
+        ae::ComponentSubmission submission;ae::Choice choice;std::string error;
+        if(!ae::parse_component_submission(root.get(),*config,submission,error)||!ae::component_choice(*config,submission,component_owners,observations(control),hostnames,has_added_amities,choice,error)){result=reject(req,error,"400 Bad Request");return true;}
+        Json reply(encode_choice(choice),cJSON_Delete);result=respond(req,reply.get());return true;
+    }
     const auto request=m::MessageId::parse(text(root.get(),"request_id"));if(!request){result=reject(req,"An activity request identity is required","400 Bad Request");return true;}
     // Clients never resend a request: an ID already in use is a conflict, not a replay.
     for(const auto& op:operations)if(op.id==*request){result=reject(req,"This request was already submitted");return true;}
@@ -136,16 +144,10 @@ bool activity_editor_request(amity::SystemControl& control,httpd_req_t* req,cons
         if(amity::request_equipment_scan()!=ESP_OK){result=reject(req,"The equipment scan could not be submitted","503 Service Unavailable");return true;}
         if(scan_generation<UINT32_MAX)++scan_generation;
         op.kind="scan";op.stage="complete";
-    }else if(path==std::string(prefix)+"/components"){
-        ae::ComponentSubmission submission;cs::Configuration candidate;m::ComponentId component;std::string error;
-        if(!ae::parse_component_submission(root.get(),*config,submission,error)||!ae::add_component(*config,submission,component_owners,[](uint8_t* data,size_t size){esp_fill_random(data,size);return true;},candidate,component,error,observations(control))){result=reject(req,error,"400 Bad Request");return true;}
-        op.component_id=component;op.kind="config";
-        if(candidate.components.size()==config->components.size()){op.stage="applied";}
-        else {if(amity::activate_distributed_configuration(std::move(candidate),config->revisions(),op.id)!=ESP_OK){result=reject(req,"The component could not be saved");return true;}op.stage="configuring";}
     }else if(path==prefix){
         ae::Submission submission;std::string parse_error;if(!ae::parse_submission(body,*config,submission,parse_error)){result=reject(req,parse_error);return true;}
         const auto& edits=submission.rows;
-        cs::Configuration candidate;std::string error;if(!ae::edit(*config,edits,choices,[](uint8_t* data,size_t size){esp_fill_random(data,size);return true;},candidate,op.unresolved,error)){result=reject(req,error);return true;}
+        cs::Configuration candidate;std::string error;if(!ae::edit(*config,edits,component_owners,observations(control),[](uint8_t* data,size_t size){esp_fill_random(data,size);return true;},candidate,op.unresolved,error)){result=reject(req,error);return true;}
         if(state.current_activity&&!cs::retains_activity(*config,candidate,*state.current_activity)){result=reject_active(req);return true;}
         if(amity::activate_distributed_configuration(std::move(candidate),config->revisions(),op.id)!=ESP_OK){result=reject(req,"The activity configuration could not be saved");return true;}op.kind="config";op.stage="configuring";
     }else{

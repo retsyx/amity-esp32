@@ -39,9 +39,9 @@ int main(){
     assert(initial_configuration&&initial_configuration.get()==original.active_configuration().get());
     assert(original.accepts_local_input()&&original.active_configuration());
     // A candidate the store could not prepare reaches neither persistence nor
-    // live publication, including equipment unused by activities.
+    // live publication.
     auto failed_hash_candidate=config;
-    fixture_equipment(failed_hash_candidate,"Unused player","source",Side::back);
+    failed_hash_candidate.activities[0].source->osd_name="Other player";
     ++failed_hash_candidate.config_revision;
     std::string hash_candidate_error;assert(validate_configuration(failed_hash_candidate,hash_candidate_error));
     unsigned failed_hash_commits=0;
@@ -109,7 +109,7 @@ int main(){
     // selections do not acquire a persistent unavailable state or lose fields.
     assert(original.stop_remote_zone()==ESP_OK);drain();
     auto offline=switch_configuration(sparse,"Offline console");offline.config_revision=4;
-    const auto remote=id<OctopusId>(70);offline.octopuses.push_back({remote,1});for(auto& c:offline.components)if(c.record.label=="AVR")c.record.qualified_name->port.octopus_id=remote;
+    const auto remote=id<OctopusId>(70);offline.octopuses.push_back({remote,1});fixture_move(offline,fixture_equipment(offline,"AVR",Side::back),[&](auto& name){name.port.octopus_id=remote;});
     const auto saved=serialize_configuration(offline);assert(original.configure(prepared(offline))==ESP_OK);drain();const auto console=std::find_if(offline.activities.begin(),offline.activities.end(),[](const auto& a){return a.label=="Offline console";});assert(console!=offline.activities.end());assert(original.request_activity(console->activity_id,id<MessageId>(803),original.execution_snapshot().state_revision)==ESP_OK);drain(1000);assert(original.active_configuration()&&serialize_configuration(*original.active_configuration())==saved);assert(original.activity_target()==2);
     // Configuration persistence runs only after ordinary IPC capacity has been
     // reserved. A full queue and a failed commit leave the active intent intact.
@@ -122,7 +122,7 @@ int main(){
     assert(original.configuration_snapshot()==before_failed_commit&&original.configuration_snapshot()!=uncommitted&&serialize_configuration(*original.active_configuration())==saved);
     // Equal activity labels are insufficient to acknowledge a selector-only
     // update: the owner task must have installed its exact configuration.
-    auto relocated=offline;relocated.config_revision=5;for(auto& component:relocated.components)if(component.record.label=="AVR")component.record.qualified_name->osd_name="AVR2";
+    auto relocated=offline;relocated.config_revision=5;for(auto& a:relocated.activities)for(auto* name:a.equipment())if(*name&&(*name)->osd_name=="AVR")(*name)->osd_name="AVR2";
     assert(original.configure(prepared(relocated),[&]{++protected_writes;return ESP_OK;})!=ESP_OK&&protected_writes==0);
     assert(original.stop_remote_zone()==ESP_OK);drain();
     assert(original.configure(prepared(relocated))==ESP_OK);assert(original.execution_snapshot().applied_config_revision!=relocated.config_revision);drain();assert(original.execution_snapshot().applied_config_revision==relocated.config_revision);
@@ -131,7 +131,7 @@ int main(){
     assert(initial_configuration.get()!=original.active_configuration().get()&&initial_snapshot!=original.configuration_snapshot());
     assert(serialize_configuration(*initial_configuration)==serialize_configuration(config));
     // A foreign owner's lookup and loss never stall the main's local recipe.
-    auto interrupted_config=direct_configuration();interrupted_config.octopuses.push_back({remote,1});for(auto& component:interrupted_config.components)if(component.record.component_id==interrupted_config.activities[0].source)component.record.qualified_name->port.octopus_id=remote;
+    auto interrupted_config=direct_configuration();interrupted_config.octopuses.push_back({remote,1});interrupted_config.activities[0].source->port.octopus_id=remote;
     amity::SystemControl interrupted;interrupted.set_identity(interrupted_config.consortium_id,*interrupted_config.controller_octopus_id);interrupted.set_boot_identity(id<BootId>(92));bool available=true;unsigned jobs=0;
     interrupted.set_owned_sender([&](const auto& intent){if(intent.kind==OwnedIntentKind::activity)++jobs;return available;});assert(fixture_start(interrupted,1,2)==ESP_OK&&interrupted.configure(prepared(interrupted_config))==ESP_OK);drain(1000);
     const auto broken=id<MessageId>(805);assert(interrupted.request_activity(interrupted_config.activities[0].activity_id,broken,interrupted.execution_snapshot().state_revision)==ESP_OK);drain();

@@ -875,9 +875,7 @@ struct Removal : System {
         auto config = switch_configuration(direct_configuration());
         const auto owner = id<m::OctopusId>(9);
         config.octopuses.push_back({owner, 1});
-        for (auto &component : config.components)
-            if (component.record.component_id == activity(config, "Watch").source)
-                component.record.qualified_name->port.octopus_id = owner;
+        fixture_move(config, *activity(config, "Watch").source, [&](auto &name) { name.port.octopus_id = owner; });
         save(config);
         boot();
         if (enrolled) peers = {member(9, 19, "member")};
@@ -944,10 +942,9 @@ struct Removal : System {
         cJSON_AddBoolToObject(root.get(), "old_hardware_isolated", true);
         auto *ports = cJSON_AddArrayToObject(root.get(), "ports");
         auto *equipment = cJSON_AddArrayToObject(root.get(), "equipment");
-        for (const auto &component : active()->components) {
-            if (!component.record.qualified_name || component.record.qualified_name->port.octopus_id != id<m::OctopusId>(9))
-                continue;
-            const auto &previous = *component.record.qualified_name;
+        for (const auto &saved : active()->activities) for (const auto *name : saved.equipment()) {
+            if (!*name || (*name)->port.octopus_id != id<m::OctopusId>(9)) continue;
+            const auto &previous = **name;
             auto next = previous;
             next.port.octopus_id = id<m::OctopusId>(10);
             auto *mapping = cJSON_CreateObject();
@@ -955,7 +952,6 @@ struct Removal : System {
             cJSON_AddItemToObject(mapping, "replacement", port(next.port));
             cJSON_AddItemToArray(ports, mapping);
             auto *selection = cJSON_CreateObject();
-            cJSON_AddStringToObject(selection, "component_id", component.record.component_id.str().c_str());
             cJSON_AddItemToObject(selection, "previous", cJSON_Parse(m::name_json(previous).c_str()));
             cJSON_AddItemToObject(selection, "replacement", cJSON_Parse(m::name_json(next).c_str()));
             cJSON_AddBoolToObject(selection, "same_equipment_confirmed", true);
@@ -1464,10 +1460,7 @@ void amity_entered_by_hand() {
         reports[0].devices.push_back(device);
         return reports;
     });
-    const auto &config = *system.control.active_configuration();
-    HttpRequest req(HTTP_POST, "/api/activity-editor/components",
-        "{\"request_id\":\"" + id<m::MessageId>(9).str() + "\",\"expected_config_revision\":\"" + std::to_string(config.config_revision) +
-        "\",\"expected_presentation_revision\":\"" + std::to_string(config.presentation_revision) + "\",\"octopus_id\":\"" +
+    HttpRequest req(HTTP_POST, "/api/activity-editor/components", "{\"octopus_id\":\"" +
         system.control.octopus_id().str() + "\",\"tentacle_id\":0,\"osd_name\":\"den\",\"side\":\"back\",\"role\":\"source\"}");
     req.socket = 7;
     esp_err_t result = ESP_FAIL;

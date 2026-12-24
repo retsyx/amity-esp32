@@ -6,8 +6,7 @@ import time
 
 from .cec import Frame, TxResult
 from .components import PowerState
-from .discovery import (_ObservedEquipment, _fresh_discovery, _native_selector,
-                        _observed_matches, _identifier, _saved_name)
+from .discovery import _ObservedEquipment, _fresh_discovery, _observed_matches
 from .dut import _positive_seconds
 
 
@@ -96,18 +95,8 @@ class LookupNameGate:
         if len(matches) != 1:
             raise AssertionError("Lookup name gate needs one initially observed source identity")
         self._name = deepcopy(matches[0][1])
-        self._selectors = {matches[0][0]["name"], _native_selector(self._name)}
+        self._selector = matches[0][0]["name"]
         self._boot, self._group = scan._boot, scan._group
-        configuration = self.dut.request("/api/config")
-        if (configuration.get("consortium_id") != self._group
-                or not isinstance(configuration.get("components"), list)):
-            raise AssertionError("Lookup name gate has no current saved equipment identity")
-        for component in configuration["components"]:
-            if _saved_name(configuration, component) == self._name:
-                identity = component.get("component_id")
-                if not _identifier(identity):
-                    raise AssertionError("The gated source has a malformed saved selector")
-                self._selectors.add("component:" + identity)
         self._boots, self._owners = dict(scan.owner_boots), dict(scan.owner_duts)
         self._initiators = dict(scan.initiators)
         self._identities = tuple((item.name, item.address, item.endpoint, item.gpio)
@@ -173,7 +162,7 @@ class LookupNameGate:
     def _state_unresolved(self, state):
         if not isinstance(state.get("devices"), list):
             raise AssertionError("Lookup name gate has malformed current equipment evidence")
-        if any(isinstance(row, dict) and row.get("name") in self._selectors
+        if any(isinstance(row, dict) and row.get("name") == self._selector
                for row in state["devices"]):
             raise AssertionError("The gated source name is still available in the equipment cache")
 

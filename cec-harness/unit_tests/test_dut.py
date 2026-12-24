@@ -243,8 +243,8 @@ class DUTTests(unittest.TestCase):
                         {"operation_id": "a" * 32, "stage": "applied"})
         dut = DUT("amity-dut", wiring=self.wiring, url="https://amity.local",
                   password="secret", opener=opener)
-        row = {"activity_id": "6" * 32, "name": "Watch", "display": "native:tv", "source": "",
-               "audio": "", "switch": None, "status": "read-only"}
+        row = {"activity_id": "6" * 32, "name": "Watch", "source": "",
+               "display": "1" * 32 + ":0:front:TV", "audio": "", "switch": None, "status": "read-only"}
         configuration = {"version": 1, "expected_config_revision": "12",
                          "expected_presentation_revision": "4", "activities": [row],
                          "device_choices": [{"title": "TV"}], "component_owners": [{"owner": "main"}]}

@@ -2,7 +2,7 @@
 // Activity editor documents carry scoped equipment identities and revisions
 // privately; only friendly attachment locations enter the controls.
 window.amityInterface=(()=>{
- let enabled=false,choices=[],componentOwners=[],componentDialogUpdate=null,replaceUpdate=null,componentPending=false,configuration=null,system=null,openDialog=null,originalSelections=new Map();
+ let enabled=false,offered=[],entered=[],choices=[],componentOwners=[],componentDialogUpdate=null,replaceUpdate=null,componentPending=false,configuration=null,system=null,openDialog=null,originalSelections=new Map();
  const roles=['display','source','audio','switch'];
  const identifier=()=>crypto.randomUUID().replaceAll('-','');
  const baseAttachment=c=>[c.title,c.location].filter(Boolean).join(' · ');
@@ -13,9 +13,15 @@ window.amityInterface=(()=>{
  function choiceFor(role,value){return choices.find(c=>(c.roles||[]).includes(role)&&c.value===value);}
  function visible(role,value){if(!value)return '';const c=choiceFor(role,value);return c?attachment(c):value;}
  function selections(document){return new Map((document.activities||[]).filter(a=>a.activity_id).map(a=>[a.activity_id,Object.fromEntries(roles.map(role=>{const value=role==='switch'?a.switch?.device:a[role];return [role,{value,visible:visible(role,value)}];}))]));}
+ // Equipment added by hand is a choice on this page only. Saving an activity
+ // that uses it is what saves it.
+ function withEntered(offered){
+  const roles=c=>[...new Set([...(c.roles||[]),...(entered.find(e=>e.value===c.value)?.roles||[])])];
+  return [...offered.map(c=>({...c,roles:roles(c)})),...entered.filter(e=>!offered.some(c=>c.value===e.value))];
+ }
  function updateChoices(document){
   if(Array.isArray(document.device_choices)){
-   const previous=choices;choices=document.device_choices;
+   const previous=choices;offered=document.device_choices;choices=withEntered(offered);
    if(typeof relabelActivityEquipment==='function'&&previous.some(old=>choices.some(next=>next.value===old.value&&attachment(next)!==attachment(old,previous)))){
     relabelActivityEquipment((role,value,id)=>{
      const saved=originalSelections.get(id)?.[role];let selector;
@@ -44,8 +50,7 @@ window.amityInterface=(()=>{
   if(document.version!==1||!Array.isArray(document.device_choices))throw Error('Amity returned an invalid activity document. Reload before continuing.');
   enabled=true;updateChoices(document);
   const next=selections(document);
-  // A saved native choice returns as new equipment with its own selector.
-  for(const [id,current] of next){const previous=originalSelections.get(id);if(previous&&roles.some(role=>previous[role].visible===current[role].visible&&previous[role].value!==current[role].value&&!String(previous[role].value).startsWith('native:')))throw Error('Activities changed in another session. Reload the page before continuing.');}
+  for(const [id,current] of next){const previous=originalSelections.get(id);if(previous&&roles.some(role=>previous[role].visible===current[role].visible&&previous[role].value!==current[role].value))throw Error('Activities changed in another session. Reload the page before continuing.');}
   originalSelections=next;
   const result=structuredClone(document);
   result.activities=(result.activities||[]).map(a=>{for(const role of roles){if(role==='switch'){if(a.switch)a.switch.device=visible(role,a.switch.device);}else a[role]=visible(role,a[role]);}return a;});
@@ -90,18 +95,16 @@ window.amityInterface=(()=>{
   }
   throw Error('Amity is still applying the change. Check its status before trying again.');
  }
- function close(){enabled=false;configuration=null;system=null;choices=[];componentOwners=[];originalSelections.clear();openDialog?.close();openDialog?.remove();openDialog=null;componentDialogUpdate=null;replaceUpdate=null;componentPending=false;}
+ function close(){enabled=false;configuration=null;system=null;offered=[];entered=[];choices=[];componentOwners=[];originalSelections.clear();openDialog?.close();openDialog?.remove();openDialog=null;componentDialogUpdate=null;replaceUpdate=null;componentPending=false;}
  function dialog(title){
   openDialog?.close();openDialog?.remove();const d=document.createElement('dialog');openDialog=d;const heading=document.createElement('h3');heading.textContent=title;d.append(heading);document.body.append(d);d.showModal();d.addEventListener('close',()=>{if(openDialog===d)openDialog=null;d.remove();});return d;
  }
  function text(value){const p=document.createElement('p');p.textContent=value;return p;}
  function field(title,value=''){const l=document.createElement('label');l.textContent=title;const input=document.createElement('input');input.value=value;l.append(input);return {label:l,input};}
- async function addComponent(role,osdName,selected,origin){
+ function addComponent(role,osdName,selected){
   if(!enabled||!roles.includes(role)||componentPending)return;
   const matching=choices.filter(c=>(c.roles||[]).includes(role)&&(attachment(c)===osdName||c.value===osdName));
   if(matching.length===1)osdName=matching[0].qualified_name?.osd_name||matching[0].title;
-  await currentSavedConfiguration();
-  if(!origin?.isConnected||!origin.closest('dialog')?.open)return;
   const d=dialog('Add component');d.id='componentEditor';d.setAttribute('aria-labelledby','componentEditorTitle');d.querySelector('h3').id='componentEditorTitle';
   cancelOnBackdrop(d,()=>{if(!componentPending)d.close();});
   const form=document.createElement('form'),fields=document.createElement('div'),actions=document.createElement('div');fields.className='fields';actions.className='actions';
@@ -130,12 +133,11 @@ window.amityInterface=(()=>{
    const chosen={octopus_id:owner.input.value,tentacle_id:Number(adapter.input.value),osd_name:name.input.value,side:side.input.value,role};
    componentPending=true;updateActivityButtons();form.querySelectorAll('input,select,button').forEach(c=>c.disabled=true);
    try{
-    const latest=await currentSavedConfiguration();
-    const result=await completed('activity-editor/components',{expected_config_revision:latest.expected_config_revision,expected_presentation_revision:latest.expected_presentation_revision,...chosen});
-    await readActivities();
-    const choice=choices.find(c=>c.value==='component:'+result.component_id)||choices.find(c=>(c.roles||[]).includes(role)&&c.qualified_name&&c.qualified_name.octopus_id===chosen.octopus_id&&c.qualified_name.tentacle_id===chosen.tentacle_id&&c.qualified_name.side===chosen.side&&c.qualified_name.osd_name===chosen.osd_name);
-    if(!choice)throw Error('The component was saved. Reload the equipment list before selecting it.');
-    selected(attachment(choice));renderDeviceNames();d.close();message('Component saved.');
+    const choice=await request('activity-editor/components',chosen),before=entered.find(c=>c.value===choice.value);
+    if(!d.isConnected)return;
+    entered=[...entered.filter(c=>c!==before),{...choice,roles:[...new Set([...choice.roles,...(before?.roles||[])])]}];
+    updateChoices({device_choices:offered});
+    selected(visible(role,choice.value));renderDeviceNames();d.close();
    }catch(e){if(!e.silent&&d.open)message(e.message,true);}
    finally{componentPending=false;updateActivityButtons();if(d.open){form.querySelectorAll('input,select,button').forEach(c=>c.disabled=false);update();}}
   });
@@ -324,8 +326,7 @@ window.amityInterface=(()=>{
    const peer=current.membership?.peers?.find(value=>value.octopus_id===board.octopus_id);
    if(board.octopus_id===(snapshot.controller_octopus_id||current.octopus_id))throw Error('This Amity cannot remove itself.');
    if(!(snapshot.octopuses||[]).some(value=>value.octopus_id===board.octopus_id)&&!peer?.enrolled&&!peer?.provisional&&!(current.named_devices||[]).some(value=>value.octopus_id===board.octopus_id))throw Error('This Amity is no longer in this system. Close and refresh the device list.');
-   const equipment=new Set((snapshot.components||[]).filter(component=>component.qualified_name?.octopus_id===board.octopus_id).map(component=>component.component_id));
-   const affected=(snapshot.activities||[]).filter(activity=>['display','source','audio','switch_device'].some(role=>equipment.has(activity[role])));
+   const affected=(snapshot.activities||[]).filter(activity=>equipmentOn(activity,board.octopus_id).length);
    for(const activity of affected){const item=document.createElement('li');item.textContent=activity.label||'Unnamed activity';activities.append(item);}
    activities.hidden=!affected.length;
    warning.textContent=affected.length?'The following activities will be deleted if you confirm removal:':'No saved activities reference this Amity.';
@@ -409,6 +410,8 @@ window.amityInterface=(()=>{
  }
  const sideName=side=>side==='back'?'Source':'Display';
  const portName=port=>`Adapter ${port.tentacle_id+1} · ${sideName(port.side)}`;
+ // The saved names of an activity's equipment on one Amity.
+ const equipmentOn=(activity,octopusId)=>['display','source','audio','switch_device'].map(role=>activity[role]).filter(name=>name?.octopus_id===octopusId);
  const samePort=(a,b)=>a.tentacle_id===b.tentacle_id&&a.side===b.side;
  const portOnly=n=>({consortium_id:n.consortium_id,octopus_id:n.octopus_id,tentacle_id:n.tentacle_id,side:n.side});
  const listNames=names=>names.length<2?names.join(''):names.slice(0,-1).join(', ')+' and '+names.at(-1);
@@ -467,13 +470,13 @@ window.amityInterface=(()=>{
    const available=port=>connectors.some(c=>samePort(c,port));
    const seen=(current.observations||[]).filter(o=>o.resolved&&o.qualified_name?.octopus_id===replacementId).map(o=>o.qualified_name);
    const rows=[];
-   for(const component of snapshot.components||[]){
-    const saved=component.qualified_name;if(saved?.octopus_id!==board.octopus_id)continue;
+   const affected=(snapshot.activities||[]).filter(activity=>equipmentOn(activity,board.octopus_id).length);
+   for(const saved of affected.flatMap(activity=>equipmentOn(activity,board.octopus_id))){
     // Saved names omit their consortium, which the configuration states once.
-    const previous={consortium_id:snapshot.consortium_id,...saved},matches=seen.filter(n=>n.osd_name===previous.osd_name);
-    rows.push({key:component.component_id+'|'+JSON.stringify(previous),component_id:component.component_id,name:component.label||previous.osd_name,previous,matches,found:matches.find(n=>samePort(n,previous))||null});
+    const previous={consortium_id:snapshot.consortium_id,...saved},key=JSON.stringify(previous),matches=seen.filter(n=>n.osd_name===previous.osd_name);
+    if(!rows.some(row=>row.key===key))rows.push({key,name:previous.osd_name,previous,matches,found:matches.find(n=>samePort(n,previous))||null});
    }
-   // Different equipment can share a name, so each connection stands for one entry while there are enough.
+   // Different equipment can share a name, so each connection stands for one of them while there are enough.
    for(const row of rows)if(!row.found)row.found=row.matches.find(n=>!rows.some(other=>other.found===n))||row.matches[0]||null;
    // Unseen equipment moves with seen equipment from its old connection, or keeps that connection.
    for(const row of rows){
@@ -490,12 +493,11 @@ window.amityInterface=(()=>{
     if(group.some(row=>!samePort(row.port,target))||targets.has(key))continue;
     targets.add(key);ports.push({previous:portOnly(group[0].previous),replacement:{...portOnly(group[0].previous),octopus_id:replacementId,tentacle_id:target.tentacle_id,side:target.side}});
    }
-   const equipment=new Set(rows.map(row=>row.component_id));
-   const activities=(snapshot.activities||[]).filter(activity=>['display','source','audio','switch_device'].some(role=>equipment.has(activity[role]))).map(activity=>activity.label||'Unnamed activity');
+   const activities=affected.map(activity=>activity.label||'Unnamed activity');
    const ready=!!peer?.enrolled&&!!peer?.ready;
    const proposal={expected_config_revision:snapshot.config_revision,expected_presentation_revision:snapshot.presentation_revision,expected_membership_revision:current.membership?.membership_revision,
     expected_target_boot_id:(current.membership?.peers||[]).find(p=>p.octopus_id===board.octopus_id)?.boot_id||null,previous_octopus_id:board.octopus_id,replacement_octopus_id:replacementId,old_hardware_isolated:true,ports,
-    equipment:rows.map(row=>({component_id:row.component_id,previous:row.previous,replacement:row.found||{...row.previous,octopus_id:replacementId,tentacle_id:row.port.tentacle_id,side:row.port.side},same_equipment_confirmed:true}))};
+    equipment:rows.map(row=>({previous:row.previous,replacement:row.found||{...row.previous,octopus_id:replacementId,tentacle_id:row.port.tentacle_id,side:row.port.side},same_equipment_confirmed:true}))};
    const signature=JSON.stringify([ready,name,connectors,activities,rows.map(row=>[row.key,row.name,row.status,row.port.tentacle_id,row.port.side,row.reason]),ports.length]);
    return {ready,name,connectors,rows,ports,activities,proposal,signature};
   }
@@ -519,7 +521,7 @@ window.amityInterface=(()=>{
    }
    const moved=next.rows.filter(row=>row.status==='moved').map(row=>row.name);
    if(!next.ready)notes.append(node('p','warning',`${next.name} is not connected. Check that it is powered on and wait for it to reconnect.`));
-   if(!next.rows.length)notes.append(node('p','warning',`${old} has no saved equipment to move. Use Remove instead.`));
+   if(!next.rows.length)notes.append(node('p','warning',`No activity uses equipment on ${old}. Use Remove instead.`));
    if(moved.length)notes.append(node('p','warning',`${listNames(moved)} ${moved.length>1?'are on different connections than they were':'is on a different connection than it was'} on ${old}. If that’s a mistake, fix the HDMI cables and press Scan HDMI.`));
    if(next.rows.length&&!next.ports.length)notes.append(node('p','warning',`Equipment that shared a connection on ${old} is on different connections now. Check the HDMI cables, then press Scan HDMI.`));
    const saved=new Map();

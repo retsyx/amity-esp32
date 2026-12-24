@@ -133,10 +133,10 @@ def _firmware_upgrade(main_name):
     with TestBed(*owners, *components, members=secondaries):
         baseline, initial = main.request("/api/config"), main.get_system()
         state = main.get_state()
-        if (baseline.get("activities") != [] or baseline.get("components") != []
+        if (baseline.get("activities") != []
                 or initial.get("membership", {}).get("peers") != []
                 or state.get("current_activity") != -1 or state.get("activity_settling") is not False):
-            raise AssertionError("Start the firmware prelude with an idle main and no saved activities, equipment or members")
+            raise AssertionError("Start the firmware prelude with an idle main and no saved activities or members")
         if main.request("/api/setup").get("image_elf_sha256") == bundle.image_elf_sha256:
             raise ValueError("The upgrade test requires a different firmware image")
         members, activities = [], []

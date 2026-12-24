@@ -14,6 +14,7 @@ from amity_harness.membership import MembershipConflict
 from amity_harness.testbed import TestBed
 import test_membership as membership_fixture
 import test_testbed as bed_fixture
+from test_scan_assertions import selector
 from unit_tests.virtual_time import use_virtual_time
 
 
@@ -43,19 +44,14 @@ class CascadeFixture(membership_fixture.Fixture):
         self.resources = []
         owner = self.candidate.identity.device_id
         # OSD names have at most 14 bytes.
-        for identity, kind, osd_name in (("4" * 32, "source", "Remote source"), ("5" * 32, "display", "Remote display"),
-                                         ("6" * 32, "receiver", "Remote AVR")):
-            self.config["components"].append({
-                "component_id": identity, "label": "Remote " + kind, "kind": kind,
-                "qualified_name": {"octopus_id": owner, "tentacle_id": 0,
-                                   "side": "front" if kind == "display" else "back", "osd_name": osd_name}})
-        selected = {"source": "4" * 32, "display": "5" * 32,
-                    "audio": "6" * 32, "switch_device": "6" * 32}
+        self.equipment = {role: membership_fixture.saved_equipment(owner, name, side) for role, name, side in
+                          (("source", "Remote source", "back"), ("display", "Remote display", "front"),
+                           ("audio", "Remote AVR", "back"), ("switch_device", "Remote AVR", "back"))}
         for number, role in enumerate(self.roles, 7):
             identity = format(number, "x") * 32
             row = {"activity_id": identity, "label": "Uses " + role, "source": None, "display": None,
                    "audio": None, "switch_device": None, "switch_input": 0}
-            row[role] = selected[role]
+            row[role] = dict(self.equipment[role])
             if role == "switch_device":
                 row["switch_input"] = 4
             self.config["activities"].append(row)
@@ -66,10 +62,6 @@ class CascadeFixture(membership_fixture.Fixture):
             resource = SimpleNamespace(dut=self.main, boot=self.boot, _testbed=self.bed,
                                        _created=True, _closed=False, _needs_standby=False,
                                        activity_id=identity, _created_row=self.editor_row(row))
-            created = selected[role] if role != "switch_device" else None
-            resource._new_equipment = {record["component_id"]: deepcopy(record)
-                                       for record in self.config["components"] if record["component_id"] == created}
-            resource._allocated_equipment = set(resource._new_equipment)
             self.resources.append(resource)
             self.bed._activities.append(resource)
             self.main.activity_operations.append({"phase": "create", "activity_id": identity,
@@ -79,10 +71,10 @@ class CascadeFixture(membership_fixture.Fixture):
     @staticmethod
     def editor_row(row):
         value = {"activity_id": row["activity_id"], "name": row["label"],
-                 **{role: "component:" + row[role] if row.get(role) else ""
+                 **{role: selector(row[role]) if row.get(role) else ""
                     for role in ("source", "display", "audio")}}
         if row.get("switch_device"):
-            value["switch"] = {"device": "component:" + row["switch_device"],
+            value["switch"] = {"device": selector(row["switch_device"]),
                                "input": row["switch_input"]}
         return value
 
@@ -104,8 +96,8 @@ class CascadeFixture(membership_fixture.Fixture):
         self.system["applied_presentation_revision"] = self.config["presentation_revision"]
 
     def add_unrelated(self):
-        row = {"activity_id": "b" * 32, "label": "Unrelated later activity", "source": "3" * 32,
-               "display": None, "audio": None, "switch_device": None, "switch_input": 0}
+        row = {"activity_id": "b" * 32, "label": "Unrelated later activity",
+               "source": deepcopy(self.config["activities"][0]["source"]), "display": None, "audio": None, "switch_device": None, "switch_input": 0}
         self.config["activities"].append(row)
         self.config["activity_order"].append(row["activity_id"])
         self.config["external_slots"].append({"slot": 5, "activity_id": row["activity_id"],
@@ -113,8 +105,7 @@ class CascadeFixture(membership_fixture.Fixture):
                                               "alias": "Unrelated later shortcut"})
         self.bed._activities.append(SimpleNamespace(
             dut=self.main, boot=self.boot, _testbed=self.bed, _created=True, _closed=False,
-            _needs_standby=False, activity_id=row["activity_id"], _created_row=self.editor_row(row),
-            _new_equipment={}, _allocated_equipment=set()))
+            _needs_standby=False, activity_id=row["activity_id"], _created_row=self.editor_row(row)))
         self.main.activity_operations.append({"phase": "create", "activity_id": row["activity_id"],
                                                "operation": {"stage": "applied"}})
         self.advance()
@@ -158,10 +149,8 @@ class CascadeFixture(membership_fixture.Fixture):
         self.calls.append((path, deepcopy(data)))
         owner = self.candidate.identity.device_id
         peer = next(row for row in self.system["membership"]["peers"] if row["octopus_id"] == owner)
-        equipment = {row["component_id"] for row in self.config["components"]
-                     if (row["qualified_name"] or {}).get("octopus_id") == owner}
         affected = {row["activity_id"] for row in self.config["activities"]
-                    if any(row.get(role) in equipment for role in self.roles)}
+                    if any((row[role] or {}).get("octopus_id") == owner for role in self.roles)}
         stale = (data.get("octopus_id") != owner or data.get("confirm") is not True
                  or data.get("expected_target_boot_id") != peer["boot_id"]
                  or data.get("expected_membership_revision") != self.system["membership"]["membership_revision"]
@@ -182,7 +171,6 @@ class CascadeFixture(membership_fixture.Fixture):
         if not self.keep_name:
             self.system["named_devices"] = [row for row in self.system["named_devices"] if row["octopus_id"] != owner]
         self.config["octopuses"] = [row for row in self.config["octopuses"] if row["octopus_id"] != owner]
-        self.config["components"] = [row for row in self.config["components"] if row["component_id"] not in equipment]
         self.config["activities"] = [row for row in self.config["activities"] if row["activity_id"] not in affected]
         self.config["activity_order"] = [identity for identity in self.config["activity_order"] if identity not in affected]
         for slot in self.config["external_slots"]:
@@ -206,7 +194,7 @@ class CascadeFixture(membership_fixture.Fixture):
         for resource in self.bed._activities:
             resource._closed = True
             self.main.activity_operations.append({"phase": "cleanup", "activity_id": resource.activity_id,
-                                                   "removed_activity": True, "retained_equipment": []})
+                                                   "removed_activity": True})
         if any(row["activity_id"] == "b" * 32 for row in self.config["activities"]):
             identity = "b" * 32
             self.config["activities"] = [row for row in self.config["activities"] if row["activity_id"] != identity]
@@ -324,10 +312,7 @@ class RemovalCascadeTests(unittest.TestCase):
     def test_retained_records_or_unrelated_changes_cannot_complete_removal_proof(self):
         corruptions = {
             "owner": lambda f: f.config["octopuses"].append(f.owner(f.candidate.identity.device_id)),
-            "equipment": lambda f: f.config["components"].append({
-                "component_id": "e" * 32, "label": "Retained", "kind": "source",
-                "qualified_name": {"octopus_id": f.candidate.identity.device_id, "tentacle_id": 0,
-                                   "side": "back", "osd_name": "Retained"}}),
+            "equipment": lambda f: f.config["activities"][0].update(audio=dict(f.equipment["audio"])),
             "unrelated_activity": lambda f: f.config["activities"].clear(),
             "unrelated_slot": lambda f: f.config["external_slots"][0].update(alias="Damaged shortcut"),
             "affected_slot": lambda f: f.config["external_slots"][1].update(alias="Retained removed name", hidden=True),
@@ -344,19 +329,16 @@ class RemovalCascadeTests(unittest.TestCase):
                     review.confirm()
                 self.assertFalse(f.member._closed)
 
-    def test_review_cannot_claim_preexisting_or_changed_target_equipment(self):
-        for kind in ("unowned_record", "changed_record", "missing_creation", "baseline_owner"):
+    def test_review_cannot_claim_other_or_changed_uses_of_target_equipment(self):
+        for kind in ("other_activity", "changed_name", "missing_creation", "baseline_owner"):
             with self.subTest(kind=kind):
                 f = self.fixture()
-                if kind == "unowned_record":
-                    record = deepcopy(f.config["components"][-1])
-                    record["component_id"] = "e" * 32
-                    record["qualified_name"]["osd_name"] = "Unowned device"
-                    f.config["components"].append(record)
-                elif kind == "changed_record":
-                    f.config["components"][-1]["label"] = "Concurrent equipment edit"
+                if kind == "other_activity":
+                    f.config["activities"][0]["audio"] = dict(f.equipment["audio"])
+                elif kind == "changed_name":
+                    f.config["activities"][-1]["switch_device"]["osd_name"] = "Other AVR"
                 elif kind == "missing_creation":
-                    f.resources[0]._new_equipment = {}
+                    f.resources[0]._created = False
                 else:
                     f.member._baseline["octopuses"].append(f.owner(f.candidate.identity.device_id))
                 with self.assertRaises((MembershipConflict, AssertionError)):
@@ -457,7 +439,7 @@ class RemovalCascadeTests(unittest.TestCase):
                         "configuration_unchanged", "membership_unchanged", "settings_unchanged",
                         "unchanged_config_sha256")
         removed_fields = ("removed", "operation_stage", "reset", "exact_configuration",
-                          "deleted_activity_ids", "deleted_component_ids", "preserved_activity_ids",
+                          "deleted_activity_ids", "preserved_activity_ids",
                           "expected_config_sha256", "actual_config_sha256", "inventory_removed",
                           "settings_purged", "unrelated_settings_preserved")
         for proof, extra in zip(expected, (stale_fields, removed_fields)):

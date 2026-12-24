@@ -58,8 +58,7 @@ class Fixture:
         self.dut.last_scan = source.result
         self.rows = [{"activity_id": "9" * 32, "name": "Existing activity", "display": "", "source": "", "audio": ""}]
         self.full = {**deepcopy(source.config), "activities": [], "external_slots": [{"slot": 0, "activity_id": "9" * 32}],
-                     "controller_octopus_id": self.dut.identity.device_id,
-                     "components": [{"component_id": "f" * 32, "label": "Preexisting equipment", "qualified_name": None}]}
+                     "controller_octopus_id": self.dut.identity.device_id}
         self.selectors = {component.name: row["name"] for component, row in zip(source.components, source.rows)}
         self.choice_roles = {self.tv.name: ["display", "audio"], self.avr.name: ["audio", "switch"],
                              self.player.name: ["source"]}
@@ -102,7 +101,7 @@ class Fixture:
             runtime["logical_address"] = component.address.logical
             self.source.system["observations"].append({"qualified_name": name, "runtime_address": runtime,
                                                        "kind": component.device_type, "resolved": True, "stale": False})
-            row = {**self.source.rows[index], "name": scan_fixture.native_selector(name), "title": component.name}
+            row = {**self.source.rows[index], "name": scan_fixture.selector(name), "title": component.name}
             self.source.rows.append(row)
             self.selectors[component.name] = row["name"]
             self.choice_roles[component.name] = self.choice_roles[old.name]
@@ -135,9 +134,8 @@ class Fixture:
 
     def sync_full(self):
         self.full["activities"] = [{"activity_id": row["activity_id"], "label": row["name"],
-                                     **{role: row.get(role, "").removeprefix("component:") or None
-                                        for role in ("display", "source", "audio")},
-                                     "switch_device": (row.get("switch") or {}).get("device", "").removeprefix("component:") or None,
+                                     **{role: scan_fixture.saved_name(row.get(role)) for role in ("display", "source", "audio")},
+                                     "switch_device": scan_fixture.saved_name((row.get("switch") or {}).get("device")),
                                      "switch_input": (row.get("switch") or {}).get("input", 0)}
                                     for row in self.rows]
 
@@ -176,24 +174,6 @@ class Fixture:
     def bump(self):
         self.full["config_revision"] = str(int(self.full["config_revision"]) + 1)
 
-    def allocate(self, rows):
-        for index, component in enumerate(self.source.components):
-            native = self.source.rows[index]["name"]
-            if any(native in [row.get(role) for role in ("display", "source", "audio")]
-                   or (row.get("switch") or {}).get("device") == native for row in rows):
-                identity = f"{index + 11:032x}"
-                if not any(record["component_id"] == identity for record in self.full["components"]):
-                    observed = self.source.system["observations"][index]["qualified_name"]
-                    self.full["components"].append({"component_id": identity, "label": component.name, "qualified_name":
-                                                    {key: value for key, value in observed.items() if key != "consortium_id"}})
-                self.selectors[component.name] = "component:" + identity
-                for row in rows:
-                    for role in ("display", "source", "audio"):
-                        if row.get(role) == native:
-                            row[role] = self.selectors[component.name]
-                    if (row.get("switch") or {}).get("device") == native:
-                        row["switch"]["device"] = self.selectors[component.name]
-
     def request(self, path, data=None, **kwargs):
         self.calls.append((path, deepcopy(data)))
         if data is None:
@@ -218,7 +198,6 @@ class Fixture:
                 self.bump()
                 self.sync_full()
                 raise AmityHTTPError(409, "concurrent edit")
-            self.allocate(rows)
             for row in rows:
                 if "activity_id" not in row:
                     row["activity_id"] = f"{self.next_activity_number:032x}"
@@ -293,12 +272,14 @@ class ActivityTests(unittest.TestCase):
         missing._power = PowerState.OFF
         original_editor, original_state, original_request = fixture.editor, fixture.state, fixture.request
         fixture.lose_add_reply = fixture.reject_activity = False
+        fixture.change_choice = lambda choice: None
 
         def editor():
             document = original_editor()
-            if fixture.selectors[missing.name].startswith("native:"):
+            selected = fixture.selectors[missing.name]
+            if not any(selected in (*row.values(), (row.get("switch") or {}).get("device")) for row in fixture.rows):
                 document["device_choices"] = [choice for choice in document["device_choices"]
-                                               if choice["value"] != fixture.selectors[missing.name]]
+                                               if choice["value"] != selected]
             return document
 
         def state():
@@ -309,22 +290,15 @@ class ActivityTests(unittest.TestCase):
         def request(path, data=None, **kwargs):
             if path == "/api/activity-editor/components":
                 fixture.calls.append((path, deepcopy(data)))
-                self.assertEqual(data["expected_config_revision"], fixture.full["config_revision"])
-                self.assertEqual(data["expected_presentation_revision"], fixture.full["presentation_revision"])
-                self.assertEqual(set(data), {"request_id", "expected_config_revision", "expected_presentation_revision",
-                                            "octopus_id", "tentacle_id", "side", "osd_name", "role"})
-                identity = "b" * 32
-                fixture.full["components"].append({"component_id": identity, "label": missing.name, "kind": "source",
-                                                   "qualified_name": {key: data[key] for key in
-                                                                      ("octopus_id", "tentacle_id", "side", "osd_name")}})
-                fixture.selectors[missing.name] = "component:" + identity
-                fixture.bump()
-                result = {"operation_id": data["request_id"], "stage": "applied", "component_id": identity}
-                fixture.operations[data["request_id"]] = result
+                self.assertEqual(set(data), {"octopus_id", "tentacle_id", "side", "osd_name", "role"})
                 if fixture.lose_add_reply:
-                    fixture.lose_add_reply = False
-                    raise OSError("Add component reply lost after persistence")
-                return result
+                    raise OSError("Add component reply lost")
+                name = {"consortium_id": fixture.source.group, **{key: data[key] for key in
+                                                                  ("octopus_id", "tentacle_id", "side", "osd_name")}}
+                choice = {"value": scan_fixture.selector(name), "title": name["osd_name"], "location": "",
+                          "qualified_name": name, "roles": [data["role"]]}
+                fixture.change_choice(choice)
+                return choice
             if (path == "/api/activity-editor" and data is not None and fixture.reject_activity
                     and any("activity_id" not in row for row in data["activities"])):
                 fixture.calls.append((path, deepcopy(data)))
@@ -340,7 +314,7 @@ class ActivityTests(unittest.TestCase):
             with self.subTest(remote=remote):
                 fixture, missing = self.manual_fixture(member=remote)
                 scan = fixture.dut.last_scan
-                original_expected = scan.expected
+                original_expected, before = scan.expected, deepcopy(fixture.full)
                 with fixture.activity(source=missing, add_components=(missing,)) as activity:
                     payload = next(data for path, data in fixture.calls if path == "/api/activity-editor/components")
                     self.assertEqual({key: payload[key] for key in ("octopus_id", "tentacle_id", "side", "osd_name", "role")},
@@ -350,26 +324,32 @@ class ActivityTests(unittest.TestCase):
                     self.assertNotIn(missing, scan.expected)
                     self.assertNotIn(missing.name, [row.get("title") for row in fixture.dut.get_state()["devices"]])
                     self.assertTrue(activity._saved_selections_match(fixture.dut.get_configuration()))
-                self.assertEqual([record["component_id"] for record in fixture.full["components"]], ["f" * 32])
+                self.assertEqual({**fixture.full, "config_revision": before["config_revision"]}, before)
                 self.assertEqual([row["name"] for row in fixture.rows], ["Existing activity"])
 
-    def test_added_component_is_pruned_when_activity_creation_is_rejected(self):
-        fixture, missing = self.manual_fixture()
-        fixture.reject_activity = True
-        with self.assertRaises(AmityHTTPError):
-            fixture.activity(add_components=(missing,))
-        fixture.callbacks[-1]()
-        self.assertEqual([record["component_id"] for record in fixture.full["components"]], ["f" * 32])
-        self.assertEqual([row["name"] for row in fixture.rows], ["Existing activity"])
+    def test_added_component_leaves_nothing_when_its_activity_is_rejected(self):
+        for failure, error in (("lose_add_reply", OSError), ("reject_activity", AmityHTTPError)):
+            with self.subTest(failure=failure):
+                fixture, missing = self.manual_fixture()
+                before = deepcopy(fixture.full)
+                setattr(fixture, failure, True)
+                with self.assertRaises(error):
+                    fixture.activity(add_components=(missing,))
+                fixture.callbacks[-1]()
+                self.assertEqual(fixture.full, before)
 
-    def test_lost_add_reply_recovers_exact_operation_before_pruning_component(self):
-        fixture, missing = self.manual_fixture()
-        fixture.lose_add_reply = True
-        with self.assertRaises(OSError):
-            fixture.activity(add_components=(missing,))
-        fixture.callbacks[-1]()
-        self.assertTrue(any(path.startswith("/api/operations/") and data is None for path, data in fixture.calls))
-        self.assertEqual([record["component_id"] for record in fixture.full["components"]], ["f" * 32])
+    def test_added_component_must_be_the_requested_one_and_save_nothing(self):
+        changes = {"value": lambda f, choice: choice.update(value=f.selectors[f.tv.name]),
+                   "owner": lambda f, choice: choice["qualified_name"].update(octopus_id="e" * 32),
+                   "role": lambda f, choice: choice.update(roles=["audio"]),
+                   "saved": lambda f, choice: f.bump()}
+        for case, change in changes.items():
+            with self.subTest(case=case):
+                fixture, missing = self.manual_fixture()
+                fixture.change_choice = lambda choice: change(fixture, choice)
+                with self.assertRaisesRegex(AssertionError, "changed the saved" if case == "saved" else "differs from"):
+                    fixture.activity(add_components=(missing,))
+                self.assertFalse(any(path == "/api/activity-editor" and data for path, data in fixture.calls))
 
     def test_manual_component_requires_the_same_physical_owner_and_wire_witness(self):
         fixture, missing = self.manual_fixture()
@@ -398,7 +378,7 @@ class ActivityTests(unittest.TestCase):
 
     def test_create_start_standby_and_remove_preserve_original_state(self):
         f = self.fixture
-        original_rows = deepcopy(f.rows)
+        original_rows, original = deepcopy(f.rows), deepcopy(f.full)
         with f.activity() as activity:
             self.assertEqual(f.rows[:-1], original_rows)
             started = activity.start()
@@ -410,18 +390,10 @@ class ActivityTests(unittest.TestCase):
             before = f.polls
             activity.standby()
             self.assertGreaterEqual(f.polls - before, 3)
-            backup = deepcopy(f.full)
         self.assertEqual(f.rows, original_rows)
-        self.assertEqual([record["component_id"] for record in f.full["components"]], ["f" * 32])
+        self.assertEqual({**f.full, "config_revision": original["config_revision"]}, original)
         self.assertEqual(len([call for call in f.calls if call[0].endswith("/activity")]), 2)
-        # Equipment is pruned by restoring the UI backup without only those records.
-        self.assertEqual(len(f.restores), 1)
-        restored = f.restores[0]["configuration"]
-        backup["activities"] = restored["activities"]
-        backup["config_revision"] = restored["config_revision"]
-        backup["components"] = [record for record in backup["components"] if record["component_id"] == "f" * 32]
-        self.assertEqual(restored, backup)
-        self.assertEqual(f.restores[0]["expected_boot_id"], f.source.system["boot_id"])
+        self.assertFalse(f.restores)
         self.assertFalse(any(path == "/api/config" and data is not None for path, data in f.calls))
         calls = len(f.calls)
         f.callbacks[0]()
@@ -440,10 +412,9 @@ class ActivityTests(unittest.TestCase):
         f.reject_create = True
         with self.assertRaises(AmityHTTPError):
             f.activity()
-        rows, components = deepcopy(f.rows), deepcopy(f.full["components"])
+        rows = deepcopy(f.rows)
         f.callbacks[0]()
         self.assertEqual(f.rows, rows)
-        self.assertEqual(f.full["components"], components)
 
     def test_lost_create_reply_recovers_original_operation_before_cleanup(self):
         f = self.fixture
@@ -463,17 +434,6 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual(len(f.rows), 1)
         self.assertIsNone(f.current)
 
-    def test_cleanup_preserves_new_equipment_reused_by_another_activity(self):
-        f = self.fixture
-        activity = f.activity()
-        identity = f.selectors[f.player.name].removeprefix("component:")
-        f.rows[0]["source"] = "component:" + identity
-        f.sync_full()
-        activity.close()
-        activity.close()  # The bed callback revisits retained fixture equipment.
-        self.assertEqual([record["component_id"] for record in f.full["components"]], ["f" * 32, identity])
-        self.assertEqual(activity.retained_equipment, [identity])
-
     def test_rejected_start_does_not_require_a_nonexistent_operation_for_cleanup(self):
         f = self.fixture
         activity = f.activity()
@@ -483,15 +443,6 @@ class ActivityTests(unittest.TestCase):
         activity.close()
         self.assertEqual(len(f.rows), 1)
         self.assertFalse(any(path.startswith("/api/operations/") for path, _ in f.calls))
-
-    def test_cleanup_preserves_concurrently_edited_fixture_equipment(self):
-        f = self.fixture
-        activity = f.activity()
-        record = next(record for record in f.full["components"] if record["label"] == f.tv.name)
-        record["label"] = "User changed label"
-        activity.close()
-        activity.close()
-        self.assertEqual([record["label"] for record in f.full["components"]], ["Preexisting equipment", "User changed label"])
 
     def test_unrelated_playback_blocks_cleanup_writes_and_standby(self):
         f = self.fixture
@@ -607,26 +558,24 @@ class ActivityTests(unittest.TestCase):
 
     def test_switch_with_non_cec_source_uses_nested_ui_selection_and_owned_cleanup(self):
         f = self.fixture
-        native_switch = f.selectors[f.avr.name]
+        switch = f.selectors[f.avr.name]
         original_rows = deepcopy(f.rows)
         with f.activity(source=None, switch_device=f.avr, switch_input=3) as activity:
             create = next(data for path, data in f.calls if path == "/api/activity-editor" and data)
             submitted = create["activities"][-1]
             self.assertEqual(submitted["source"], "")
-            self.assertEqual(submitted["switch"], {"device": native_switch, "input": 3})
+            self.assertEqual(submitted["switch"], {"device": switch, "input": 3})
             self.assertNotIn("switch_device", submitted)
             self.assertNotIn("switch_input", submitted)
             persisted = f.rows[-1]
             self.assertEqual(persisted["switch"], {"device": f.selectors[f.avr.name], "input": 3})
             self.assertEqual(persisted["audio"], persisted["switch"]["device"])
             full = next(row for row in f.full["activities"] if row["activity_id"] == activity.activity_id)
-            self.assertEqual(full["switch_device"], persisted["switch"]["device"].removeprefix("component:"))
+            self.assertEqual(full["switch_device"], scan_fixture.saved_name(persisted["switch"]["device"]))
             self.assertEqual(full["switch_input"], 3)
             activity.start()
             self.assertIs(activity.assert_active(), activity)
         self.assertEqual(f.rows, original_rows)
-        self.assertEqual([record["component_id"] for record in f.full["components"]], ["f" * 32])
-        self.assertFalse(activity.retained_equipment)
 
     def test_switch_input_accepts_uint8_endpoints(self):
         for value in (0, 255):
@@ -693,31 +642,13 @@ class ActivityTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "equipment changed"):
             activity.start()
 
-    def test_switch_only_equipment_is_pruned_or_retained_if_reused(self):
-        for reused in (False, True):
-            with self.subTest(reused=reused):
-                f = Fixture()
-                activity = f.activity(source=None, audio=None, switch_device=f.avr, switch_input=3)
-                identity = f.selectors[f.avr.name].removeprefix("component:")
-                self.assertIn(identity, activity._new_equipment)
-                if reused:
-                    f.rows[0]["switch"] = {"device": "component:" + identity, "input": 7}
-                    f.sync_full()
-                activity.close()
-                expected = ["f" * 32, identity] if reused else ["f" * 32]
-                self.assertEqual([record["component_id"] for record in f.full["components"]], expected)
-                self.assertEqual(activity.retained_equipment, [identity] if reused else [])
-                if reused:
-                    self.assertEqual(f.rows[0]["switch"], {"device": "component:" + identity, "input": 7})
-
-    def test_lost_switch_creation_reply_recovers_and_removes_only_owned_equipment(self):
+    def test_lost_switch_creation_reply_recovers_and_removes_only_owned_activity(self):
         f = self.fixture
         f.lose_create_reply = True
         with self.assertRaises(OSError):
             f.activity(source=None, audio=None, switch_device=f.avr, switch_input=3)
         f.callbacks[0]()
         self.assertEqual([row["name"] for row in f.rows], ["Existing activity"])
-        self.assertEqual([record["component_id"] for record in f.full["components"]], ["f" * 32])
 
     def test_member_activity_uses_main_ui_and_carries_both_owner_boots(self):
         f = self.fixture
@@ -734,7 +665,6 @@ class ActivityTests(unittest.TestCase):
             stopped = activity.standby()
             self.assertEqual(stopped.owner_boots, started.owner_boots)
         self.assertEqual(f.rows, original)
-        self.assertEqual([r["component_id"] for r in f.full["components"]], ["f" * 32])
         self.assertEqual(len([r for r in f.dut.activity_operations if r["phase"] == "start"]), 1)
 
     def test_saved_member_activity_refreshes_future_actions_without_retagging_creation_or_old_actions(self):
@@ -807,11 +737,9 @@ class ActivityTests(unittest.TestCase):
         f = self.fixture
         f.add_member()
         with f.activity(display=f.tv, source=f.member_player, audio=f.member_avr) as activity:
-            records = {record["component_id"]: record for record in f.full["components"]}
             row = f.rows[-1]
             for role, owner in (("display", f.dut), ("source", f.member), ("audio", f.member)):
-                selector = records[row[role].removeprefix("component:")]["qualified_name"]
-                self.assertEqual(selector["octopus_id"], owner.identity.device_id)
+                self.assertEqual(scan_fixture.saved_name(row[role])["octopus_id"], owner.identity.device_id)
             activity.start()
             activity.assert_active()
 

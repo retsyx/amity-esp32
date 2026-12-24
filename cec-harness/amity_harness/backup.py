@@ -21,8 +21,8 @@ def _note(main, kind, **fields):
 def download_backup(main):
     """Return the file the page's Download button saves."""
     backup = main.request("/api/config")
-    if not isinstance(backup, dict) or not backup.get("activities") or not backup.get("components"):
-        raise AssertionError("The downloaded backup has no activities or equipment")
+    if not isinstance(backup, dict) or not backup.get("activities"):
+        raise AssertionError("The downloaded backup has no activities")
     return backup
 
 
@@ -54,8 +54,8 @@ class RestoredActivity(Activity):
 def restore_backup(main, backup, *originals):
     """Upload ``backup`` as the page does and return its activities.
 
-    The main must have no saved activities or equipment, so that everything it
-    lists afterwards came from the backup. A refusal is a failed assertion.
+    The main must have no saved activities, so that everything it lists
+    afterwards came from the backup. A refusal is a failed assertion.
     """
     restored = tuple(RestoredActivity(original) for original in originals)
     if not restored:
@@ -64,8 +64,8 @@ def restore_backup(main, backup, *originals):
     document, state = first._view()
     first._require_standby(state)
     saved = first._full_configuration(document)
-    if document["activities"] or saved["components"]:
-        raise ActivityConflict("Restore onto a main without saved activities or equipment")
+    if document["activities"]:
+        raise ActivityConflict("Restore onto a main without saved activities")
     payload = {"request_id": uuid4().hex,
                "expected_config_revision": document["expected_config_revision"],
                "expected_presentation_revision": document["expected_presentation_revision"],
@@ -139,8 +139,8 @@ class MainFactoryReset:
         after, saved = main.get_system(), main.request("/api/config")
         if after.get("boot_id") == before.get("boot_id"):
             raise AssertionError("The factory reset did not restart the main")
-        if saved.get("activities") != [] or saved.get("components") != []:
-            raise AssertionError("The factory reset kept saved activities or equipment")
+        if saved.get("activities") != []:
+            raise AssertionError("The factory reset kept saved activities")
         _note(main, "factory_reset", main_boot=after.get("boot_id"),
               checks=[{"same_board": after.get("octopus_id") == before.get("octopus_id"),
                        "same_group": after.get("consortium_id") == before.get("consortium_id")}])

@@ -15,6 +15,7 @@ from amity_harness.activity import ActivityAction
 from amity_harness.split_theater import LookupNameGate
 from amity_harness.testbed import _CONTROL_OBSERVATION_FIELDS
 from test_activity import distributed_activity_fixture
+from test_scan_assertions import selector
 from unit_tests.virtual_time import use_virtual_time
 
 
@@ -114,19 +115,13 @@ class LookupNameGateTests(unittest.TestCase):
                 self.assertIsNone(f.source.hooks.before_tx)
                 self.assertNotIn(gate._observe, f.source._wire_observers)
 
-    def test_saved_source_selector_joins_the_gate_only_for_its_owner(self):
+    def test_source_selector_names_the_gate_only_for_its_owner(self):
         f = GateFixture()
-        observed = next(row["qualified_name"] for row in f.f.source.system["observations"]
-                        if row["qualified_name"]["osd_name"] == f.source.name
-                        and row["qualified_name"]["octopus_id"] == f.source.dut.identity.device_id)
-        saved = {key: value for key, value in observed.items() if key != "consortium_id"}
-        f.f.full["components"] += [
-            {"component_id": "1" * 32, "label": "Saved source", "kind": "source", "qualified_name": saved},
-            {"component_id": "2" * 32, "label": "Other owner source", "kind": "source",
-             "qualified_name": {**saved, "octopus_id": f.f.member.identity.device_id}}]
         with f.gate as gate:
-            self.assertIn("component:" + "1" * 32, gate._selectors)
-            self.assertNotIn("component:" + "2" * 32, gate._selectors)
+            name = {"octopus_id": f.source.dut.identity.device_id, "tentacle_id": f.source.tentacle,
+                    "side": f.source.direction, "osd_name": f.source.name}
+            self.assertEqual(gate._selector, selector(name))
+            self.assertNotEqual(gate._selector, selector({**name, "octopus_id": f.f.member.identity.device_id}))
 
     def test_progress_accepts_b_before_or_after_a_queries_on_either_owner(self):
         for member in (False, True):
@@ -180,7 +175,7 @@ class LookupNameGateTests(unittest.TestCase):
                     elif change == "finished":
                         f.status["discovering"] = False
                     elif change == "name":
-                        f.status["devices"].append({"name": next(iter(gate._selectors))})
+                        f.status["devices"].append({"name": gate._selector})
                     else:
                         f.f.source.system["membership"]["peers"][0]["boot_id"] = "e" * 32
                     with self.assertRaises(AssertionError):

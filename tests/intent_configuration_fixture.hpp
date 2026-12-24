@@ -17,18 +17,13 @@ struct Memory:ConfigBackend{
 };
 inline auto random_source(){static uint64_t seed=1000;seed+=1000;return [counter=seed](uint8_t* data,size_t size)mutable{std::fill(data,data+size,0);++counter;for(size_t n=0;n<std::min<size_t>(size,8);++n)data[size-1-n]=uint8_t(counter>>(n*8));return true;};}
 inline Configuration empty_configuration(){Configuration c;c.consortium_id=id<model::ConsortiumId>(1);c.controller_octopus_id=id<model::OctopusId>(2);c.octopuses.push_back({*c.controller_octopus_id,1});return c;}
-// Construct current saved records directly; no old-format import seam is used.
-inline model::ComponentId fixture_equipment(Configuration& c, const std::string& name,
-    const std::string& kind, model::Side side) {
-    for (const auto& component : c.components)
-        if (component.record.qualified_name ==
-            model::QualifiedDeviceName{{c.consortium_id, *c.controller_octopus_id, 0, side}, name})
-            return component.record.component_id;
-    ConfiguredComponent component;
-    component.record.component_id = *model::ComponentId::generate(random_source());
-    component.record.label = name; component.kind = kind;
-    component.record.qualified_name = model::QualifiedDeviceName{{c.consortium_id, *c.controller_octopus_id, 0, side}, name};
-    c.components.push_back(component); return component.record.component_id;
+// Equipment on the main's first adapter. Only activities save it.
+inline model::QualifiedDeviceName fixture_equipment(const Configuration& c, const std::string& name, model::Side side) {
+    return {{c.consortium_id, *c.controller_octopus_id, 0, side}, name};
+}
+// Change a device's name or connection in every activity that uses it.
+template<class F> void fixture_move(Configuration& c, const model::QualifiedDeviceName device, F change) {
+    for (auto& activity : c.activities) for (auto* name : activity.equipment()) if (*name == device) change(**name);
 }
 inline void fixture_activity(Configuration& c, ConfiguredActivity activity) {
     activity.activity_id = *model::ActivityId::generate(random_source());
@@ -39,15 +34,15 @@ inline void fixture_activity(Configuration& c, ConfiguredActivity activity) {
 inline Configuration direct_configuration() {
     auto c = empty_configuration(); ConfiguredActivity activity;
     activity.label = "Watch";
-    activity.source = fixture_equipment(c, "Source", "source", model::Side::back);
-    activity.display = activity.audio = fixture_equipment(c, "TV", "display", model::Side::front);
+    activity.source = fixture_equipment(c, "Source", model::Side::back);
+    activity.display = activity.audio = fixture_equipment(c, "TV", model::Side::front);
     fixture_activity(c, activity); return c;
 }
 inline Configuration switch_configuration(Configuration c, const std::string& label = "Console") {
     ConfiguredActivity activity; activity.label = label;
-    activity.source = fixture_equipment(c, "Wii", "source", model::Side::back);
-    activity.display = fixture_equipment(c, "TV", "display", model::Side::front);
-    activity.audio = activity.switch_device = fixture_equipment(c, "AVR", "receiver", model::Side::back);
+    activity.source = fixture_equipment(c, "Wii", model::Side::back);
+    activity.display = fixture_equipment(c, "TV", model::Side::front);
+    activity.audio = activity.switch_device = fixture_equipment(c, "AVR", model::Side::back);
     activity.switch_input = 6; fixture_activity(c, activity); return c;
 }
 inline void commit(ConfigurationStore& store,Configuration c,RevisionPair expected,Configuration& out){std::string error;assert(store.stage(std::move(c),expected,error)==ConfigResult::ok);ConfigurationSnapshot snapshot;assert(store.commit(snapshot,error)==ConfigResult::ok);out=snapshot->configuration;}
@@ -55,7 +50,7 @@ inline void commit(ConfigurationStore& store,Configuration c,RevisionPair expect
 // Publish a configuration exactly as saved, through the store's boot recovery.
 inline ConfigurationSnapshot saved_snapshot(const Configuration& c){
     const auto payload=serialize_configuration(c);
-    const auto record="AMITY4\n"+c.consortium_id.str()+"\n"+std::to_string(c.config_revision)+"\n"+std::to_string(c.presentation_revision)+"\n"+
+    const auto record="AMITY5\n"+c.consortium_id.str()+"\n"+std::to_string(c.config_revision)+"\n"+std::to_string(c.presentation_revision)+"\n"+
         std::to_string(payload.size())+"\n"+sha256_hex(payload)+"\n"+payload;
     Memory memory;memory.values["c0"]=record;memory.values["cm0"]="2:1:0:"+sha256_hex(record);
     ConfigurationStore store(memory);ConfigurationSnapshot out;std::string error;

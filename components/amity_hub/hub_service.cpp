@@ -1105,7 +1105,7 @@ struct HubService::Impl : Adapter {
         }
         const auto value=[&](const std::optional<system::QualifiedDeviceName>& ref){
             if(!ref)return std::string{};
-            const auto key=ref->port.octopus_id.str()+":"+std::to_string(ref->port.tentacle_id)+":"+std::to_string(static_cast<unsigned>(ref->port.side))+":"+ref->osd_name;
+            const auto key=system::name_key(*ref);
             if(std::none_of(selectors.begin(),selectors.end(),[&](const auto& old){return old.value==key;}))selectors.push_back({key,*ref});
             return key;
         };

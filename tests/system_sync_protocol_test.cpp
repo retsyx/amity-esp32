@@ -481,7 +481,7 @@ void scans_and_saved_intent_without_peer_ack(){
     assert(main.remote_scans==expected);main.remote_scan_result=false;assert(amity::request_equipment_scan()==ESP_ERR_INVALID_STATE);
     main.local_input=false;const auto scans=main.local_scan_calls;assert(amity::request_equipment_scan()==ESP_ERR_INVALID_STATE&&main.local_scan_calls==scans);main.local_input=true;
     peers.clear();main.configuration.octopuses.push_back({id<s::OctopusId>(9),4});
-    const auto source=main.configuration.activities[0].source;for(auto& item:main.configuration.components)if(item.record.component_id==source)item.record.qualified_name->port.octopus_id=id<s::OctopusId>(9);
+    main.configuration.activities[0].source->port.octopus_id=id<s::OctopusId>(9);
     Configuration active;commit(*journal,main.configuration,{},active);main.configuration=active;
     auto candidate=active;candidate.activities[0].audio=candidate.activities[0].source;candidate.activities[0].label="Renamed";main.auto_apply=false;const auto began=now;const auto request=id<s::MessageId>(100);
     assert(amity::activate_distributed_configuration(candidate,active.revisions(),request)==ESP_OK&&now==began);
@@ -507,8 +507,7 @@ void scans_and_saved_intent_without_peer_ack(){
 }
 void saved_owner_capacity_does_not_shrink(){
     reset();auto main=control();main.configuration.octopuses.push_back({id<s::OctopusId>(9),4});
-    const auto source=main.configuration.activities[0].source;
-    for(auto& component:main.configuration.components)if(component.record.component_id==source){component.record.qualified_name->port.octopus_id=id<s::OctopusId>(9);component.record.qualified_name->port.tentacle_id=3;}
+    auto& source=main.configuration.activities[0].source->port;source.octopus_id=id<s::OctopusId>(9);source.tentacle_id=3;
     Configuration active;commit(*journal,main.configuration,{},active);main.configuration=active;
     assert(amity::start_configuration_synchronization(main)==ESP_OK);peers={remote(9,19,1,1)};
     const auto saved=serialize_configuration(main.configuration);const auto writes=memory.writes;
@@ -532,7 +531,7 @@ void added_owner_is_adopted_after_middle_removal(){
 void removal_commit_boundary(){
     reset();auto main=control();const auto removed=id<s::OctopusId>(9);
     main.configuration.octopuses.push_back({removed,1});
-    for(auto& component:main.configuration.components)if(component.record.component_id==main.configuration.activities.front().source)component.record.qualified_name->port.octopus_id=removed;
+    main.configuration.activities.front().source->port.octopus_id=removed;
     Configuration active;commit(*journal,main.configuration,{},active);main.configuration=active;
     assert(amity::start_configuration_synchronization(main)==ESP_OK);
     Configuration candidate;std::vector<s::ActivityId> affected;std::string error;assert(propose_octopus_removal(active,removed,candidate,affected,error));

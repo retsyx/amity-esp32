@@ -2,6 +2,7 @@
 #include "amity/system/discovery.hpp"
 #include "identity_journal.hpp"
 #include "esp_err.h"
+#include <array>
 #include <memory>
 
 namespace config_store {
@@ -11,15 +12,19 @@ struct RevisionPair {
     friend bool operator==(const RevisionPair& a, const RevisionPair& b) { return a.config_revision == b.config_revision && a.presentation_revision == b.presentation_revision; }
     friend bool operator!=(const RevisionPair& a, const RevisionPair& b) { return !(a == b); }
 };
-struct ConfiguredComponent {
-    model::Component record;
-    std::string kind; // source, display, receiver, switch, audio, placeholder
-};
+// An activity names its equipment itself. No other equipment is saved: what
+// else there is to choose from is what the Amities currently hear.
 struct ConfiguredActivity {
     model::ActivityId activity_id;
     std::string label;
-    std::optional<model::ComponentId> source, display, audio, switch_device;
+    std::optional<model::QualifiedDeviceName> source, display, audio, switch_device;
     uint8_t switch_input = 0;
+    std::array<const std::optional<model::QualifiedDeviceName>*, 4> equipment() const { return {&source, &display, &audio, &switch_device}; }
+    std::array<std::optional<model::QualifiedDeviceName>*, 4> equipment() { return {&source, &display, &audio, &switch_device}; }
+    bool uses(model::OctopusId owner) const {
+        for (const auto* name : equipment()) if (*name && (*name)->port.octopus_id == owner) return true;
+        return false;
+    }
 };
 // The number home apps know an activity by. A tombstone is a free slot that a
 // deleted activity used.
@@ -37,7 +42,6 @@ struct Configuration {
     model::ConsortiumId consortium_id;
     uint64_t config_revision = 1, presentation_revision = 1;
     std::vector<ConfiguredOctopus> octopuses;
-    std::vector<ConfiguredComponent> components;
     std::vector<ConfiguredActivity> activities;
     std::vector<ExternalSlot> external_slots;
     // Immutable first-setup controller; required in every saved configuration.
@@ -61,7 +65,7 @@ private:
     friend class ConfigurationStore;
 };
 // The current saved format is the only readable and writable format.
-constexpr unsigned current_configuration_version = 4;
+constexpr unsigned current_configuration_version = 5;
 // This board/112KiB NVS profile admits16KiB complete configuration payloads.
 constexpr size_t configuration_payload_limit = 16384;
 // The activity editor's limit; it also bounds activity_order.
@@ -87,13 +91,13 @@ struct ExternalInput {
 // The only source of home app input names and visibility, in slot order.
 std::vector<ExternalInput> external_inputs(const Configuration&);
 std::vector<model::ActivityId> ordered_activities(const Configuration&);
-// A running activity keeps its saved recipe and selected equipment targets.
+// A running activity keeps its saved recipe and selected equipment.
 // Presentation order and changes to other activities do not change that intent.
 bool retains_activity(const Configuration& previous,const Configuration& candidate,model::ActivityId);
 // Give each candidate activity its slot and free the slots of deleted ones. An
 // activity keeps its slot while it exists. Repeating this changes nothing.
 void reconcile_external_slots(const Configuration& previous, Configuration& candidate);
-// Explicit user removal deletes every recipe referring to this owner's saved
+// Explicit user removal deletes every activity that uses this owner's
 // equipment. Ordinary missing/offline equipment keeps its saved selections.
 bool propose_octopus_removal(const Configuration&, model::OctopusId,
     Configuration& candidate, std::vector<model::ActivityId>& affected, std::string& error);

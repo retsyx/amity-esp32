@@ -12,22 +12,29 @@ from playwright.sync_api import sync_playwright, expect
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = Path(os.environ.get('AMITY_UI_TEST_OUTPUT') or tempfile.mkdtemp(prefix='amity-components-ui-'))
 MAIN, MEMBER, GROUP, BOOT, ACTIVITY = (f'{n:032x}' for n in range(1, 6))
-TV, PLAYER, UNUSED = ('component:' + f'{n:032x}' for n in range(20, 23))
-fixture = dict(revision=1, owners=[dict(octopus_id=MAIN, name='amity-main', supported_tentacles=4)],
-               components=[], activities=[dict(activity_id=ACTIVITY, name='Watch', display=TV, source=PLAYER, audio='')],
-               posts=[], fail_add=False, fail_save=False, next_component=30, scans=1)
 
 
-def component(value, name, role, owner=MAIN, adapter=0, side='back'):
-    return dict(value=value, title=name, location='', roles=['display', 'audio'] if role == 'display' else ['audio', 'switch'] if role == 'audio' else [role],
+def component(name, roles, owner=MAIN, adapter=0, side='back'):
+    return dict(value=f'{owner}:{adapter}:{side}:{name}', title=name, location='', roles=roles,
                 qualified_name=dict(consortium_id=GROUP, octopus_id=owner, tentacle_id=adapter, side=side, osd_name=name))
 
 
-fixture['components'] = [component(TV, 'TV', 'display', side='front'), component(PLAYER, 'Player', 'source'), component(UNUSED, 'Unused player', 'source')]
+FOUND = [component('TV', ['display', 'audio'], side='front'), component('Player', ['source']), component('Unused player', ['source'])]
+TV, PLAYER, UNUSED = (choice['value'] for choice in FOUND)
+fixture = dict(revision=1, owners=[dict(octopus_id=MAIN, name='amity-main', supported_tentacles=4)],
+               found=FOUND, activities=[dict(activity_id=ACTIVITY, name='Watch', display=TV, source=PLAYER, audio='')],
+               posts=[], fail_add=False, fail_save=False, scans=1)
 
 
-def choices():
-    result = deepcopy(fixture['components'])
+def choices(*entered):
+    """What a scan found and what activities use, located as Amity locates them."""
+    result = deepcopy(fixture['found'])
+    for row in fixture['activities']:
+        for role in ('display', 'source', 'audio'):
+            if row[role] and not any(choice['value'] == row[role] for choice in result):
+                owner, adapter, side, name = row[role].split(':', 3)
+                result.append(component(name, [role], owner, int(adapter), side))
+    result += [choice for choice in deepcopy(entered) if not any(known['value'] == choice['value'] for known in result)]
     several = {item['qualified_name']['octopus_id'] for item in result if item['qualified_name']['tentacle_id']}
     for item in result:
         name = item['qualified_name']
@@ -58,10 +65,6 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        gate = fixture.get('editor_get_gate') if self.path == '/api/activity-editor' else None
-        if gate:
-            fixture['editor_get_started'].set()
-            assert gate.wait(10), 'The editor read must be released by the cancellation scenario'
         available = choices()
         status = dict(version='test', hostname='amity-main', ready=True, current_activity=-1, discovering=False,
                       discovery_generation=fixture['scans'], expected_config_revision=str(fixture['revision']), expected_presentation_revision='1',
@@ -72,8 +75,8 @@ class Handler(SimpleHTTPRequestHandler):
                                for c in available if c['value'] in (TV, PLAYER)])
         owners = fixture['owners']
         values = {'/api/setup': dict(required=False), '/api/activity-editor': editor(), '/api/activity-editor/status': status,
-                  '/api/config': dict(version=4, controller_octopus_id=MAIN, octopuses=[dict(octopus_id=o['octopus_id'], supported_tentacles=o['supported_tentacles']) for o in owners],
-                                      components=[], activities=[]),
+                  '/api/config': dict(version=5, controller_octopus_id=MAIN, octopuses=[dict(octopus_id=o['octopus_id'], supported_tentacles=o['supported_tentacles']) for o in owners],
+                                      activities=[]),
                   '/api/system': dict(octopus_id=MAIN, hostname='amity-main', named_devices=[dict(octopus_id=o['octopus_id'], hostname=o['name']) for o in owners],
                                       membership=dict(peers=[dict(octopus_id=o['octopus_id'], enrolled=True, ready=True) for o in owners if o['octopus_id'] != MAIN])),
                   '/api/remotes': dict(ready=True, max_remotes=2, remotes=[]), '/api/matter': dict(fabrics=[]), '/api/homekit': dict(available=False)}
@@ -86,23 +89,22 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == '/api/login':
             return self.reply(dict(token='component-fixture'))
         fixture['posts'].append((self.path, deepcopy(data)))
-        if self.path in ('/api/activity-editor/components', '/api/activity-editor'):
+        if self.path == '/api/activity-editor':
             assert data['expected_config_revision'] == str(fixture['revision'])
             assert data['expected_presentation_revision'] == '1'
             assert len(data['request_id']) == 32
         if self.path == '/api/activity-editor/components':
-            assert set(data) == {'request_id', 'expected_config_revision', 'expected_presentation_revision', 'octopus_id', 'tentacle_id', 'osd_name', 'side', 'role'}
+            assert set(data) == {'octopus_id', 'tentacle_id', 'osd_name', 'side', 'role'}
+            if fixture.get('add_gate'):
+                assert fixture['add_gate'].wait(10), 'The scenario must release the held answer'
             if fixture['fail_add']:
                 return self.reply(dict(error='Could not add component'), 500)
             owner = next(o for o in fixture['owners'] if o['octopus_id'] == data['octopus_id'])
             assert 0 <= data['tentacle_id'] < owner['supported_tentacles']
             assert data['side'] in ('front', 'back') and data['role'] in ('display', 'source', 'audio', 'switch')
             assert 1 <= len(data['osd_name'].encode()) <= 14 and all(32 <= ord(c) < 127 for c in data['osd_name'])
-            value = 'component:' + f'{fixture["next_component"]:032x}'
-            fixture['next_component'] += 1
-            fixture['components'].append(component(value, data['osd_name'], data['role'], data['octopus_id'], data['tentacle_id'], data['side']))
-            fixture['revision'] += 1
-            return self.reply(dict(operation_id=data['request_id'], stage='applied', saved=True))
+            entered = component(data['osd_name'], [data['role']], data['octopus_id'], data['tentacle_id'], data['side'])
+            return self.reply(next(choice for choice in choices(entered) if choice['value'] == entered['value']))
         if self.path == '/api/activity-editor/discover':
             fixture['scans'] += 1
             return self.reply(dict(operation_id=data['request_id'], stage='applied'))
@@ -113,7 +115,10 @@ class Handler(SimpleHTTPRequestHandler):
             for i, row in enumerate(fixture['activities']):
                 row.setdefault('activity_id', f'{100 + i:032x}')
                 for role in ('display', 'source', 'audio'):
-                    assert not row[role] or any(c['value'] == row[role] and role in c['roles'] for c in fixture['components'])
+                    if row[role]:
+                        owner, adapter, side, name = row[role].split(':', 3)
+                        assert any(o['octopus_id'] == owner and int(adapter) < o['supported_tentacles'] for o in fixture['owners'])
+                        assert side in ('front', 'back') and name
             fixture['revision'] += 1
             return self.reply(dict(operation_id=data['request_id'], stage='applied', saved=True))
         return self.reply(dict(error='Unexpected mutation'), 404)
@@ -142,6 +147,8 @@ def main():
                 page.locator('#password').press('Enter')
                 expect(page.locator('#admin')).to_be_visible()
                 page.wait_for_function('() => !polling')
+
+                options = lambda: page.locator('#sourceDeviceNames option').evaluate_all('(nodes) => nodes.map(n => n.value)')
 
                 def source():
                     return page.locator('#activityFields [data-device-role=source]')
@@ -178,44 +185,31 @@ def main():
                 page.evaluate('() => refresh()')
                 source().press('Enter')
                 expect(source()).to_have_value('Unused player')
-                passed('known and unused saved components stay selectable by mouse and keyboard through polling')
+                passed('found equipment stays selectable by mouse and keyboard through polling, also when no activity uses it')
 
-                # Hold the real editor read so cancellation happens while the
-                # exported add operation is waiting, then await that operation
-                # itself rather than guessing when its continuation has run.
-                page.evaluate('''() => {
-                    window.componentAddOriginal = window.amityInterface.addComponent;
-                    window.componentAddCompletions = 0;
-                    window.amityInterface.addComponent = async (...args) => {
-                        try { return await window.componentAddOriginal(...args); }
-                        finally { window.componentAddCompletions++; }
-                    };
-                }''')
-                gate = Event()
-                fixture.update(editor_get_gate=gate, editor_get_started=Event())
-                posts_before = len(fixture['posts'])
-                activity_count = len(fixture['activities'])
+                # The session ends while Amity still has to answer.
+                d = add_dialog('LateBox')
+                fixture['add_gate'] = Event()
                 try:
-                    page.locator('#activityFields input').first.fill('Cancelled parent')
-                    source().fill('CancelledLoad')
-                    with page.expect_request(lambda request: request.method == 'GET' and request.url.endswith('/api/activity-editor')):
-                        page.locator('.device-options:visible').get_by_role('option', name='Add component…', exact=True).click()
-                    assert fixture['editor_get_started'].wait(5), 'The component editor lookup must reach the HTTP fixture'
-                    page.locator('#cancelActivity').click()
-                    expect(page.locator('#activityEditor')).to_be_hidden()
-                    gate.set()
-                    page.wait_for_function('() => window.componentAddCompletions === 1')
+                    with page.expect_request(lambda request: request.url.endswith('/api/activity-editor/components')):
+                        d.get_by_role('button', name='Add', exact=True).click()
+                    page.evaluate('() => window.amityInterface.close()')
+                    with page.expect_response(lambda response: response.url.endswith('/api/activity-editor/components')):
+                        fixture['add_gate'].set()
                 finally:
-                    gate.set()
-                    fixture['editor_get_gate'] = None
-                expect(page.locator('#componentEditor')).to_be_hidden()
-                expect(page.locator('#activityEditor')).to_be_hidden()
-                assert len(fixture['posts']) == posts_before and len(fixture['activities']) == activity_count
-                page.evaluate('() => { window.amityInterface.addComponent = window.componentAddOriginal; }')
+                    fixture['add_gate'].set()
+                    fixture['add_gate'] = None
+                expect(page.locator('#componentEditor')).to_have_count(0)
+                expect(source()).to_have_value('LateBox')
+                page.evaluate('async () => { await readActivities(); renderDeviceNames(); }')
+                assert 'LateBox' not in options() and 'Player' in options(), options()
+                page.reload()
+                expect(page.locator('#admin')).to_be_visible()
+                page.wait_for_function('() => !polling')
                 page.locator('#addActivity').click()
                 expect(page.locator('#activityFields input').first).to_have_value('New activity')
                 expect(source()).to_have_value('')
-                passed('cancelling the parent during the initial component lookup prevents a late child dialog and leaves a fresh next draft')
+                passed('an answer that arrives after the session ended adds no equipment')
 
                 d = add_dialog('OfflineBox', 'equipment-dropdown')
                 expect(d.locator('#componentOwner')).to_be_hidden()
@@ -256,6 +250,7 @@ def main():
                 cancel_component(d)
                 passed('component backdrop cancels only the top dialog without saving; dialog padding and inside-to-outside drags preserve the draft')
 
+                before_add = (fixture['revision'], deepcopy(fixture['activities']))
                 d = add_dialog('OfflineBox')
                 fixture['fail_add'] = True
                 d.get_by_role('button', name='Add', exact=True).click()
@@ -266,20 +261,38 @@ def main():
                 d.get_by_role('button', name='Add', exact=True).click()
                 expect(d).to_be_hidden()
                 expect(source()).to_have_value('OfflineBox')
-                assert len(fixture['components']) == 4 and fixture['components'][-1]['title'] == 'OfflineBox'
-                assert fixture['activities'][0]['source'] == PLAYER
+                page.wait_for_function('() => !polling')
+                page.evaluate('() => refresh()')
+                expect(source()).to_have_value('OfflineBox')
+                assert 'OfflineBox' in options()
                 page.locator('#cancelActivity').click()
+                assert 'OfflineBox' in options()
+                assert (fixture['revision'], fixture['activities']) == before_add
                 page.reload()
                 expect(page.locator('#admin')).to_be_visible()
                 page.wait_for_function('() => !polling')
-                assert 'OfflineBox' in page.locator('#sourceDeviceNames option').evaluate_all('(nodes) => nodes.map(n => n.value)')
+                assert 'OfflineBox' not in options()
+                passed('failed add retains edits; added equipment is offered on this page through polling, and is gone after a reload because no activity was saved with it')
+
+                page.locator('#addActivity').click()
+                page.locator('#activityFields input').first.fill('Local box')
+                d = add_dialog('OfflineBox')
+                d.get_by_role('button', name='Add', exact=True).click()
+                expect(d).to_be_hidden()
+                page.locator('#activityForm').get_by_role('button', name='Add', exact=True).click()
+                page.locator('#saveActivities').click()
+                expect(page.locator('#saveActivities')).to_be_hidden()
+                assert fixture['activities'][-1]['source'] == f'{MAIN}:0:back:OfflineBox'
+                page.reload()
+                expect(page.locator('#admin')).to_be_visible()
+                page.wait_for_function('() => !polling')
+                assert 'OfflineBox' in options()
                 assert not any(path.endswith('/discover') for path, _ in fixture['posts'])
-                passed('failed add retains edits; successful add persists without activity save, observation, or scan and survives reload')
+                passed('saving an activity with added equipment keeps it on offer after a reload, without a scan or the equipment being found')
 
                 page.locator('#addActivity').click()
                 page.locator('#activityFields input').first.fill('Offline activity')
                 page.locator('#activityFields [data-device-role=display]').fill('TV')
-                source().fill('OfflineBox')
                 d = add_dialog('RemoteBox')
                 fixture['owners'].append(dict(octopus_id=MEMBER, name='amity-bedroom', supported_tentacles=4))
                 page.wait_for_function('() => !polling')
@@ -310,23 +323,19 @@ def main():
                 expect(d).to_be_hidden()
                 expect(source()).to_have_value('RemoteBox · amity-bedroom · Adapter 3')
                 capture('activity-owning-amity')
-                created = fixture['components'][-1]
-                assert created['qualified_name'] == dict(consortium_id=GROUP, octopus_id=MEMBER, tentacle_id=2, side='back', osd_name='RemoteBox')
-                passed('manual remote component retains exact owning Amity, zero-based adapter and OSD while the UI uses friendly names')
-
                 page.locator('#activityForm').get_by_role('button', name='Add', exact=True).click()
                 page.locator('#saveActivities').click()
                 expect(page.locator('#saveActivities')).to_be_hidden()
-                assert fixture['activities'][-1]['source'] == created['value']
+                assert fixture['activities'][-1]['source'] == f'{MEMBER}:2:back:RemoteBox'
                 page.reload()
                 expect(page.locator('#admin')).to_be_visible()
                 page.wait_for_function('() => !polling')
                 page.locator('#activityList article').last.get_by_role('button', name='Edit', exact=True).click()
                 expect(page.locator('#activityForm button[type=submit]')).to_have_text('OK')
                 expect(source()).to_have_value('RemoteBox · amity-bedroom · Adapter 3')
-                assert 'OfflineBox · amity-main' in page.locator('#sourceDeviceNames option').evaluate_all('(nodes) => nodes.map(n => n.value)')
+                assert 'OfflineBox · amity-main' in options()
                 assert not any(path.endswith('/discover') for path, _ in fixture['posts'])
-                passed('manual choices save exact component references and both previous and new equipment display their owning Amity after membership changes')
+                passed('an activity saves the owning Amity, zero-based adapter, side and OSD name of equipment added by hand, and equipment of every activity shows its Amity after membership changes')
 
                 d = add_dialog('RemoteBox')
                 d.locator('#componentOwner').select_option(MEMBER)
@@ -335,19 +344,16 @@ def main():
                 d.get_by_role('button', name='Add', exact=True).click()
                 expect(d).to_be_hidden()
                 expect(source()).to_have_value('RemoteBox · amity-bedroom · Adapter 3 · Display')
-                opposite = fixture['components'][-1]
-                assert opposite['qualified_name']['side'] == 'front' and opposite['value'] != created['value']
+                assert 'RemoteBox · amity-bedroom · Adapter 3 · Source' in options()
                 page.locator('#activityForm').get_by_role('button', name='OK', exact=True).click()
                 page.locator('#saveActivities').click()
                 expect(page.locator('#saveActivities')).to_be_hidden()
-                assert fixture['activities'][-1]['source'] == opposite['value']
-                assert any(value.endswith(' · Source') for value in page.locator('#sourceDeviceNames option').evaluate_all('(nodes) => nodes.map(n => n.value)'))
+                assert fixture['activities'][-1]['source'] == f'{MEMBER}:2:front:RemoteBox'
                 passed('equal OSD names on opposing HDMI connections display distinct friendly locations and save the intended component')
 
                 # Equipment found on another adapter names the adapter in every
                 # label of that Amity at once, and only of that Amity.
                 devices = page.locator('#deviceList .device-location')
-                options = lambda: page.locator('#sourceDeviceNames option').evaluate_all('(nodes) => nodes.map(n => n.value)')
                 page.locator('#discover').click()
                 expect(devices).to_have_text(['amity-main', 'amity-main'])
                 page.locator('#addActivity').click()
@@ -355,8 +361,8 @@ def main():
                 page.locator('#activityFields input').first.fill('Two adapters')
                 display.fill('TV · amity-main')
                 source().fill('Player · amity-main')
-                found = component('native:' + 'a' * 64, 'Console', 'source', adapter=1)
-                fixture['components'].append(found)
+                found = component('Console', ['source'], adapter=1)
+                fixture['found'].append(found)
                 page.wait_for_function('() => !polling')
                 page.evaluate('() => refresh()')
                 expect(display).to_have_value('TV · amity-main · Adapter 1')
@@ -365,13 +371,13 @@ def main():
                 labels = options()
                 assert 'Console · amity-main · Adapter 2' in labels and 'OfflineBox · amity-main · Adapter 1' in labels, labels
                 assert all(' · Adapter ' in label for label in labels), labels
-                fixture['components'].remove(found)
+                fixture['found'].remove(found)
                 page.wait_for_function('() => !polling')
                 page.evaluate('() => refresh()')
                 expect(display).to_have_value('TV · amity-main')
                 expect(source()).to_have_value('Player · amity-main')
                 expect(devices).to_have_text(['amity-main', 'amity-main'])
-                fixture['components'].append(found)
+                fixture['found'].append(found)
                 page.wait_for_function('() => !polling')
                 page.evaluate('() => refresh()')
                 expect(source()).to_have_value('Player · amity-main · Adapter 1')

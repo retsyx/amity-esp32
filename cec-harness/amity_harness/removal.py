@@ -6,13 +6,10 @@ import json
 import time
 from uuid import uuid4
 
-from .discovery import _identifier, _saved_owner
+from .discovery import ROLES, _identifier, _saved_names, _selector
 from .dut import AmityHTTPError
 from .membership import MembershipConflict
 from .trace import event
-
-
-ROLES = ("source", "display", "audio", "switch_device")
 
 
 def _digest(value):
@@ -24,11 +21,10 @@ def _without_revisions(config):
             if key not in ("config_revision", "presentation_revision")}
 
 
-def _projection(config, owner, equipment, affected):
+def _projection(config, owner, affected):
     """Exact saved-data effect promised by the existing Remove dialog."""
     result = deepcopy(config)
     result["octopuses"] = [row for row in result["octopuses"] if row["octopus_id"] != owner]
-    result["components"] = [row for row in result["components"] if row["component_id"] not in equipment]
     result["activities"] = [row for row in result["activities"] if row["activity_id"] not in affected]
     if "activity_order" in result:
         result["activity_order"] = [identity for identity in result["activity_order"] if identity not in affected]
@@ -73,7 +69,7 @@ class MembershipContinuity:
         config = self.member._request("/api/config", deadline=time.monotonic() + self.member.timeout)
         if (not isinstance(config, dict) or config.get("controller_octopus_id") != self.main.identity.device_id
                 or config.get("consortium_id") != self.member.group
-                or any(not isinstance(config.get(key), list) for key in ("octopuses", "components", "activities"))
+                or any(not isinstance(config.get(key), list) for key in ("octopuses", "activities"))
                 or system.get("configuration_pending") is not False
                 or system.get("applied_config_revision") != config.get("config_revision")
                 or system.get("applied_presentation_revision") != config.get("presentation_revision")):
@@ -84,16 +80,14 @@ class MembershipContinuity:
                 or peer.get("enrolled") is not True or peer.get("ready") is not True):
             raise AssertionError("The surviving Amity changed identity, boot, name or readiness")
         owners = [row for row in config["octopuses"] if row.get("octopus_id") == self.member.device_id]
-        equipment = [row for row in config["components"]
-                     if _saved_owner(config, row) == self.member.device_id]
-        identities = {row["component_id"] for row in equipment}
         activities = [row for row in config["activities"]
                       if row.get("activity_id") in {activity.activity_id for activity in self.activities}]
-        if (len(owners) != 1 or not equipment or len(activities) != len(self.activities)
-                or any(row.get(role) not in identities for row in activities for role in ("source", "display", "audio"))):
+        if (len(owners) != 1 or len(activities) != len(self.activities)
+                or any(names[role] is None or names[role]["octopus_id"] != self.member.device_id
+                       for names in (_saved_names(config, row) for row in activities)
+                       for role in ("source", "display", "audio"))):
             raise AssertionError("The surviving owner's saved equipment or activity identities are missing")
-        saved = {"owner": owners[0], "equipment": sorted(equipment, key=lambda row: row["component_id"]),
-                 "activities": sorted(activities, key=lambda row: row["activity_id"])}
+        saved = {"owner": owners[0], "activities": sorted(activities, key=lambda row: row["activity_id"])}
         return deepcopy(saved), system, config
 
     def assert_preserved(self, *members, removed=()):
@@ -111,13 +105,12 @@ class MembershipContinuity:
         if (any(row.get("octopus_id") in removed_ids for row in system.get("named_devices", []))
                 or any(row.get(field, {}).get("octopus_id") in removed_ids
                        for row in system.get("observations", []) for field in ("qualified_name", "runtime_address"))
-                or any(_saved_owner(config, row) in removed_ids for row in config["components"])):
+                or self.member._affected_activities(config, removed_ids)):
             raise AssertionError("Removed owner names, equipment selectors or observations returned")
         proof = {"kind": "membership_continuity", "survivor": self.member.device_id,
                  "main_boot": self.member.boot, "survivor_boot": self.member.member_boot,
                  "members": sorted(expected), "removed": sorted(removed_ids),
                  "activity_ids": [row["activity_id"] for row in saved["activities"]],
-                 "component_ids": [row["component_id"] for row in saved["equipment"]],
                  "saved_sha256": _digest(saved), "preserved": True, "removed_inventory_absent": True}
         if not hasattr(self.bed, "control_observations"):
             self.bed.control_observations = []
@@ -131,7 +124,7 @@ class RemovalReview:
     """One review, one confirmation, and exact cascade/preservation evidence.
 
     Normal member cleanup stays conservative. This explicit operation admits
-    only unchanged registered fixture rows and their own equipment records.
+    only unchanged registered fixture rows.
     """
 
     def __init__(self, member, activities, *, preserve=()):
@@ -155,7 +148,7 @@ class RemovalReview:
         self.deadline = time.monotonic() + member.timeout
         member._record("review_removal", request_id=self.request_id)
         self.before = self._snapshot()
-        self.equipment, self.affected, self.roles = self._owned_rows(self.before)
+        self.affected, self.roles = self._owned_rows(self.before)
         self._payload = {"request_id": self.request_id, "octopus_id": member.device_id, "confirm": True,
                         "expected_membership_revision": self.before["system"]["membership"]["membership_revision"],
                         "expected_target_boot_id": member.member_boot,
@@ -208,7 +201,7 @@ class RemovalReview:
         if (not isinstance(config, dict) or config.get("controller_octopus_id") != self.main.identity.device_id
                 or config.get("consortium_id") != self.member.group
                 or any(not isinstance(config.get(key), list)
-                       for key in ("octopuses", "components", "activities", "external_slots"))
+                       for key in ("octopuses", "activities", "external_slots"))
                 or editor.get("expected_config_revision") != config.get("config_revision")
                 or editor.get("expected_presentation_revision") != config.get("presentation_revision")
                 or state.get("expected_config_revision") != config.get("config_revision")
@@ -247,8 +240,7 @@ class RemovalReview:
 
     def _owned_rows(self, snapshot):
         config, editor = snapshot["config"], snapshot["editor"]
-        allowed = set()
-        created_equipment = {}
+        allowed, owned = set(), {role: set() for role in ROLES}
         for activity in self.activities:
             if (activity not in getattr(self.bed, "_activities", ()) or activity._testbed is not self.bed
                     or activity.dut is not self.main
@@ -261,29 +253,24 @@ class RemovalReview:
             full = [row for row in config["activities"] if row.get("activity_id") == activity.activity_id]
             if len(full) != 1 or full[0].get("label") != rows[0].get("name"):
                 raise MembershipConflict("A reviewed fixture activity is missing or ambiguous")
-            for role in ROLES:
+            names = _saved_names(config, full[0])
+            for role, name in names.items():
                 selected = rows[0].get("switch", {}).get("device", "") if role == "switch_device" and rows[0].get("switch") else rows[0].get(role, "")
-                expected = selected.removeprefix("component:") if isinstance(selected, str) and selected else None
-                if full[0].get(role) != expected:
+                if selected != ("" if name is None else _selector(name)):
                     raise MembershipConflict("A reviewed fixture equipment selection changed")
+                if name is not None and name["octopus_id"] == self.member.device_id:
+                    owned[role].add(activity.activity_id)
             if full[0].get("switch_input", 0) != (rows[0].get("switch") or {}).get("input", 0):
                 raise MembershipConflict("A reviewed fixture switch input changed")
             allowed.add(activity.activity_id)
-            created_equipment.update(getattr(activity, "_new_equipment", {}))
-        owned = self.member._owned_components(config, {self.member.device_id})
-        created = {identity: row for identity, row in created_equipment.items()
-                   if _saved_owner(config, row) == self.member.device_id}
-        if not owned or owned != set(created) or any(row != created[row["component_id"]]
-                for row in config["components"] if row.get("component_id") in owned):
-            raise MembershipConflict("Removal would delete equipment not owned unchanged by these fixtures")
         affected = self.member._affected_activities(config, {self.member.device_id})
         if len(affected) != len(set(affected)) or set(affected) != allowed:
             raise MembershipConflict("Removal would delete an unreviewed activity or miss a fixture activity")
-        roles = {role: [row["activity_id"] for row in config["activities"] if row["activity_id"] in allowed
-                        and row.get(role) in owned] for role in ROLES}
+        roles = {role: [row["activity_id"] for row in config["activities"] if row["activity_id"] in identities]
+                 for role, identities in owned.items()}
         if any(not identities for identities in roles.values()):
             raise MembershipConflict("Cascade fixtures must cover source, display, audio and switch independently")
-        return owned, affected, roles
+        return affected, roles
 
     def _consume(self):
         if self._used:
@@ -356,7 +343,7 @@ class RemovalReview:
                                                      deadline=self.deadline, record=record)
             record["reset"] = operation.get("reset")
             after = self._snapshot(removed=True)
-            expected = _projection(self.before["config"], self.member.device_id, self.equipment, set(self.affected))
+            expected = _projection(self.before["config"], self.member.device_id, set(self.affected))
             if _without_revisions(after["config"]) != _without_revisions(expected):
                 raise AssertionError("Remove did not apply exactly the reviewed cascade or preserve unrelated data")
             if int(after["config"]["config_revision"]) <= int(self.before["config"]["config_revision"]):
@@ -381,7 +368,6 @@ class RemovalReview:
             record.update(inventory_removed=True, retained_member=False)
             self.proof.update(removed=True, operation_stage="complete", reset="scheduled",
                               exact_configuration=True, deleted_activity_ids=list(self.affected),
-                              deleted_component_ids=sorted(self.equipment),
                               preserved_activity_ids=[row["activity_id"] for row in expected["activities"]],
                               expected_config_sha256=_digest(_without_revisions(expected)),
                               actual_config_sha256=_digest(_without_revisions(after["config"])),

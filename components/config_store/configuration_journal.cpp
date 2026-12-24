@@ -38,7 +38,7 @@ bool verified(ConfigBackend& backend, const char* key, const std::string& payloa
 std::string record(const Configuration& config,std::string payload) {
     if(payload.empty())return {};
     const auto digest=sha256_hex(payload);if(digest.empty())return {};
-    const auto header="AMITY4\n" + config.consortium_id.str() + "\n" + model::format_uint64(config.config_revision) + "\n" +
+    const auto header="AMITY5\n" + config.consortium_id.str() + "\n" + model::format_uint64(config.config_revision) + "\n" +
         model::format_uint64(config.presentation_revision) + "\n" + model::format_uint64(payload.size()) + "\n" + digest + "\n";
     payload.reserve(payload.size()+header.size());payload.insert(0,header);return payload;
 }
@@ -50,7 +50,7 @@ bool decode_record(const std::string& value, Configuration& out, std::string& ca
     }
     auto consortium = model::ConsortiumId::parse(fields[1]); auto semantic = model::parse_uint64(fields[2]);
     auto presentation = model::parse_uint64(fields[3]); auto length = model::parse_uint64(fields[4]);
-    if (fields[0] != "AMITY4" || !consortium || !semantic || !presentation || !length || *length != input.size() || *length > configuration_payload_limit ||
+    if (fields[0] != "AMITY5" || !consortium || !semantic || !presentation || !length || *length != input.size() || *length > configuration_payload_limit ||
         sha256_hex(input) != fields[5] || !parse_configuration(std::string(input), out, error) || out.consortium_id != *consortium ||
         out.config_revision != *semantic || out.presentation_revision != *presentation || (canonical=serialize_configuration(out)) != input) {
         if (error.empty()) error = "Configuration record metadata, canonical payload, or digest mismatch";
@@ -61,7 +61,6 @@ bool decode_record(const std::string& value, Configuration& out, std::string& ca
 void canonicalize(Configuration& c) {
     const auto sort=[](auto& values,auto key){std::sort(values.begin(),values.end(),[&](const auto& a,const auto& b){return key(a)<key(b);});};
     sort(c.octopuses,[](const auto& value){return value.octopus_id;});
-    sort(c.components,[](const auto& value){return value.record.component_id;});
     sort(c.activities,[](const auto& value){return value.activity_id;});
     sort(c.external_slots,[](const auto& value){return value.slot;});
 }

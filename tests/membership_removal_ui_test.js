@@ -25,20 +25,20 @@ const walk=node=>[node,...node.children.flatMap(walk)];
 const app=fs.readFileSync(require.resolve('../components/web_admin/assets/app.js'),'utf8'),appHelpers=['setText','replaceChanged'].map(name=>{const start=app.indexOf('function '+name+'(');assert.ok(start>=0,name+' not found');return app.slice(start,app.indexOf('\n',start));}).join('\n');
 const flush=async()=>{for(let n=0;n<8;n++)await new Promise(resolve=>setImmediate(resolve));};
 function fixture(options={}){
- const main='1'.repeat(32),member='2'.repeat(32),other='3'.repeat(32),a='a'.repeat(32),b='b'.repeat(32);
+ const main='1'.repeat(32),member='2'.repeat(32),other='3'.repeat(32);
+ const a={octopus_id:member,tentacle_id:0,side:'front',osd_name:'Display'},b={octopus_id:main,tentacle_id:0,side:'back',osd_name:'Local player'};
  const document={createElement(tag){return new Element(tag,this);}};document.body=new Element('body',document);
  const add=document.createElement('button');add.id='addAmity';const management=document.createElement('div');management.id='managedAmityList';document.body.append(add,management);
  const posts=[],errors=[],reads=[],timers=[],messages=[];let refreshed=0;
  const configuration={consortium_id:'d'.repeat(32),controller_octopus_id:main,config_revision:'7',presentation_revision:'3',
   octopuses:[{octopus_id:main,supported_tentacles:1},{octopus_id:member,supported_tentacles:4}],
-  components:[{component_id:a,qualified_name:{octopus_id:member}},{component_id:b,qualified_name:{octopus_id:main}}],
   activities:['display','source','audio','switch_device'].map((role,index)=>({activity_id:String(index+4).repeat(32),label:'Uses '+role,[role]:a}))};
  configuration.activities.push({activity_id:'9'.repeat(32),label:'Unrelated local activity',source:b});
  const system={octopus_id:main,hostname:'amity-main',named_devices:[{octopus_id:member,hostname:'amity-member'}],
   membership:{membership_revision:'11',peers:options.savedOnly?[]:[{octopus_id:member,enrolled:true,ready:true,boot_id:'c'.repeat(32)}]}};
- if(options.metadataOnly){configuration.octopuses=configuration.octopuses.slice(0,1);configuration.components=[];configuration.activities=configuration.activities.slice(-1);}
+ if(options.metadataOnly){configuration.octopuses=configuration.octopuses.slice(0,1);configuration.activities=configuration.activities.slice(-1);}
  // Requests and observations name the consortium; saved names leave it to the configuration.
- const previous={consortium_id:'d'.repeat(32),octopus_id:member,tentacle_id:0,side:'front',osd_name:'Display'},soundbar={...previous,osd_name:'Soundbar'};
+ const previous={consortium_id:'d'.repeat(32),...a},soundbar={...previous,osd_name:'Soundbar'};
  const strip=({consortium_id,...name})=>name;
  const admission={scan_id:null,phase:'scanning',error:'',candidates:[],candidate_id:null};let generation=1;
  const observed=()=>({resolved:true,title:'Display',qualified_name:{...previous,octopus_id:other,side:options.moved?'back':'front'}});
@@ -48,23 +48,22 @@ function fixture(options={}){
   system.observations=options.late?[]:options.twice?options.twice.map(tentacle_id=>({...observed(),qualified_name:{...previous,octopus_id:other,tentacle_id}})):[observed()];
   if(options.twice)Object.assign(system.membership.peers.at(-1),{supported_tentacles:4,configured_tentacles_mask:15});
  };
- if(options.replacement||options.joinable)configuration.components[0].qualified_name=strip(previous);
- if(options.moved)configuration.components.push({component_id:'c'.repeat(32),qualified_name:strip(soundbar)});
+ if(options.moved)configuration.activities[2].audio=strip(soundbar);
  // A second display with the same name, on another adapter of the Amity that is replaced.
- if(options.twice)configuration.components.push({component_id:'c'.repeat(32),label:'Projector',qualified_name:strip({...previous,tentacle_id:1})});
+ if(options.twice)configuration.activities[2].audio={...a,tentacle_id:1};
  if(options.replacement)join();
  const request=async(path,data)=>{
   if(data===undefined)reads.push(path);else posts.push([path,structuredClone(data)]);
   if(path==='config')return structuredClone(configuration);
   if(path==='system')return structuredClone(system);
   if(path==='membership/remove'){
-   if(data.expected_config_revision!==configuration.config_revision||data.expected_presentation_revision!==configuration.presentation_revision||JSON.stringify(data.affected_activity_ids)!==JSON.stringify(configuration.activities.filter(row=>['display','source','audio','switch_device'].some(role=>row[role]===a)).map(row=>row.activity_id)))throw Object.assign(Error('Activities changed. Reopen Remove and review the activities.'),{status:409});
+   if(data.expected_config_revision!==configuration.config_revision||data.expected_presentation_revision!==configuration.presentation_revision||JSON.stringify(data.affected_activity_ids)!==JSON.stringify(configuration.activities.filter(row=>['display','source','audio','switch_device'].some(role=>row[role]?.octopus_id===member)).map(row=>row.activity_id)))throw Object.assign(Error('Activities changed. Reopen Remove and review the activities.'),{status:409});
    assert.equal(data.expected_membership_revision,'11');assert.equal(data.expected_target_boot_id,options.savedOnly?null:'c'.repeat(32));
    assert.equal(data.confirm,true);assert.equal(data.octopus_id,member);
    if(options.held)return {operation_id:data.request_id,stage:'configuring'};
    configuration.octopuses=configuration.octopuses.filter(row=>row.octopus_id!==member);
    configuration.activities=configuration.activities.filter(row=>!data.affected_activity_ids.includes(row.activity_id));
-   configuration.components=configuration.components.filter(row=>row.component_id!==a);system.membership.peers=[];
+   system.membership.peers=[];
    system.named_devices=system.named_devices.filter(row=>row.octopus_id!==member);
    return {stage:'complete',reset:options.savedOnly?'not_needed':'scheduled'};
   }
@@ -72,10 +71,11 @@ function fixture(options={}){
    if(options.applyError)throw Object.assign(Error('Equipment or configuration changed. Review the replacement mapping.'),{status:409});
    configuration.octopuses=configuration.octopuses.filter(row=>row.octopus_id!==member);
    // Compare in this realm: the page's objects have another Object prototype.
-   for(const item of structuredClone(data.equipment)){
-    const component=configuration.components.find(row=>row.component_id===item.component_id);
-    if(!util.isDeepStrictEqual({consortium_id:configuration.consortium_id,...component.qualified_name},item.previous))throw Error('Map each saved equipment selector to its intended replacement connection');
-    component.qualified_name=strip(item.replacement);
+   const equipment=structuredClone(data.equipment);
+   for(const row of configuration.activities)for(const role of ['display','source','audio','switch_device'])if(row[role]?.octopus_id===member){
+    const mapping=equipment.find(item=>util.isDeepStrictEqual({consortium_id:configuration.consortium_id,...row[role]},item.previous));
+    if(!mapping)throw Error('Map each saved equipment selector to its intended replacement connection');
+    row[role]=strip(mapping.replacement);
    }
    system.membership.peers=system.membership.peers.filter(row=>row.octopus_id!==member);system.named_devices=system.named_devices.filter(row=>row.octopus_id!==member);
    return {stage:'applied'};
@@ -101,7 +101,7 @@ function fixture(options={}){
  const dialog=()=>walk(document.body).find(node=>node.tag==='dialog'&&node.open);
  const button=(title,root=dialog())=>walk(root).find(node=>node.tag==='button'&&node.textContent===title);
  const open=async()=>{context.window.amityInterface.project({version:1,device_choices:[],activities:[]});await context.window.amityInterface.refresh();await click(button('Remove',management.children[1]));return dialog();};
- return {main,member,other,a,previous,soundbar,strip,configuration,system,posts,reads,errors,messages,dialog,button,click,open,management,context,get refreshed(){return refreshed;},tick:async()=>{for(const callback of timers.splice(0))callback();await flush();}};
+ return {main,member,other,a,b,previous,soundbar,strip,configuration,system,posts,reads,errors,messages,dialog,button,click,open,management,context,get refreshed(){return refreshed;},tick:async()=>{for(const callback of timers.splice(0))callback();await flush();}};
 }
 (async()=>{
  const cancelled=fixture();await cancelled.open();const wording=cancelled.dialog().textContent;
@@ -116,10 +116,10 @@ function fixture(options={}){
  assert.equal(normal.posts[0][1].expected_config_revision,'7');assert.equal(normal.posts[0][1].expected_presentation_revision,'3');
  assert.match(normal.dialog().textContent,/Factory reset accepted/);assert.equal(normal.management.children.length,1);assert.equal(normal.refreshed,1);
  assert.deepEqual(normal.configuration.activities.map(row=>row.label),['Unrelated local activity']);
- const stale=fixture();await stale.open();stale.configuration.config_revision='8';stale.configuration.activities.push({activity_id:'f'.repeat(32),label:'New unreviewed activity',source:'a'.repeat(32)});await stale.context.window.amityInterface.refresh();await stale.click(stale.button('Remove Amity'));
+ const stale=fixture();await stale.open();stale.configuration.config_revision='8';stale.configuration.activities.push({activity_id:'f'.repeat(32),label:'New unreviewed activity',source:stale.a});await stale.context.window.amityInterface.refresh();await stale.click(stale.button('Remove Amity'));
  assert.match(stale.messages.at(-1)[0],/Activities changed/);assert.equal(stale.messages.at(-1)[1],true);assert.equal(stale.button('Remove Amity').hidden,true);assert.equal(stale.posts.length,1);assert.equal(stale.configuration.activities.length,6);
  const relabelled=fixture();await relabelled.open();relabelled.configuration.presentation_revision='4';await relabelled.click(relabelled.button('Remove Amity'));assert.match(relabelled.messages.at(-1)[0],/Activities changed/);assert.equal(relabelled.messages.at(-1)[1],true);assert.equal(relabelled.posts.length,1);
- const wrongSet=fixture();await wrongSet.open();wrongSet.configuration.activities[0].source='b'.repeat(32);wrongSet.configuration.activities[0].display=null;await wrongSet.click(wrongSet.button('Remove Amity'));assert.match(wrongSet.messages.at(-1)[0],/Activities changed/);assert.equal(wrongSet.messages.at(-1)[1],true);assert.equal(wrongSet.configuration.octopuses.length,2);
+ const wrongSet=fixture();await wrongSet.open();wrongSet.configuration.activities[0].source=wrongSet.b;wrongSet.configuration.activities[0].display=null;await wrongSet.click(wrongSet.button('Remove Amity'));assert.match(wrongSet.messages.at(-1)[0],/Activities changed/);assert.equal(wrongSet.messages.at(-1)[1],true);assert.equal(wrongSet.configuration.octopuses.length,2);
  const saved=fixture({savedOnly:true});await saved.open();assert.ok(saved.button('Remove Amity'));await saved.click(saved.button('Remove Amity'));assert.match(saved.dialog().textContent,/removed from this system/);assert.doesNotMatch(saved.dialog().textContent,/at least 10 seconds/);assert.equal(saved.management.children.length,1);
  const metadata=fixture({savedOnly:true,metadataOnly:true});await metadata.open();assert.match(metadata.dialog().textContent,/No saved activities reference/);await metadata.click(metadata.button('Remove Amity'));assert.deepEqual(metadata.posts[0][1].affected_activity_ids,[]);assert.equal(metadata.management.children.length,1);
  const actions=fixture();await actions.open();await actions.click(actions.button('Cancel'));const memberRow=actions.management.children[1];assert.ok(actions.button('Replace',memberRow));assert.equal(actions.button('Remove',actions.management.children[0]),undefined);assert.equal(actions.button('Replace',actions.management.children[0]),undefined);assert.doesNotMatch(actions.management.textContent,/Controlled by the original Amity|HDMI adapters/);
@@ -148,8 +148,9 @@ function fixture(options={}){
  assert.deepEqual([sent.expected_config_revision,sent.expected_presentation_revision,sent.expected_membership_revision,sent.expected_target_boot_id],['7','3','11','c'.repeat(32)]);
  assert.deepEqual([sent.previous_octopus_id,sent.replacement_octopus_id,sent.old_hardware_isolated],[chosen.member,chosen.other,true]);
  assert.deepEqual(sent.ports,[{previous:port,replacement:{...port,octopus_id:chosen.other}}]);
- assert.deepEqual(sent.equipment,[{component_id:chosen.a,previous:chosen.previous,replacement:{...chosen.previous,octopus_id:chosen.other},same_equipment_confirmed:true}]);
- assert.deepEqual(chosen.configuration.components[0].qualified_name,chosen.strip({...chosen.previous,octopus_id:chosen.other}));
+ assert.deepEqual(sent.equipment,[{previous:chosen.previous,replacement:{...chosen.previous,octopus_id:chosen.other},same_equipment_confirmed:true}]);
+ assert.deepEqual(chosen.configuration.activities.slice(0,4).map((row,index)=>row[['display','source','audio','switch_device'][index]]),Array(4).fill({...chosen.a,octopus_id:chosen.other}));
+ assert.deepEqual(chosen.configuration.activities[4].source,chosen.b);
  assert.equal(chosen.dialog(),undefined);assert.equal(chosen.configuration.octopuses.length,2);assert.equal(chosen.refreshed,1);assert.deepEqual(chosen.messages.at(-1),['amity-replacement replaced amity-member.']);
  // Moved equipment says where it was; unseen equipment follows what shared its old connection, and contradicting that blocks Replace.
  const moved=await reviewing({replacement:true,moved:true});
@@ -162,11 +163,11 @@ function fixture(options={}){
  soundbar=walk(moved.dialog()).find(node=>node.tag==='select');soundbar.value='0:back';await soundbar.dispatch('change');assert.equal(moved.button('Replace').disabled,false);
  await moved.click(moved.button('Replace'));const movedSent=moved.posts.at(-1)[1];
  assert.deepEqual(movedSent.ports,[{previous:port,replacement:{...port,octopus_id:moved.other,side:'back'}}]);
- assert.deepEqual(movedSent.equipment[1],{component_id:'c'.repeat(32),previous:moved.soundbar,replacement:{...moved.soundbar,octopus_id:moved.other,side:'back'},same_equipment_confirmed:true});
+ assert.deepEqual(movedSent.equipment[1],{previous:moved.soundbar,replacement:{...moved.soundbar,octopus_id:moved.other,side:'back'},same_equipment_confirmed:true});
  // Two displays with one name go to the two connections that have it. If only one is found, they become one and the dialog says so.
  const same=[];for(const [seen,moved,merged] of [[[0,1],[0,1],false],[[2,3],[2,3],false],[[3,1],[3,1],false],[[1],[1,1],true],[[2],[2,2],true]]){
   const f=await reviewing({replacement:true,twice:seen});same.push(f);
-  assert.equal(/Display \(Adapter 1 · Display\) and Projector \(Adapter 2 · Display\) will become one, because they have the same name and connection on amity-replacement\./.test(f.dialog().textContent),merged);
+  assert.equal(/Display \(Adapter 1 · Display\) and Display \(Adapter 2 · Display\) will become one, because they have the same name and connection on amity-replacement\./.test(f.dialog().textContent),merged);
   assert.equal(/will become one/.test(f.dialog().textContent),merged);
   await unplug(f);await f.click(f.button('Replace'));const [path,sent]=f.posts.at(-1);assert.equal(path,'replacements/apply');
   assert.deepEqual(sent.equipment.map(row=>row.replacement.tentacle_id),moved);
@@ -180,7 +181,7 @@ function fixture(options={}){
  await late.tick();await scanning;assert.match(late.dialog().textContent,/DisplayAdapter 1 · DisplayFound/);assert.ok(late.button('Scan HDMI'));
  // An open review follows equipment changes from the normal device-list refresh.
  const changing=await reviewing({replacement:true});
- changing.configuration.components.push({component_id:'f'.repeat(32),label:'Speaker',qualified_name:changing.strip({...changing.previous,side:'back',osd_name:'Speaker'})});
+ changing.configuration.activities[2].audio={...changing.a,side:'back',osd_name:'Speaker'};
  await changing.context.window.amityInterface.refresh();
  assert.match(changing.dialog().textContent,/Speaker wasn’t found\. It keeps the connection it had on amity-member\./);assert.equal(walk(changing.dialog()).find(node=>node.tag==='select').value,'0:back');
  // A rejected replacement reports its reason as an error and changes nothing.
