@@ -441,7 +441,7 @@ class Board(SlotFixture):
     def __init__(self, clock, *, repairs=False, trusts=False, obeys=False, ignores=False, silent=False,
                  declined=False):
         super().__init__()
-        self.clock, self.window = clock, False
+        self.clock, self.window, self.device = clock, False, None
         self.repairs, self.trusts, self.obeys, self.ignores = repairs, trusts, obeys, ignores
         self.silent, self.declined = silent, declined
         self.losses, self.taps, self.lost, self.read = [], [], set(), []

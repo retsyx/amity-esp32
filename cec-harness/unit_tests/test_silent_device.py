@@ -11,7 +11,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from amity_harness import silent_device
-from amity_harness.silent_device import ADD_SERVICE, BlueZCentral, SilentBluetoothDevice
+from amity_harness.matter_advertisements import MATTER_SERVICE
+from amity_harness.silent_device import (ADD_SERVICE, BlueZCentral, BlueZMatterCentral, SilentBluetoothDevice,
+                                         SilentMatterDevice)
 from functional_tests import add_amity as scenarios
 from unit_tests.test_membership import Fixture
 from unit_tests.virtual_time import use_virtual_time
@@ -114,6 +116,13 @@ class SilentDeviceTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "inside its context"):
             silent.connect()
 
+    def test_only_the_main_has_matter_setup_to_connect_to(self):
+        board = Board(self.clock)
+        board.main._runtime = board.candidate._runtime = SimpleNamespace(main_dut=board.main.name)
+        SilentMatterDevice(board.main)
+        with self.assertRaisesRegex(ValueError, "selected main"):
+            SilentMatterDevice(board.candidate)
+
 
 class FakeBlueZ:
     """The bus and BlueZ on it: one board waiting to be added, beside others."""
@@ -197,6 +206,29 @@ class CentralTests(unittest.TestCase):
         self.assertEqual(seen, [True, False, True])
         self.assertEqual((bluez.removed, bluez.calls[-1][0]), ([FakeBlueZ.BOARD], "bus closed"))
         self.assertIsNone(central.error)
+
+    def test_matter_central_connects_only_to_the_setup_with_the_discriminator(self):
+        bluez, seen = FakeBlueZ(), []
+        setup = lambda low: {"RSSI": bluez.value(-40), "ServiceData": bluez.value(
+            {MATTER_SERVICE: bluez.value(bytes((0, low, 5, 0, 0, 0, 0, 0)))})}
+        bluez.waiting = {**bluez.waiting, **setup(0xA4)}
+        call = bluez.call
+
+        async def advertise(message):
+            reply = await call(message)
+            if message.member == "StartDiscovery":
+                bluez.changed(bluez.BOARD, setup(0xA3))
+            return reply
+
+        bluez.call = advertise
+        central = BlueZMatterCentral("hci1", 0x5A3, lambda connected, timestamp: seen.append(connected))
+        with bluez.modules():
+            central.start()
+            central.connect()
+            central.stop()
+        self.assertEqual(bluez.filter, {"Transport": "le", "DuplicateData": True})
+        self.assertIn(("Connect", bluez.BOARD), bluez.calls)
+        self.assertEqual((seen, bluez.removed), ([True], [bluez.BOARD]))
 
     @staticmethod
     async def drop(bluez):

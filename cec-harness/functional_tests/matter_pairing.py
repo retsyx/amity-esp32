@@ -1,4 +1,4 @@
-"""Matter pairing beside Bluetooth remotes: it opens while they sleep, not by itself at boot, and they can be unpaired."""
+"""Matter pairing beside Bluetooth remotes: it opens while they sleep, not by itself at boot, and lets them back in."""
 
 from contextlib import contextmanager
 import time
@@ -7,10 +7,14 @@ from amity_harness import CecAddress, DUT, TestBed, PlaybackComponent, PowerStat
 from amity_harness.ble_input import BLEInputEvidence
 from amity_harness.matter_advertisements import MatterAdvertisements
 from amity_harness.matter_pairing import MatterPairing
+from amity_harness.silent_device import SilentMatterDevice
 
 # From the restarted main's first ready answer: how long its Matter setup may
 # take to open by itself, and so how long it must stay closed beside a remote.
 BOOT_SETUP_SECONDS = 30
+# A phone may take its time before it sends the setup code. This is longer than
+# the ten seconds that a board waiting to be added gives a silent device.
+SLOW_PHONE_SECONDS = 12
 
 
 @contextmanager
@@ -134,6 +138,28 @@ def test_matter_pairing_unpair_remote():
         pairing.restart()
         with pairing.paired_keyboard() as remote, _playing(main, player) as assert_controls:
             assert_controls(remote)
+
+
+def test_matter_pairing_silent_device():
+    """A device that connects during pairing and stays silent does not keep a remote from reconnecting after it."""
+    main = DUT("amity-dut")
+    player = PlaybackComponent(main.tentacle(0).back, "Matter Silent", address=CecAddress(4, 0x1000))
+    with TestBed(main, player), MatterPairing(main) as pairing, pairing.paired_keyboard() as remote:
+        with _playing(main, player) as assert_controls:
+            assert_controls(remote)
+            remote.sleep()
+            with SilentMatterDevice(main) as silent:
+                pairing.open()
+                silent.connect()
+                silent.assert_kept(SLOW_PHONE_SECONDS)
+                pairing.stop()
+                try:
+                    remote.wake()
+                except Exception:
+                    # A device that is still connected is the cause; name it.
+                    silent.assert_dropped(within=silent.seconds())
+                    raise
+                assert_controls(remote)
 
 
 def test_matter_setup_at_boot_paired_remote():

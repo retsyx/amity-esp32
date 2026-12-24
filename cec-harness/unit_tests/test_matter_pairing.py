@@ -17,6 +17,7 @@ from amity_harness.dut import AmityHTTPError
 from amity_harness.matter_advertisements import (MATTER_SERVICE, BlueZScan, MatterAdvertisements, observer_adapter,
                                                  setup_discriminator)
 from amity_harness.matter_pairing import MatterPairing, restart_main
+from amity_harness.silent_device import SilentMatterDevice
 from functional_tests import matter_pairing as scenarios, matter_setup_after_add
 from unit_tests.test_ble_keyboard import SlotFixture, SlotWorker
 from unit_tests.virtual_time import use_virtual_time
@@ -42,7 +43,7 @@ class WakingWorker(SlotWorker):
         return {"advertising_monotonic_ns": 1}
 
     def status(self):
-        if self.advertisement_registered and self.bonded and not self.fixture.window:
+        if self.advertisement_registered and self.bonded and not self.fixture.window and not self.fixture.device:
             self.connected = self.ready = True
             self.fixture.reconnected()
         return super().status()
@@ -55,11 +56,17 @@ class Board(SlotFixture):
     ``boot_setup`` makes it wrongly open setup beside a paired remote: "always",
     or after a "reconnect", or only if the remote was "awake" at the restart.
     ``open_unpair`` is what Unpair does while setup is open: it "works", "fails"
-    with an error, or "returns" the remote after a restart.
+    with an error, or "returns" the remote after a restart. ``keeps_device``
+    leaves a silent device connected after setup has closed, and ``drops_after``
+    is when, in seconds, the main ends such a connection by itself.
     """
 
-    def __init__(self, clock, *, blocked=False, boot_setup=None, open_unpair="fails"):
+    device = None
+
+    def __init__(self, clock, *, blocked=False, boot_setup=None, open_unpair="fails", keeps_device=False,
+                 drops_after=None):
         super().__init__()
+        self.keeps_device, self.drops_after = keeps_device, drops_after
         self.open_unpair, self.returning = open_unpair, []
         self.clock, self.blocked, self.boot_setup = clock, blocked, boot_setup
         self.boot_pending, self.unpair_error = False, 0
@@ -131,6 +138,8 @@ class Board(SlotFixture):
             self.window = True
         elif path == "/api/matter/close":
             self.window = self.stuck_window
+            if not self.window and not self.keeps_device:
+                self.drop_device()
         elif path == "/api/matter/remove":
             if not self.keeps_fabric:
                 self.fabrics.remove(data["index"])
@@ -149,6 +158,24 @@ class Board(SlotFixture):
         else:
             return super().request(path, data, **kwargs)
         return {}
+
+    def central(self, adapter, discriminator, changed):
+        assert (adapter, discriminator) == ("hci1", DISCRIMINATOR)
+
+        def connect():
+            assert self.window and self.device is None
+            self.device = changed
+            changed(True, self.clock.monotonic_ns())
+            if self.drops_after is not None:
+                self.clock.Thread(target=lambda: (self.clock.sleep(self.drops_after), self.drop_device()),
+                                  daemon=True).start()
+
+        return SimpleNamespace(start=lambda: None, connect=connect, stop=self.drop_device)
+
+    def drop_device(self):
+        changed, self.device = self.device, None
+        if changed is not None:
+            changed(False, self.clock.monotonic_ns())
 
     def authenticate(self):
         self.ready(timeout=1)
@@ -221,9 +248,12 @@ class Air:
 class PairingTests(unittest.TestCase):
     def setUp(self):
         self.clock = use_virtual_time(self)
-        for name, value in (("BlueZScan", Air), ("observer_adapter", lambda: "hci1"),
-                            ("_adapter_lock", lambda adapter: nullcontext())):
-            patcher = patch("amity_harness.matter_advertisements." + name, value)
+        for name, value in (("matter_advertisements.BlueZScan", Air),
+                            ("matter_advertisements.observer_adapter", lambda: "hci1"),
+                            ("matter_advertisements._adapter_lock", lambda adapter: nullcontext()),
+                            ("silent_device.observer_adapter", lambda: "hci1"),
+                            ("silent_device._adapter_lock", lambda adapter: nullcontext())):
+            patcher = patch("amity_harness." + name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = patch("amity_harness.matter_pairing.observer_adapter", lambda: "hci1")
@@ -247,7 +277,8 @@ class PairingTests(unittest.TestCase):
             assign_addresses([player])
             return nullcontext(board.bed)
 
-        with patch.multiple(scenarios, DUT=lambda name: board.main, _playing=playing, TestBed=bed):
+        with patch.multiple(scenarios, DUT=lambda name: board.main, _playing=playing, TestBed=bed,
+                            SilentMatterDevice=lambda main: SilentMatterDevice(main, central=board.central)):
             scenario()
 
     def assert_restored(self, board):
@@ -312,6 +343,23 @@ class PairingTests(unittest.TestCase):
         with self.assertRaisesRegex(KeyboardConflict, "An existing remote is paired"):
             self.run_scenario(board, scenarios.test_matter_pairing_unpair_remote)
         self.assertEqual((board.taps, board.boots, board.window), (["hci0", "hci0"], 2, False))
+
+    def test_a_silent_device_must_not_outlast_setup_nor_be_dropped_during_it(self):
+        board = self.board()
+        self.run_scenario(board, scenarios.test_matter_pairing_silent_device)
+        self.assertEqual(board.taps, ["hci0", "hci0"])
+        self.assertEqual(self.checks(board, "silent_bluetooth_device"), ["ready", "connected", "kept"])
+        self.assert_restored(board)
+        for options, phases, message in (
+                ({"keeps_device": True}, ["kept", "kept"], "^The main kept a silent Bluetooth device for 4.* seconds"),
+                ({"drops_after": 10}, ["dropped"], "dropped a Bluetooth device after 10.0 seconds while Matter")):
+            with self.subTest(**options):
+                board = self.board(**options)
+                with self.assertRaisesRegex(AssertionError, message):
+                    self.run_scenario(board, scenarios.test_matter_pairing_silent_device)
+                self.assertEqual((board.taps, board.device), (["hci0"], None))
+                self.assertEqual(self.checks(board, "silent_bluetooth_device"), ["ready", "connected", *phases])
+                self.assert_restored(board)
 
     def test_a_failure_closes_setup_and_logs_in_before_it_unpairs_the_remote(self):
         for restarting in (False, True):
