@@ -38,6 +38,7 @@ from functional_tests.home_inputs import test_home_inputs_after_sixteen_activiti
 from functional_tests.backup_restore import test_backup_restore_after_factory_reset
 from functional_tests.add_amity import test_add_amity, test_add_amity_beside_silent_device
 from functional_tests.hdmi_scan import test_hdmi_scan
+from functional_tests.hdmi_scan_traffic import test_hdmi_scan_traffic
 from functional_tests.usb_reboot import test_usb_reboot
 from functional_tests.http_redirect import test_http_redirect
 from functional_tests.member_reboot import test_activity_member_reboot
@@ -59,6 +60,7 @@ from functional_tests.consortium import (
 
 if __name__ == "__main__":
     raise SystemExit(main({"hdmi_scan": test_hdmi_scan,
+                           "hdmi_scan_traffic": test_hdmi_scan_traffic,
                            "usb_reboot": test_usb_reboot,
                            "http_redirect": test_http_redirect,
                            "matter": (test_matter_accessory_local, test_matter_accessory_remote),

@@ -316,7 +316,7 @@ struct HubService::Impl : Adapter {
     }
 
     void passive_ports() {
-        for (size_t i = 0; i < native_port_count; ++i) native_ports[i].bus->install_receive_policy({true, 15});
+        for (size_t i = 0; i < native_port_count; ++i) native_ports[i].bus->install_receive_policy({false, 15});
     }
 
     bool connector_configured(uint8_t id) const {

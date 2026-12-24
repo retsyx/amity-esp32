@@ -365,7 +365,7 @@ class RunnerTests(unittest.TestCase):
                 runpy.run_path(str(Path(__file__).resolve().parents[1] / "run.py"), run_name="__main__")
             self.assertEqual(exited.exception.code, 0)
             report = json.loads(evidence.read_text())
-        expected = ["prepare_main", "test_hdmi_scan", "test_usb_reboot", "test_http_redirect",
+        expected = ["prepare_main", "test_hdmi_scan", "test_hdmi_scan_traffic", "test_usb_reboot", "test_http_redirect",
                     "test_matter_accessory_local", "test_matter_accessory_remote", "test_matter_playback_state",
                     "test_matter_setup_after_add",
                     "test_homekit_accessory_local", "test_homekit_accessory_remote", "test_homekit_devices",

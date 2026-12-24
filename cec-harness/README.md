@@ -67,6 +67,9 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `setup_matter.py`, `matter-requirements.txt`: installer and pinned dependencies
   for the Pi Matter controller.
 - `functional_tests/hdmi_scan.py`: exact HDMI scan checks and the reusable scanned fixture.
+- `functional_tests/hdmi_scan_traffic.py` (`--test hdmi_scan_traffic`): the AVR
+  keeps polling for an absent device during a scan. Amity must turn from the
+  AVR's wire to the TV's about as soon as on a quiet wire.
 - `functional_tests/usb_reboot.py`: verifies a USB chip reboot through `DUT.usb_reboot()`
   using a fresh authenticated boot identity and unchanged saved configuration.
 - `functional_tests/http_redirect.py` (`--test http_redirect`): sends plain HTTP

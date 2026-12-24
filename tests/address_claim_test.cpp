@@ -205,6 +205,25 @@ static void display_line_in_use(){
         }
     }
 }
+// What devices ask each other is none of a scan's business. On either line, a
+// message a second between two of them does not hold up its end.
+static void devices_talk_to_each_other(){
+    for(const unsigned seed:{1u,2u,3u}){
+        int64_t undisturbed=0;
+        for(const bool talking:{false,true}){
+            auto wired=wiring(1);wired[1].devices.push_back({"Receiver",5,0x2000,5});
+            Theater t(std::move(wired),seed);t.add_main({{1,2}});configure(t);t.boot();
+            const auto before=t.main->hub.snapshot().discovery_generation;const auto start=fixture_time;
+            latest_task=t.main->task;CHECK(t.main->hub.discover());
+            for(int ms=0;t.main->hub.snapshot().discovery_generation==before;ms+=100){
+                if(talking&&ms%1000==0)for(const size_t line:{0u,1u}){const auto& from=lines[line].devices[0];say(from,frame({static_cast<uint8_t>(from.address<<4|5),0x8f}));}
+                t.run_ms(100);CHECK(ms<30000);
+            }
+            if(!talking)undisturbed=fixture_time-start;
+            CHECK(fixture_time-start<=undisturbed+500000);
+        }
+    }
+}
 // Every report on a display's line reaches all the adapters there. Each scan still
 // asks every device itself, but only once, or several adapters would keep the
 // line busy for long.
@@ -387,7 +406,7 @@ static void polls_repeated_with_an_end(){
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"one-display",one_display},{"display-gets-power",display_gets_power},{"nothing-attached",nothing_attached},
         {"plugged-in-later",plugged_in_later},{"used-while-claiming",used_while_claiming},{"displays-on-one-receiver",displays_on_one_receiver},
-        {"every-adapter-knows-the-display",every_adapter_knows_the_display},{"introduced-before-the-scan",introduced_before_the_scan},{"asked-before-the-address",asked_before_the_address},{"display-line-in-use",display_line_in_use},{"each-device-asked-once",each_device_asked_once},{"tv-called-tv",tv_called_tv},{"separate-displays",separate_displays},
+        {"every-adapter-knows-the-display",every_adapter_knows_the_display},{"introduced-before-the-scan",introduced_before_the_scan},{"asked-before-the-address",asked_before_the_address},{"display-line-in-use",display_line_in_use},{"devices-talk-to-each-other",devices_talk_to_each_other},{"each-device-asked-once",each_device_asked_once},{"tv-called-tv",tv_called_tv},{"separate-displays",separate_displays},
         {"falls-quiet",falls_quiet},{"isolating-adapters-fall-quiet",isolating_adapters_fall_quiet},
         {"timer-held-up-in-a-claim",timer_held_up_in_a_claim},{"timer-held-up-in-a-scan",timer_held_up_in_a_scan},{"answer-lost-in-a-scan",answer_lost_in_a_scan},{"line-busy-in-a-claim",line_busy_in_a_claim},{"line-busy-in-a-scan",line_busy_in_a_scan},
         {"line-busy-between-two-polls",line_busy_between_two_polls},{"polls-repeated-with-an-end",polls_repeated_with_an_end}});
