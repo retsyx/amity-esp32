@@ -284,18 +284,18 @@ void RemoteInputController::buttons(uint8_t remote, RemoteProfile profile, const
                           event.physical, event.button, stamp};
         }
     }
-    // Power and its selector must both be held on the reporting remote.
+    // Power and its selector must both be held on the reporting remote. In
+    // standby, buttons act during the release gate, so they form a macro too.
     auto &macro = macros_[remote];
-    if (macro.selector < 0 && !macro.executed && active() && bindings(profile).power_chords && !transition_pending_) {
+    const auto usable = [&](const Held &key) {
+        return key.down && !key.suppressed && !(key.wait_blocked && active()) && key.remote == remote && key.profile == profile;
+    };
+    if (macro.selector < 0 && !macro.executed && bindings(profile).power_chords && !transition_pending_) {
         for (size_t i = 0; i < held_.size(); ++i) {
-            const auto &power = held_[i];
-            if (!power.down || power.suppressed || power.wait_blocked || power.remote != remote || power.profile != profile ||
-                power.button != RemoteButton::Power) continue;
+            if (!usable(held_[i]) || held_[i].button != RemoteButton::Power) continue;
             for (int choice = 0; choice < 5 && macro.selector < 0; ++choice)
                 for (size_t j = 0; j < held_.size(); ++j) {
-                    const auto &key = held_[j];
-                    if (key.down && !key.suppressed && !key.wait_blocked && key.remote == remote && key.profile == profile &&
-                        selector(key.button) == choice) {
+                    if (usable(held_[j]) && selector(held_[j].button) == choice) {
                         macro.selector = static_cast<int>(j);
                         macro.power = static_cast<int>(i);
                         break;

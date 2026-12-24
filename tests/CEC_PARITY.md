@@ -154,10 +154,10 @@ request or reply. A rejected initial press does not change play/pause emulation.
 Siri's fixed activity macros follow Python's default Power+Select/Up/Right/Down/
 Left combinations, selecting activities 0–4 on a short selector hold and 5–9
 when the selector has been held at least 500 ms. They are enabled only for the
-Siri profile and are not configurable. Either macro
-button may be pressed or released first; the selector's press timestamp
-determines the duration. An unrelated release does not execute the macro.
-Execution consumes the gesture until all physical keys are up, even if activity
+Siri profile and are not configurable. Unlike Python's, they also apply in
+standby. Either macro button may be pressed or released first; the selector's
+press timestamp determines the duration. An unrelated release does not execute
+the macro. Execution consumes the gesture until all physical keys are up, even if activity
 selection is rejected or `wait_for_release` expires. Rejected selection consumes
 only the macro's buttons and preserves unrelated holds; successful selection
 applies activity quarantine and the release gate. Atomic's dedicated activity

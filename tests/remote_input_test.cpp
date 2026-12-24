@@ -548,6 +548,75 @@ static void siri_macro_defaults() {
     }
 }
 
+// The macros choose the same activities with no activity running. There the
+// selectors and Power also work alone.
+static void siri_macros_in_standby() {
+    constexpr uint16_t power = 0x10, selectors[] = {8, 0x200, 0x400, 0x800, 0x1000};
+    constexpr uint64_t start = 2000000;
+    for (int choice = 0; choice < 5; ++choice) {
+        for (bool long_press : {false, true}) {
+            const int chosen = choice + (long_press ? 5 : 0);
+            for (bool admitted : {false, true}) {
+                for (bool selector_first : {false, true}) {
+                    for (bool release_power_first : {false, true}) {
+                        for (bool gated : {false, true}) {
+                            Fixture f(ble::RemoteProfile::Siri);
+                            f.admit_actions = admitted;
+                            f.sync(1, -1);
+                            // Releases choose activities during the release gate too.
+                            if (gated) f.policy.set_wait_for_release(start);
+                            const uint64_t selector_start = start + (selector_first ? 0 : 400000);
+                            f.raw_siri(selector_first ? selectors[choice] : power, f.stamp(start));
+                            f.raw_siri(power | selectors[choice], f.stamp(start + 400000));
+                            f.expect({});
+                            // Power has been held much longer or much shorter.
+                            const uint64_t release = selector_start + (long_press ? 500000 : 499999);
+                            f.raw_siri(release_power_first ? selectors[choice] : power, f.stamp(release));
+                            f.expect({{T::Activity, chosen}});
+                            // Used up until every button is up, even when it was
+                            // refused: neither button acts again.
+                            f.raw_siri(power | selectors[choice], f.stamp(release + 100000));
+                            f.raw_siri(selectors[choice], f.stamp(release + 700000));
+                            f.raw_siri(0, f.stamp(release + 1300000));
+                            f.expect({{T::Activity, chosen}});
+                        }
+                    }
+                }
+            }
+
+            const uint64_t release = start + (long_press ? 500000 : 499999);
+            Fixture alone(ble::RemoteProfile::Siri);
+            alone.sync(1, -1);
+            alone.raw_siri(selectors[choice], alone.stamp(start));
+            alone.raw_siri(0, alone.stamp(release));
+            alone.expect({{T::Activity, chosen}});
+            alone.events.clear();
+            alone.raw_siri(power, alone.stamp(start + 1000000));
+            alone.raw_siri(0, alone.stamp(release + 1000000));
+            if (long_press) alone.expect({{T::PowerLong, 0}});
+            else alone.expect({{T::Activity, 0}});
+        }
+    }
+
+    // Power and a selector on two remotes are no macro.
+    Fixture split({ble::RemoteProfile::Siri, ble::RemoteProfile::Siri});
+    split.sync(1, -1);
+    split.raw_siri(power, split.stamp(start), 0);
+    split.raw_siri(selectors[1], split.stamp(start + 100), 1);
+    split.raw_siri(0, split.stamp(start + 200), 0);
+    split.raw_siri(0, split.stamp(start + 300), 1);
+    split.expect({{T::Activity, 0}, {T::Activity, 1}});
+
+    // Other remotes have no macros: Power alone acts, as without the arrow.
+    Fixture atomic(ble::RemoteProfile::Atomic);
+    atomic.sync(1, -1);
+    atomic.key(Key::Power, true, start);
+    atomic.key(Key::Up, true, start + 100);
+    atomic.key(Key::Power, false, start + 200);
+    atomic.key(Key::Up, false, start + 300);
+    atomic.expect({{T::PowerShort, 0}});
+}
+
 static void siri_macro_lifecycle() {
     Fixture pending(ble::RemoteProfile::Siri);
     pending.key(Key::Volume, true, 2000000);
@@ -879,6 +948,7 @@ int main() {
     profiles_and_batches();
     touch_generations();
     siri_macro_defaults();
+    siri_macros_in_standby();
     siri_macro_lifecycle();
     for (auto a : {ble::RemoteProfile::Atomic, ble::RemoteProfile::Siri})
         for (auto b : {ble::RemoteProfile::Atomic, ble::RemoteProfile::Siri}) {
