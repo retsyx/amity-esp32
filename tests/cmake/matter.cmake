@@ -48,11 +48,11 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SCENARIOS idle-handoff-candidate idle-handoff-inviter active-denied other-busy stale-disable stale-cleanup
             bounded-timeout shared-budget peripheral-during-disable disable-refused handoff-after-other-owner
             late-cleanup-handoff late-cleanup-release late-cleanup-result late-advertising-cleanup ordinary hold-again
-            worker-consumes-disable worker-finishes-cleanup disable-before-disconnect disconnect-before-disable
-            unrelated-events ip-state-releases ip-state-admits committed-disable-retry disable-fences-generation
-            late-peripheral-in-transition expired-workflow disable-before-matter-owns invalid-role table-overflow
-            hci-connection-forms hci-minimum-lengths hci-before-delivery hci-under-radio-mutex controller-reset start
-            start-failures remote-hooks advertising-refused)
+            worker-consumes-disable worker-finishes-cleanup disable-before-disconnect silent-links adding-link
+            disconnect-before-disable unrelated-events ip-state-releases ip-state-admits committed-disable-retry
+            disable-fences-generation late-peripheral-in-transition expired-workflow disable-before-matter-owns
+            invalid-role table-overflow hci-connection-forms hci-minimum-lengths hci-before-delivery
+            hci-under-radio-mutex controller-reset start start-failures remote-hooks advertising-refused)
 
     # Matter setup, remotes and Add Amity sharing one radio. The remote builds
     # on its own fake NimBLE headers, the rest on the consortium's.
@@ -72,10 +72,10 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             consortium_credentials_seams consortium_runtime_seams core_fakes amity_consortium amity_model
         REGISTRY
         SCENARIOS sleeping-remotes no-remote start-again already-open network-window fail-safe-armed
-            disabled-meanwhile opened-meanwhile window-expires phone-connects cancel-stuck unpair-during-setup
-            pairing-search pairing-connect pairing-security adding-window adding-window-refused adding-window-again
-            adding-scan adding-connect adding-ending adding-released adding-cancelled-candidate adding-cancelled-inviter
-            adding-reopened-candidate adding-reopened-inviter)
+            disabled-meanwhile opened-meanwhile window-expires phone-connects silent-device-stop silent-device-expiry
+            cancel-stuck unpair-during-setup pairing-search pairing-connect pairing-security adding-window
+            adding-window-refused adding-window-again adding-scan adding-connect adding-ending adding-released
+            adding-cancelled-candidate adding-cancelled-inviter adding-reopened-candidate adding-reopened-inviter)
 
     # As in the firmware build, the hooks' aggregate initializer may leave the
     # hostname hooks to the assignments that follow it.

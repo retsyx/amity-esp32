@@ -4,10 +4,10 @@
 // GNU General Public License as published by the Free Software Foundation, either version 3 of the
 // License, or (at your option) any later version.
 
-// The NimBLE HCI event layouts and constants, and the build configuration,
-// the radio control fakes reproduce.
+// The NimBLE HCI event layouts and constants, the end of a link, and the build
+// configuration, the radio control fakes reproduce.
 // fakes: tests/radio_control_fakes
-// headers: nimble/hci_common.h sdkconfig.h
+// headers: nimble/hci_common.h host/ble_gap.h sdkconfig.h
 // target: components/radio_control/radio_control.cpp
 AMITY_PARITY(max_connections, CONFIG_BT_NIMBLE_MAX_CONNECTIONS)
 
@@ -39,3 +39,8 @@ AMITY_PARITY(role_slave, BLE_HCI_LE_CONN_COMPLETE_ROLE_SLAVE)
 AMITY_PARITY(connection_handle_max, BLE_HCI_LE_CONN_HANDLE_MAX)
 AMITY_PARITY(controller_reset_opcode, BLE_HCI_OP(BLE_HCI_OGF_CTLR_BASEBAND, BLE_HCI_OCF_CB_RESET))
 AMITY_PARITY(set_advertising_enable_opcode, BLE_HCI_OP(BLE_HCI_OGF_LE, BLE_HCI_OCF_LE_SET_ADV_ENABLE))
+
+AMITY_PARITY(err_rem_user_conn_term, BLE_ERR_REM_USER_CONN_TERM)
+AMITY_PARITY(hs_ealready, BLE_HS_EALREADY)
+AMITY_PARITY(hs_enotconn, BLE_HS_ENOTCONN)
+AMITY_PARITY(sig_gap_terminate, sizeof(static_cast<int (*)(uint16_t, uint8_t)>(&ble_gap_terminate)) > 0)

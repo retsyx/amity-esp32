@@ -8,7 +8,7 @@
 
 #pragma once
 // The Matter server's fabric table, fail-safe and commissioning window. The
-// fail-safe query and closing the window are strict seams.
+// fail-safe query and the window's functions are strict seams.
 #include "credentials/FabricTable.h"
 
 namespace chip {
@@ -23,6 +23,7 @@ public:
 
 class CommissioningWindowManager {
 public:
+    bool IsCommissioningWindowOpen() const;
     void CloseCommissioningWindow();
 };
 

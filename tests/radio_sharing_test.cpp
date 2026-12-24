@@ -55,6 +55,9 @@ void run_due_tasks() {
 // then. That takes an ESP32-S3 0.8 to 1.4 s, while every other task runs on.
 // The SDK turns advertising off again when the attempt fails.
 bool window_open = false, chip_working = false;
+// The fail-safe: armed from the moment the SDK accepts a phone's setup code
+// until that phone's setup has finished or failed.
+bool fail_safe = false;
 int prepare_ms = 1000;
 unsigned window = 0, attempts = 0, delays = 0;
 // What an attempt meets instead: an armed fail-safe, a controller disabled
@@ -101,6 +104,18 @@ esp_err_t open_window(uint16_t seconds) {
 // How long a setup link takes to close once terminated.
 int link_close_ms = 0;
 
+// A phone, or any other device in range, connected to the open window.
+constexpr uint16_t device = 41;
+// The controller reports each link to the wrapped HCI entry.
+int on_matter_link(ble_gap_event *event, void *) {
+    uint8_t connected[2 + 19] = {BLE_HCI_EVCODE_LE_META, 19, BLE_HCI_LE_SUBEV_CONN_COMPLETE, 0, device, 0,
+                                 BLE_HCI_LE_CONN_COMPLETE_ROLE_SLAVE};
+    uint8_t disconnected[2 + 4] = {BLE_HCI_EVCODE_DISCONN_CMP, 4, 0, device, 0, 0x13};
+    if (event->type == BLE_GAP_EVENT_CONNECT) __wrap_ble_hs_hci_rx_evt(connected, nullptr);
+    if (event->type == BLE_GAP_EVENT_DISCONNECT) __wrap_ble_hs_hci_rx_evt(disconnected, nullptr);
+    return 0;
+}
+
 RadioReservation reservation() {
     Lock lock;
     return arbiter.reservation();
@@ -116,6 +131,15 @@ void begin(std::size_t remotes) {
     amity_seam::install<&chip::CommissioningWindowManager::CloseCommissioningWindow>([](chip::CommissioningWindowManager &) {
         CHECK(amity_fake::chip_stack_locked());
         if (window_open) close_window();
+    });
+    amity_seam::install<&chip::CommissioningWindowManager::IsCommissioningWindowOpen>(
+        [](const chip::CommissioningWindowManager &) {
+            CHECK(amity_fake::chip_stack_locked());
+            return window_open;
+        });
+    amity_seam::install<&chip::app::FailSafeContext::IsFailSafeFullyDisarmed>([](const chip::app::FailSafeContext &) {
+        CHECK(amity_fake::chip_stack_locked());
+        return !fail_safe;
     });
     amity_seam::install<&runtime_radio_hooks>([](RuntimeRadioHooks) {});
     // As in runtime.cpp: true once adding has ended and no owner's GAP
@@ -245,21 +269,50 @@ void window_expires() {
     listens_again();
 }
 
-// A phone commissions over BLE: the SDK stops advertising once it is
-// connected and closes the window when it is done. The remotes are listened
-// for once its link has gone, whether commissioning finished or failed.
+// A phone commissions over BLE. It can take most of the window until the SDK
+// accepts its setup code, which disables advertising, and then continues after
+// the window has expired. The SDK closes its link when setup has finished or
+// failed, and only then are the remotes listened for.
 void phone_connects() {
     begin(1);
     start_pairing(200);
-    uint8_t connected[2 + 19] = {BLE_HCI_EVCODE_LE_META, 19, BLE_HCI_LE_SUBEV_CONN_COMPLETE, 0, 5, 0,
-                                 BLE_HCI_LE_CONN_COMPLETE_ROLE_SLAVE};
-    __wrap_ble_hs_hci_rx_evt(connected, nullptr);
-    close_window();
+    ble::accept(device);
+    amity_fake::advance_ms(290000);
+    CHECK(window_open && ble::linked(device));
+    {
+        esp_matter::lock::ScopedChipStackLock lock(portMAX_DELAY);
+        CHECK(advertise(false) == CHIP_NO_ERROR);
+        fail_safe = true;
+    }
     amity_fake::advance_ms(5000);
-    CHECK(matter_owns() && !remote_listening());
-    uint8_t disconnected[2 + 4] = {BLE_HCI_EVCODE_DISCONN_CMP, 4, 0, 5, 0, 0x13};
-    __wrap_ble_hs_hci_rx_evt(disconnected, nullptr);
+    CHECK(window_open && ble::linked(device) && matter_owns() && !remote_listening());
+    amity_fake::advance_ms(60000);
+    CHECK(!window_open && ble::linked(device) && matter_owns() && !remote_listening());
+    {
+        esp_matter::lock::ScopedChipStackLock lock(portMAX_DELAY);
+        fail_safe = false;
+        CHECK(ble_gap_terminate(device, BLE_ERR_REM_USER_CONN_TERM) == 0);
+    }
     listens_again();
+}
+
+// A device that starts no setup connects and stays. The SDK leaves its link
+// open when the window closes, by "Stop" or because it expires. The remotes
+// are listened for again all the same, and the radio is free for adding an
+// Amity or pairing a remote.
+template <bool expires> void silent_device() {
+    begin(1);
+    start_pairing(200);
+    ble::accept(device);
+    amity_fake::advance_ms(299000);
+    CHECK(window_open && ble::linked(device) && matter_owns() && !remote_listening());
+    if (expires) amity_fake::advance_ms(1000);
+    else close_window();
+    listens_again();
+    CHECK(!ble::linked(device));
+    uint64_t generation = 0;
+    if (expires) CHECK(reserve_consortium(false, generation) == ESP_OK);
+    else CHECK(ble_remote_start_pairing(20) == ESP_OK);
 }
 
 // A pending connection that does not end is given up on after three seconds,
@@ -551,7 +604,7 @@ extern "C" CHIP_ERROR __real__ZN4chip11DeviceLayer8Internal14BLEManagerImpl22_Se
     if (ble::advertising()) return CHIP_NO_ERROR;
     ble_gap_adv_params params{};
     const int rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, nullptr, BLE_HS_FOREVER, &params,
-                                     [](ble_gap_event *, void *) { return 0; }, nullptr);
+                                     amity::radio::test::on_matter_link, nullptr);
     CHECK(rc == 0);
     return CHIP_NO_ERROR;
 }
@@ -570,6 +623,8 @@ int main(int argc, char **argv) {
                                    {"opened-meanwhile", radio_unused<Meets::window, ESP_OK>},
                                    {"window-expires", window_expires},
                                    {"phone-connects", phone_connects},
+                                   {"silent-device-stop", silent_device<false>},
+                                   {"silent-device-expiry", silent_device<true>},
                                    {"cancel-stuck", cancel_stuck},
                                    {"unpair-during-setup", unpair_during_setup},
                                    {"pairing-search", pairing_search},

@@ -81,6 +81,22 @@ void matter_hci_event(const uint8_t* buffer){
         for(auto& slot:peripheral_connections)if(slot==encoded)slot=0;
     }
 }
+// When a Matter window closes, the SDK ends only the links on which a phone has
+// started a session. Any other device would keep its link, and with it the
+// radio, for as long as it likes.
+void end_links_without_setup(){
+    if(!peripheral_active())return;
+    // A phone can start its setup while the window is open. From when the SDK
+    // accepts the setup code until setup has finished or failed, the fail-safe
+    // is armed, also after the window has closed. Both change only under the
+    // CHIP lock.
+    esp_matter::lock::ScopedChipStackLock chip_lock(portMAX_DELAY);
+    auto& server=chip::Server::GetInstance();
+    if(server.GetCommissioningWindowManager().IsCommissioningWindowOpen()||!server.GetFailSafeContext().IsFailSafeFullyDisarmed())return;
+    decltype(peripheral_connections) links;
+    {PeripheralLock lock;links=peripheral_connections;}
+    for(const auto link:links)if(link)ble_gap_terminate(link-1,BLE_ERR_REM_USER_CONN_TERM);
+}
 void release_idle_matter(uint64_t generation){
     Lock lock;
     const auto current=arbiter.reservation();
@@ -119,6 +135,9 @@ void worker(void*) {
     for(;;){
         RadioReservation reservation;bool cancelling;
         {Lock lock;reservation=arbiter.reservation();}
+        // A device can still connect until the advertiser has stopped, when
+        // Matter is already returning the radio.
+        if(reservation.owner==RadioMode::matter_induction||reservation.owner==RadioMode::transition)end_links_without_setup();
         if(reservation.owner==RadioMode::matter_induction){
             release_idle_matter(reservation.generation);
             Lock lock;reservation=arbiter.reservation();

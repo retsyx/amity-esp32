@@ -294,6 +294,9 @@ bool FailSafeContext::IsFailSafeFullyDisarmed() const {
 
 }  // namespace app
 
+bool CommissioningWindowManager::IsCommissioningWindowOpen() const {
+    return AMITY_SEAM(chip::CommissioningWindowManager::IsCommissioningWindowOpen, *this);
+}
 void CommissioningWindowManager::CloseCommissioningWindow() {
     AMITY_SEAM(chip::CommissioningWindowManager::CloseCommissioningWindow, *this);
 }

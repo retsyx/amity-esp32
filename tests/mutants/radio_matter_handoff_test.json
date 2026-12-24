@@ -617,6 +617,62 @@
       "file": "components/radio_control/radio_control.cpp",
       "find": "if(checks++>=50)return ESP_ERR_TIMEOUT;",
       "replace": "if(checks++>=51)return ESP_ERR_TIMEOUT;"
+    },
+    {
+      "id": "stub-end_links_without_setup-return",
+      "check": "stub: early return from end_links_without_setup()",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "void end_links_without_setup(){",
+      "replace": "void end_links_without_setup(){ return;"
+    },
+    {
+      "id": "silent-link-window-ignored",
+      "check": "a link stays while the window is open",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(server.GetCommissioningWindowManager().IsCommissioningWindowOpen()||!server",
+      "replace": "if(!server"
+    },
+    {
+      "id": "silent-link-fail-safe-ignored",
+      "check": "a phone's setup outlives its window",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "IsCommissioningWindowOpen()||!server.GetFailSafeContext().IsFailSafeFullyDisarmed())return;",
+      "replace": "IsCommissioningWindowOpen())return;"
+    },
+    {
+      "id": "silent-link-without-chip-lock",
+      "check": "setup cannot begin while a link is ended",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "    esp_matter::lock::ScopedChipStackLock chip_lock(portMAX_DELAY);\n    auto& server",
+      "replace": "    auto& server"
+    },
+    {
+      "id": "silent-link-needless-lock",
+      "check": "the CHIP lock is taken only when a device is connected",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "void end_links_without_setup(){\n    if(!peripheral_active())return;",
+      "replace": "void end_links_without_setup(){"
+    },
+    {
+      "id": "silent-link-handle",
+      "check": "each link is ended by its own handle",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "ble_gap_terminate(link-1,",
+      "replace": "ble_gap_terminate(link,"
+    },
+    {
+      "id": "silent-link-in-transition",
+      "check": "a device that connects as the radio is returned is ended",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(reservation.owner==RadioMode::matter_induction||reservation.owner==RadioMode::transition)end_links_without_setup();",
+      "replace": "if(reservation.owner==RadioMode::matter_induction)end_links_without_setup();"
+    },
+    {
+      "id": "silent-link-any-owner",
+      "check": "a main adding this Amity stays connected",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(reservation.owner==RadioMode::matter_induction||reservation.owner==RadioMode::transition)end_links_without_setup();",
+      "replace": "end_links_without_setup();"
     }
   ]
 }

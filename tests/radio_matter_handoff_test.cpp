@@ -26,8 +26,10 @@ namespace test {
 
 using namespace amity::consortium;
 
-// IP-only Matter state. No accessor reaches radio_control.cpp, so none of it
-// can hold BLE.
+// Matter setup state. None of it holds BLE without a link; an open window and
+// an armed or busy fail-safe keep links from being ended. A PASE session has no
+// accessor that reaches radio_control.cpp: the window is open while it is
+// established, and the fail-safe is armed from then on.
 bool fail_safe = false, fail_safe_busy = false, pase_session = false, window_open = false;
 
 // NimBLE's advertiser, the advertising state the CHIP BLE manager wants, and
@@ -39,6 +41,10 @@ CHIP_ERROR advertising_error = CHIP_NO_ERROR;
 uint64_t advert_stop_at = 0, cleanup_ready_at = 0;
 bool background_paused = false;
 unsigned disables = 0, pauses = 0, resumes = 0, delays = 0, dispatches = 0;
+// The peripheral links the firmware ended, in order. Each stays until the
+// controller reports its disconnection.
+std::vector<uint16_t> terminated;
+int terminate_result = 0;
 // The roles of the GAP links the controller reported.
 std::map<uint16_t, uint8_t> gap_roles;
 std::function<void(uint8_t *, void *)> on_dispatch;
@@ -83,6 +89,17 @@ void script_sdk() {
         CHECK(!advertising && gap_roles.empty());
         window_open = false;
         CHECK(chip::DeviceLayer::ConnectivityMgr().SetBLEAdvertisingEnabled(false) == CHIP_NO_ERROR);
+    });
+    // Setup state changes on the CHIP task, so it is read and acted on under
+    // one hold of its lock.
+    amity_seam::install<&chip::CommissioningWindowManager::IsCommissioningWindowOpen>(
+        [](const chip::CommissioningWindowManager &) {
+            CHECK(amity_fake::chip_stack_locked() && !radio_held() && !in_critical_section());
+            return window_open;
+        });
+    amity_seam::install<&chip::app::FailSafeContext::IsFailSafeFullyDisarmed>([](const chip::app::FailSafeContext &) {
+        CHECK(amity_fake::chip_stack_locked() && !radio_held() && !in_critical_section());
+        return !fail_safe && !fail_safe_busy;
     });
     amity_seam::install<&ble_remote_pause_background>([](bool paused) {
         CHECK((!amity_fake::chip_stack_locked() || sdk_advertising_call) && !radio_held());
@@ -502,6 +519,65 @@ void disable_before_disconnect() {
     CHECK(arbiter.request(RadioMode::remote_pairing, now(), 20000, false) == RadioResult::granted);
 }
 
+// The worker ends the links on which no setup runs, and Matter keeps the radio
+// until the controller reports each disconnection. While the window is open, or
+// the fail-safe armed or being cleaned up after an expiry, a setup can run and
+// every link stays, whether advertising is enabled or not.
+void silent_links() {
+    begin();
+    idle_matter();
+    worker_once();
+    CHECK(amity_fake::chip_stack_locks() == 0);
+    gap_connect(0);
+    gap_connect(12);
+    gap_connect(13, gap_role_master);
+    const auto kept = [] {
+        worker_once();
+        return terminated.empty() && reservation().owner == RadioMode::matter_induction;
+    };
+    CHECK(kept());
+    advertising = false;
+    disable_matter();
+    CHECK(kept());
+    fail_safe = true;
+    CHECK(kept());
+    window_open = false;
+    amity_fake::advance_ms(900001);
+    CHECK(kept());
+    fail_safe = false;
+    fail_safe_busy = true;
+    CHECK(kept());
+    fail_safe_busy = false;
+    // The controller can report a link before NimBLE knows it.
+    terminate_result = BLE_HS_ENOTCONN;
+    worker_once();
+    CHECK((terminated == std::vector<uint16_t>{0, 12}));
+    terminate_result = 0;
+    worker_once();
+    CHECK((terminated == std::vector<uint16_t>{0, 12, 0, 12}));
+    CHECK(reservation().owner == RadioMode::matter_induction && resumes == 0);
+    terminate_result = BLE_HS_EALREADY;
+    gap_disconnect(0);
+    worker_once();
+    CHECK(terminated.size() == 5 && terminated.back() == 12 && reservation().owner == RadioMode::matter_induction);
+    gap_disconnect(12);
+    worker_once();
+    CHECK(terminated.size() == 5 && reservation().owner == RadioMode::operational && resumes == 1);
+    CHECK(remote_request(20, nullptr));
+}
+
+// Links outside Matter are not looked at: a main adding this Amity stays
+// connected while no Matter setup runs.
+void adding_link() {
+    begin();
+    uint64_t admitted = 0;
+    CHECK(reserve_consortium(false, admitted) == ESP_OK);
+    gap_connect(1);
+    worker_once();
+    CHECK(terminated.empty() && amity_fake::chip_stack_locks() == 0);
+    CHECK(reservation().generation == admitted && reservation().owner == RadioMode::consortium_candidate);
+}
+
 // A disconnect while advertising stays enabled keeps Matter; the disable then
 // releases the radio.
 void disconnect_before_disable() {
@@ -633,8 +709,8 @@ void disable_fences_generation() {
     CHECK(reservation().generation == fresh.generation && reservation().owner == RadioMode::matter_induction);
 }
 
-// A peripheral that connects during the transition delays its cleanup until it
-// disconnects.
+// A peripheral that connects during the transition, before advertising has
+// stopped, is ended and delays the cleanup until it has disconnected.
 void late_peripheral_in_transition() {
     begin();
     idle_matter();
@@ -646,7 +722,7 @@ void late_peripheral_in_transition() {
     }
     gap_connect(31);
     worker_once();
-    CHECK(reservation().owner == RadioMode::transition);
+    CHECK(reservation().owner == RadioMode::transition && terminated == std::vector<uint16_t>{31});
     gap_disconnect(31);
     worker_once();
     CHECK(reservation().owner == RadioMode::operational);
@@ -955,6 +1031,16 @@ extern "C" int ble_gap_adv_active(void) {
     return advertising;
 }
 
+// NimBLE ends a link of the board, which the firmware asks for as the SDK does,
+// holding the CHIP lock without the radio mutex.
+extern "C" int ble_gap_terminate(uint16_t handle, uint8_t reason) {
+    using namespace amity::radio::test;
+    CHECK(amity_fake::chip_stack_locked() && !radio_held() && !in_critical_section());
+    CHECK(gap_roles.count(handle) && gap_roles[handle] == gap_role_slave && reason == BLE_ERR_REM_USER_CONN_TERM);
+    terminated.push_back(handle);
+    return terminate_result;
+}
+
 int main(int argc, char **argv) {
     using namespace amity::radio::test;
     return amity_test::run(argc, argv,
@@ -978,6 +1064,8 @@ int main(int argc, char **argv) {
                             {"worker-consumes-disable", worker_during_disable<false>},
                             {"worker-finishes-cleanup", worker_during_disable<true>},
                             {"disable-before-disconnect", disable_before_disconnect},
+                            {"silent-links", silent_links},
+                            {"adding-link", adding_link},
                             {"disconnect-before-disable", disconnect_before_disable},
                             {"unrelated-events", unrelated_events},
                             {"ip-state-releases", ip_state_releases},
