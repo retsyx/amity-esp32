@@ -298,16 +298,21 @@ bool bind_configuration(Active& active,uint64_t revision,LinkTrace& trace){
     return timing.done(true);
 }
 // Live configuration changes keep the logical session. Frames carry the new
-// revision after this point; older in-flight frames are discarded as stale.
+// revision after this point; older in-flight frames are discarded as stale,
+// except answers that do not depend on the configuration.
 bool apply_configuration_advance(Active& active,bool server,uint64_t target,LinkTrace& trace){
     trace.phase="configuration_advance";
     std::lock_guard<std::mutex> guard(lock);std::lock_guard<std::mutex> queue(active.mutex);
     const auto previous=active.session.scope().config_revision;
     const auto advanced=active.session.advance_configuration(target);if(advanced!=Error::none)return trace.fail("synchronization_advance",advanced);
     // A release admitted while the advance marker was written follows it on
-    // the wire. Carry it in the new scope instead of discarding it as stale.
-    for(auto& queued:active.queue)if(queued.revision==previous&&queued.owned&&pure_key_release(*queued.owned)){
-        auto current=std::make_shared<model::OwnedIntent>(*queued.owned);current->config_revision=queued.revision=target;queued.owned=std::move(current);
+    // the wire. Carry it in the new scope instead of discarding it as stale,
+    // like update, log and settings messages, which depend on no configuration.
+    for(auto& queued:active.queue)if(queued.revision==previous){
+        if(queued.owned&&pure_key_release(*queued.owned)){
+            auto current=std::make_shared<model::OwnedIntent>(*queued.owned);current->config_revision=target;queued.owned=std::move(current);
+        }else if(!is_update_kind(queued.kind)&&!is_log_kind(queued.kind)&&!is_settings_kind(queued.kind))continue;
+        queued.revision=target;
     }
     active.status.config_revision=target;active.context_ready=false;active.context_requested=false;active.refreshing=true;
     // A hostname update can cross the change and be discarded as stale.
@@ -1022,7 +1027,9 @@ void active_loop_work(void *arg){
             }
             continue;
         }
-        if(envelope.config_revision<active->session.scope().config_revision){
+        // Only an answer that does not depend on the configuration is still
+        // admitted; its handler then checks the request, link and boot.
+        if(envelope.config_revision<active->session.scope().config_revision&&active->session.admit(envelope,received,received)!=Error::none){
             const auto discarded=active->session.discard_stale(envelope,received,received);
             if(discarded==Error::none)continue;
             trace.fail("stale_frame",discarded,LinkTrace::Recovery::terminal);break;

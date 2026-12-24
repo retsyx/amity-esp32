@@ -302,6 +302,17 @@ void live_configuration_tests(){
     auto wrong_role=foreign;assert(actuator.discard_stale(wrong_role,100,104)==Error::unauthorized_role);
     Session named;start(named,PeerRole::actuator);assert(named.advance_configuration(8)==Error::none);
     auto name=envelope(old);name.kind=Kind::device_status;assert(parse_json("{\"hostname\":\"member\"}",name.payload,detail));assert(named.discard_stale(name,100,104)==Error::none);
+    // A change can overtake a member's answer, which does not depend on it.
+    // Every other check still applies, and requests keep their revision.
+    for(auto kind:{Kind::update_result,Kind::log_result,Kind::settings_result}){
+        auto answer=envelope(old);answer.kind=kind;if(kind==Kind::log_result)answer.log_chunk=LogChunk{};
+        assert(actuator.admit(answer,100,104)==Error::none&&session.admit(answer,100,104)==Error::unauthorized_role);
+        assert(actuator.admit(answer,100,99)==Error::invalid_message&&actuator.admit(answer,100,10100)==Error::invalid_message);
+        for(auto invalid:{0u,9u}){answer.config_revision=invalid;assert(actuator.admit(answer,100,104)==Error::stale_config);}
+    }
+    for(auto kind:{Kind::update_begin,Kind::update_install,Kind::update_abort,Kind::log_request,Kind::settings_read,Kind::settings_write}){
+        auto request=envelope(old);request.kind=kind;assert(session.admit(request,100,104)==Error::stale_config);
+    }
     session.restrict_lifecycle();assert(session.advance_configuration(9)==Error::not_ready&&session.discard_stale(stale,100,104)==Error::not_ready);
     Session negotiating;assert(negotiating.authenticate(old,old.peer_id,PeerRole::coordinator,true)==Error::none);assert(negotiating.advance_configuration(8)==Error::not_ready);
 }

@@ -41,14 +41,18 @@ Error Session::advance_configuration(uint64_t revision){
 void Session::disconnect(){state_=ConnectionState::disconnected;active_=false;management_=false;}
 void Session::restrict_lifecycle(){management_=false;state_=ConnectionState::restricted;}
 void Session::restrict_management(){restrict_lifecycle();management_=true;}
+// Answers to update, log and settings requests name their request and do not
+// depend on the configuration, so one that a change overtakes is still valid.
+static bool answer(Kind kind){return kind==Kind::update_result||kind==Kind::log_result||kind==Kind::settings_result;}
 Error Session::common(const Envelope &e,uint64_t received,uint64_t now,bool stale,bool synchronization_discard)const {
     if(state_!=ConnectionState::ready&&state_!=ConnectionState::restricted&&state_!=ConnectionState::synchronizing)return Error::not_ready;
+    const bool older=e.config_revision&&e.config_revision<scope_.config_revision;
     // Synchronization barriers reconcile only the current authenticated stream.
     // The runtime correlates their exact round/target; ordinary work retains
     // the exact configuration fence even if a previous exchange partly applied.
     if(synchronization_discard){if(!e.config_revision||e.config_revision>scope_.config_revision)return Error::stale_config;}
     else if(e.kind==Kind::synchronization&&!stale){if(!e.config_revision)return Error::stale_config;}
-    else if(stale?(!e.config_revision||e.config_revision>=scope_.config_revision):e.config_revision!=scope_.config_revision)return Error::stale_config;
+    else if(stale?!older:e.config_revision!=scope_.config_revision&&!(older&&answer(e.kind)))return Error::stale_config;
     if(!e.ttl_ms||e.ttl_ms>10000||now<received||now-received>=e.ttl_ms)return Error::invalid_message;
     return permitted(e.kind,stale||synchronization_discard)?Error::none:Error::unauthorized_role;
 }

@@ -36,6 +36,8 @@ public:
     ConnectionState state() const {return state_;}
     const LinkScope &scope() const {return scope_;}
     // Recheck positive work both on receipt and immediately before execution.
+    // Work belongs to the current configuration; only a member's answer to an
+    // update, log or settings request may carry an older one.
     Error admit(const Envelope &,uint64_t received_at_ms,uint64_t now_ms);
     // Validate obsolete in-flight frames without applying them.
     // Success is a discard, never permission to execute or renew old authority.
