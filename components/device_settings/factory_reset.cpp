@@ -72,6 +72,9 @@ esp_err_t finish_factory_reset() {
         Handle application;
         err = nvs_open_from_partition("amity_cfg", space, NVS_READWRITE, &application.value);
         if (err == ESP_OK) err = nvs_erase_all(application.value);
+        // Erasing only marks the records. Overwrite the marked ones, also those
+        // that newer versions replaced: they hold private keys and passwords.
+        if (err == ESP_OK) err = nvs_purge_all(application.value);
         if (err == ESP_OK) err = nvs_commit(application.value);
         if (err != ESP_OK) return err;
     }

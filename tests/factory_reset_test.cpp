@@ -42,6 +42,7 @@ esp_err_t nvs_get_u8(nvs_handle_t h,const char *key,uint8_t *out){size_t n=1;ret
 esp_err_t nvs_set_u8(nvs_handle_t h,const char *key,uint8_t value){return nvs_set_blob(h,key,&value,1);}
 esp_err_t nvs_erase_key(nvs_handle_t h,const char *key){step();return store.at(handles.at(h)).erase(key)?ESP_OK:ESP_ERR_NVS_NOT_FOUND;}
 esp_err_t nvs_erase_all(nvs_handle_t h){step();auto &s=store.at(handles.at(h));while(!s.empty()){step();s.erase(s.begin());}return ESP_OK;}
+esp_err_t nvs_purge_all(nvs_handle_t h){step();assert(store.at(handles.at(h)).empty());return ESP_OK;}
 esp_err_t nvs_commit(nvs_handle_t){
     step();
     if(check_concurrent_request)assert(device_settings::schedule_factory_reset()==ESP_ERR_INVALID_STATE);

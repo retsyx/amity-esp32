@@ -26,6 +26,7 @@ consortium_tcp_ack_trace_test.py pending:A4
 consortium_worker_poll_test.py pending:A4
 controller_integration_test.py pending:Z
 esp_aes_dma_cleanup_test.py sdk-slice
+factory_reset_flash_test.py whole-file
 hardware_capacity_test.py lint
 homekit_crypto_test.py whole-file
 homekit_http_test.py sdk-slice

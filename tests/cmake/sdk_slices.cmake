@@ -8,6 +8,7 @@
 if(AMITY_TEST_TIER STREQUAL sdk)
     amity_python_tests(
         esp_aes_dma_cleanup_test.py
+        factory_reset_flash_test.py
         lwip_tcp_timer_test.py
         mdns_delegate_remove_test.py
         network_diagnostics_test.py

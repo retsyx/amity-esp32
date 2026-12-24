@@ -34,6 +34,7 @@ esp_err_t nvs_set_blob(nvs_handle_t,const char*,const void*,size_t){assert(false
 esp_err_t nvs_get_u8(nvs_handle_t,const char*,uint8_t*){assert(false);return ESP_FAIL;}
 esp_err_t nvs_erase_key(nvs_handle_t,const char*){assert(false);return ESP_FAIL;}
 esp_err_t nvs_erase_all(nvs_handle_t){assert(false);return ESP_FAIL;}
+esp_err_t nvs_purge_all(nvs_handle_t){assert(false);return ESP_FAIL;}
 esp_err_t nvs_flash_init(){assert(false);return ESP_FAIL;}
 esp_err_t nvs_flash_deinit(){assert(false);return ESP_FAIL;}
 esp_err_t nvs_flash_erase(){assert(false);return ESP_FAIL;}
