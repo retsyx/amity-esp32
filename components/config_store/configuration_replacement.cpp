@@ -1,4 +1,5 @@
 #include "configuration_replacement.hpp"
+#include <map>
 #include <set>
 namespace config_store {
 namespace {
@@ -14,7 +15,10 @@ bool propose_octopus_replacement(const Configuration& previous,const Replacement
     if(target==previous.octopuses.end())return fail("The replacement Amity is not enrolled");
     std::set<std::string> old_ports,new_ports;
     for(const auto& p:approval.ports)if(!p.previous.valid()||!p.replacement.valid()||p.previous.consortium_id!=previous.consortium_id||p.replacement.consortium_id!=previous.consortium_id||p.previous.octopus_id!=approval.previous||p.replacement.octopus_id!=approval.replacement||p.replacement.tentacle_id>=target->supported_tentacles||!old_ports.insert(key(p.previous)).second||!new_ports.insert(key(p.replacement)).second)return fail("Use distinct valid replacement HDMI connection mappings");
-    std::set<std::string> selections;std::set<model::ComponentId> changed;
+    // An old entry gives way to one already saved at its new connection. The
+    // replacement's own entry is preferred and stays as it is, so activities
+    // that use it do not change.
+    std::set<std::string> selections;std::set<model::ComponentId> changed;std::map<model::ComponentId,model::ComponentId> merged;
     auto out=previous;
     for(auto& c:out.components)if(c.record.qualified_name&&c.record.qualified_name->port.octopus_id==approval.previous){
         auto& selector=*c.record.qualified_name;
@@ -23,11 +27,21 @@ bool propose_octopus_replacement(const Configuration& previous,const Replacement
         const auto mapped=std::find_if(approval.ports.begin(),approval.ports.end(),[&](const auto& p){return p.previous==selector.port;});
         if(mapped!=approval.ports.end()&&mapped->replacement!=selected->replacement.port)return fail("Equipment and HDMI adapter mappings disagree");
         if(!selections.insert(model::name_json(selector)).second)return fail("Equipment mappings repeat an old selector");
-        selector=selected->replacement;changed.insert(c.record.component_id);
+        const auto kept=std::find_if(out.components.begin(),out.components.end(),[&](const auto& k){return k.record.qualified_name==selected->replacement;});
+        if(kept!=out.components.end())merged.emplace(c.record.component_id,kept->record.component_id);
+        else selector=selected->replacement;
+        changed.insert(c.record.component_id);
     }
     if(changed.empty())return fail("The old Amity has no saved equipment to replace");
     for(const auto& e:approval.equipment)if(!selections.count(model::name_json(e.previous)))return fail("An equipment mapping does not refer to a saved old selector");
-    for(const auto& a:out.activities)if((a.source&&changed.count(*a.source))||(a.display&&changed.count(*a.display))||(a.audio&&changed.count(*a.audio))||(a.switch_device&&changed.count(*a.switch_device)))affected.push_back(a.activity_id);
+    for(auto& a:out.activities){
+        bool moved=false;
+        for(auto* reference:{&a.source,&a.display,&a.audio,&a.switch_device})if(*reference&&changed.count(**reference)){
+            moved=true;const auto kept=merged.find(**reference);if(kept!=merged.end())*reference=kept->second;
+        }
+        if(moved)affected.push_back(a.activity_id);
+    }
+    out.components.erase(std::remove_if(out.components.begin(),out.components.end(),[&](const auto& c){return merged.count(c.record.component_id);}),out.components.end());
     out.octopuses.erase(std::remove_if(out.octopuses.begin(),out.octopuses.end(),[&](const auto& owner){return owner.octopus_id==approval.previous;}),out.octopuses.end());
     if(!validate_configuration(out,error))return false;
     candidate=std::move(out);error.clear();return true;

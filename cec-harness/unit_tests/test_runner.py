@@ -390,6 +390,7 @@ class RunnerTests(unittest.TestCase):
                     "test_shared_wire_quick_choice",
                     "test_qualified_names", "test_missing_equipment",
                     "test_removal_cascade", "test_removal_replacement", "test_amity_replacement",
+                    "test_amity_replacement_same_equipment",
                     "test_default_physical_address_local",
                     "test_default_physical_address_local_scanned", "test_default_physical_address_remote",
                     "test_default_physical_address_remote_scanned",

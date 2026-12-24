@@ -471,8 +471,10 @@ window.amityInterface=(()=>{
     const saved=component.qualified_name;if(saved?.octopus_id!==board.octopus_id)continue;
     // Saved names omit their consortium, which the configuration states once.
     const previous={consortium_id:snapshot.consortium_id,...saved},matches=seen.filter(n=>n.osd_name===previous.osd_name);
-    rows.push({key:component.component_id+'|'+JSON.stringify(previous),component_id:component.component_id,name:component.label||previous.osd_name,previous,found:matches.find(n=>samePort(n,previous))||matches[0]||null});
+    rows.push({key:component.component_id+'|'+JSON.stringify(previous),component_id:component.component_id,name:component.label||previous.osd_name,previous,matches,found:matches.find(n=>samePort(n,previous))||null});
    }
+   // Different equipment can share a name, so each connection stands for one entry while there are enough.
+   for(const row of rows)if(!row.found)row.found=row.matches.find(n=>!rows.some(other=>other.found===n))||row.matches[0]||null;
    // Unseen equipment moves with seen equipment from its old connection, or keeps that connection.
    for(const row of rows){
     if(row.found){row.port=row.found;row.status=samePort(row.found,row.previous)?'found':'moved';continue;}
@@ -520,6 +522,9 @@ window.amityInterface=(()=>{
    if(!next.rows.length)notes.append(node('p','warning',`${old} has no saved equipment to move. Use Remove instead.`));
    if(moved.length)notes.append(node('p','warning',`${listNames(moved)} ${moved.length>1?'are on different connections than they were':'is on a different connection than it was'} on ${old}. If that’s a mistake, fix the HDMI cables and press Scan HDMI.`));
    if(next.rows.length&&!next.ports.length)notes.append(node('p','warning',`Equipment that shared a connection on ${old} is on different connections now. Check the HDMI cables, then press Scan HDMI.`));
+   const saved=new Map();
+   for(const row of next.rows){const key=JSON.stringify([row.previous.osd_name,row.port.tentacle_id,row.port.side]);if(!saved.has(key))saved.set(key,[]);saved.get(key).push(`${row.name} (${portName(row.previous)})`);}
+   for(const names of saved.values())if(names.length>1)notes.append(node('p','warning',`${listNames(names)} will become one, because they have the same name and connection on ${next.name}. If they are different devices, check that they are all connected and turned on, then press Scan HDMI.`));
    for(const row of next.rows.filter(row=>row.status==='missing'&&row.reason!=='chosen'))notes.append(node('p','note',row.reason==='mate'?`${row.name} wasn’t found. It moves with ${row.mate.name}, which shared its connection.`:row.reason==='same'?`${row.name} wasn’t found. It keeps the connection it had on ${old}. Change it if it’s connected somewhere else.`:`${row.name} wasn’t found. Choose its connection on ${next.name}.`));
    if(next.activities.length){const items=node('ul');for(const activity of next.activities)items.append(node('li',null,activity));summary.append(node('p',null,`These activities will use ${next.name}:`),items);}
    summary.append(node('p',null,`${old} will be removed from this system.`));

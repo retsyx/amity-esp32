@@ -105,3 +105,54 @@ def test_amity_replacement():
             _exercise(main, keyboard, playback, new, local)
             _exercise(main, keyboard, numeric, new, local, source=False)
             review.assert_retained()
+
+
+def test_amity_replacement_same_equipment():
+    """Equipment saved on both Amities, and twice on the old one, meets at one connection."""
+    main, previous, replacement = DUT("amity-dut"), DUT("amity-dut-2"), DUT("amity-dut-4")
+    local = _equipment(main, 0, "Local")
+    first, second = (_equipment(previous, adapter, "Same") for adapter in (0, 1))
+    new = _equipment(replacement, 0, "Same")
+    components = (*local, *first, *second, *new)
+
+    with TestBed(main, previous, replacement, *components, members=(previous, replacement)):
+        with ExitStack() as resources:
+            keyboard = resources.enter_context(main.pair_ble_keyboard())
+            removed = resources.enter_context(main.add_amity(previous))
+            removed.assert_connected()
+            added = resources.enter_context(main.add_amity(replacement))
+            added.assert_connected()
+            scan = main.scan_hdmi()
+            scan.assert_contains_only(*components)
+            for component in components:
+                scan.assert_on(component, component.endpoint)
+
+            # The TV and the AVR are saved at all three connections, the player
+            # only at the two of the old Amity.
+            own = resources.enter_context(main.create_activity(
+                "Replacement own", display=new[0], audio=new[1], source=None,
+                switch_device=new[1], switch_input=3))
+            playback, other = (resources.enter_context(main.create_activity(
+                name, display=equipment[0], audio=equipment[1], source=equipment[2]))
+                for name, equipment in (("Replacement playback", first), ("Replacement second", second)))
+            numeric = resources.enter_context(main.create_activity(
+                "Replacement numeric input", display=second[0], audio=second[1], source=None,
+                switch_device=second[1], switch_input=4))
+
+            for activity, equipment in ((own, new), (playback, first), (other, second)):
+                inactive = tuple(component for component in components if component not in equipment)
+                _exercise(main, keyboard, activity, equipment, inactive, source=activity is not own)
+
+            for component in (*first, *second):
+                component.power_off()
+            scan = main.scan_hdmi()
+            scan.assert_contains_only(*local, *new)
+            for component in (*local, *new):
+                scan.assert_on(component, component.endpoint)
+            review = ReplacementReview(removed, added, (own, playback, other, numeric),
+                                       (*zip(first, new, strict=True), *zip(second, new, strict=True)))
+            review.apply()
+
+            for activity in (own, playback, other, numeric):
+                _exercise(main, keyboard, activity, new, local, source=activity in (playback, other))
+            review.assert_retained()

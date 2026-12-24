@@ -45,10 +45,13 @@ function fixture(options={}){
  const join=()=>{
   configuration.octopuses.push({octopus_id:other,supported_tentacles:1});system.named_devices.push({octopus_id:other,hostname:'amity-replacement'});
   system.membership.peers.push({octopus_id:other,enrolled:true,ready:true,boot_id:'e'.repeat(32),supported_tentacles:1,configured_tentacles_mask:1});
-  system.observations=options.late?[]:[observed()];
+  system.observations=options.late?[]:options.twice?options.twice.map(tentacle_id=>({...observed(),qualified_name:{...previous,octopus_id:other,tentacle_id}})):[observed()];
+  if(options.twice)Object.assign(system.membership.peers.at(-1),{supported_tentacles:4,configured_tentacles_mask:15});
  };
  if(options.replacement||options.joinable)configuration.components[0].qualified_name=strip(previous);
  if(options.moved)configuration.components.push({component_id:'c'.repeat(32),qualified_name:strip(soundbar)});
+ // A second display with the same name, on another adapter of the Amity that is replaced.
+ if(options.twice)configuration.components.push({component_id:'c'.repeat(32),label:'Projector',qualified_name:strip({...previous,tentacle_id:1})});
  if(options.replacement)join();
  const request=async(path,data)=>{
   if(data===undefined)reads.push(path);else posts.push([path,structuredClone(data)]);
@@ -160,6 +163,15 @@ function fixture(options={}){
  await moved.click(moved.button('Replace'));const movedSent=moved.posts.at(-1)[1];
  assert.deepEqual(movedSent.ports,[{previous:port,replacement:{...port,octopus_id:moved.other,side:'back'}}]);
  assert.deepEqual(movedSent.equipment[1],{component_id:'c'.repeat(32),previous:moved.soundbar,replacement:{...moved.soundbar,octopus_id:moved.other,side:'back'},same_equipment_confirmed:true});
+ // Two displays with one name go to the two connections that have it. If only one is found, they become one and the dialog says so.
+ const same=[];for(const [seen,moved,merged] of [[[0,1],[0,1],false],[[2,3],[2,3],false],[[3,1],[3,1],false],[[1],[1,1],true],[[2],[2,2],true]]){
+  const f=await reviewing({replacement:true,twice:seen});same.push(f);
+  assert.equal(/Display \(Adapter 1 · Display\) and Projector \(Adapter 2 · Display\) will become one, because they have the same name and connection on amity-replacement\./.test(f.dialog().textContent),merged);
+  assert.equal(/will become one/.test(f.dialog().textContent),merged);
+  await unplug(f);await f.click(f.button('Replace'));const [path,sent]=f.posts.at(-1);assert.equal(path,'replacements/apply');
+  assert.deepEqual(sent.equipment.map(row=>row.replacement.tentacle_id),moved);
+  assert.deepEqual(sent.ports.map(row=>[row.previous.tentacle_id,row.replacement.tentacle_id]),merged?[[0,moved[0]]]:[[0,moved[0]],[1,moved[1]]]);
+ }
  // Scan HDMI finds equipment the replacement had not reported yet.
  const late=await reviewing({replacement:true,late:true});
  assert.match(late.dialog().textContent,/Display wasn’t found\. It keeps the connection it had on amity-member\./);
@@ -175,6 +187,6 @@ function fixture(options={}){
  const failing=await reviewing({replacement:true,applyError:true});await unplug(failing);await failing.click(failing.button('Replace'));
  assert.match(failing.messages.at(-1)[0],/Equipment or configuration changed/);assert.equal(failing.messages.at(-1)[1],true);assert.equal(failing.button('Replace').disabled,false);
  assert.equal(failing.configuration.octopuses.length,3);assert.ok(!failing.messages.some(([text])=>/replaced/.test(text)));
- assert.deepEqual([...cancelled.errors,...normal.errors,...stale.errors,...relabelled.errors,...wrongSet.errors,...saved.errors,...metadata.errors,...actions.errors,...joining.errors,...chosen.errors,...moved.errors,...late.errors,...changing.errors,...failing.errors],[]);
+ assert.deepEqual([...cancelled.errors,...normal.errors,...stale.errors,...relabelled.errors,...wrongSet.errors,...saved.errors,...metadata.errors,...actions.errors,...joining.errors,...chosen.errors,...moved.errors,...late.errors,...changing.errors,...failing.errors,...same.flatMap(f=>f.errors)],[]);
  console.log('PASS removal UI: fresh exact activity review across all roles, inert cancel, stale review rejection, complete disappearance, saved-only purge, and Replace through an added or new Amity with derived connections');
 })().catch(error=>{console.error(error);process.exitCode=1;});

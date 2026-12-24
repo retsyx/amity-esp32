@@ -38,6 +38,7 @@ class PhysicalScan:
 class ReplacementFixture(CascadeFixture):
     # The replacement needs a second wired adapter; the previous board does not.
     candidate_name = "amity-dut-4"
+    replacement_name, replacement_adapter = "amity-dut-2", 1
 
     def __init__(self):
         self.apply_mutation = None
@@ -45,7 +46,7 @@ class ReplacementFixture(CascadeFixture):
         self.replacement = None
         super().__init__()
         self.member.member_boot, self.member.timeout = self.member_boot, 10
-        self.new_dut = DUT("amity-dut-2")
+        self.new_dut = DUT(self.replacement_name)
         self.new_dut._testbed = self.bed
         self.bed.duts = (*self.bed.duts, self.new_dut)
         self.bed.members = (self.candidate, self.new_dut)
@@ -62,7 +63,7 @@ class ReplacementFixture(CascadeFixture):
                                                "hostname": self.replacement.name})
         self.config["octopuses"].append({**self.owner(self.replacement.device_id), "supported_tentacles": 4})
         self.old = self.components(self.candidate, 0, PowerState.OFF)
-        self.new = self.components(self.new_dut, 1, PowerState.STANDBY)
+        self.new = self.components(self.new_dut, self.replacement_adapter, PowerState.STANDBY)
         self.pairs = tuple(zip(self.old, self.new))
         self.system["observations"] = [self.observation(component) for component in self.new]
         self.bed.components = self.bed.session.components = (*self.old, *self.new)
@@ -110,8 +111,15 @@ class ReplacementFixture(CascadeFixture):
             component = next(row for row in result["components"]
                              if row["component_id"] == mapping["component_id"])
             if {"consortium_id": result["consortium_id"], **component["qualified_name"]} == mapping["previous"]:
-                component["qualified_name"] = {key: value for key, value in mapping["replacement"].items()
-                                               if key != "consortium_id"}
+                name = {key: value for key, value in mapping["replacement"].items() if key != "consortium_id"}
+                kept = next((row for row in result["components"] if row["qualified_name"] == name), None)
+                if kept is None:
+                    component["qualified_name"] = name
+                    continue
+                result["components"].remove(component)
+                for row in result["activities"]:
+                    row.update({role: kept["component_id"] for role in self.roles
+                                if row.get(role) == component["component_id"]})
         return result
 
     def request(self, path, data=None, **kwargs):
@@ -146,6 +154,54 @@ class ReplacementFixture(CascadeFixture):
 
     def posts(self, action):
         return [data for path, data in self.calls if data is not None and path == "/api/replacements/" + action]
+
+
+class SameEquipmentFixture(ReplacementFixture):
+    """The TV and AVR are saved on both boards; all equipment is saved on two old adapters."""
+
+    candidate_name = "amity-dut-2"
+    replacement_name, replacement_adapter = "amity-dut-4", 0
+
+    def __init__(self):
+        super().__init__()
+        second = self.components(self.candidate, 1, PowerState.OFF)
+        self.pairs = (*self.pairs, *zip(second, self.new))
+        self.bed.components = self.bed.session.components = (*self.old, *second, *self.new)
+        for component in second:
+            component._session = self.bed.session
+        self.own = self.save("a", self.new[:2])
+        self.other = self.save("d", second)
+        self.resources = [*self.resources, self.own, self.other]
+        self.bed._activities = self.resources
+        self.advance()
+
+    def save(self, prefix, components):
+        """Save an activity and its own entries for a TV, an AVR and perhaps a player."""
+        records = {role: {"component_id": prefix + str(number) * 31, "label": component.name, "kind": kind,
+                          "qualified_name": {"octopus_id": component.dut.identity.device_id,
+                                             "tentacle_id": component.tentacle, "side": component.direction,
+                                             "osd_name": component.name}}
+                   for number, (role, kind, component) in enumerate(
+                       zip(("display", "audio", "source"), ("display", "receiver", "source"), components), 1)}
+        self.config["components"].extend(deepcopy(list(records.values())))
+        row = {"activity_id": prefix + "9" * 31, "label": "Same " + prefix, "source": None, "display": None,
+               "audio": None, "switch_device": None, "switch_input": 0,
+               **{role: record["component_id"] for role, record in records.items()}}
+        if "source" not in records:
+            row.update(switch_device=row["audio"], switch_input=3)
+        self.config["activities"].append(row)
+        self.config["activity_order"].append(row["activity_id"])
+        self.config["external_slots"].append({"slot": len(self.config["external_slots"]), "activity_id": row["activity_id"],
+                                              "tombstone": False, "hidden": False, "alias": ""})
+        activity = SavedActivity()
+        activity.__dict__.update(
+            dut=self.main, boot=self.boot, _testbed=self.bed, _created=True, _closed=False, _needs_standby=False,
+            activity_id=row["activity_id"], _created_row=self.editor_row(row), scan=None, _action_scan=None,
+            _new_equipment={record["component_id"]: deepcopy(record) for record in records.values()},
+            _allocated_equipment={record["component_id"] for record in records.values()},
+            components={"switch": None if "source" in records else components[1], "source": None,
+                        **dict(zip(records, components))})
+        return activity
 
 
 def corruptions():
@@ -212,6 +268,60 @@ class ReplacementTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             review.apply()
         self.assertEqual(len(fixture.posts("apply")), 1)
+
+    def test_equipment_saved_twice_becomes_the_entry_at_its_new_connection(self):
+        fixture = SameEquipmentFixture()
+        before = deepcopy(fixture.config)
+        own, other = fixture.own, fixture.other
+        own_equipment, own_row = deepcopy(own._new_equipment), deepcopy(own._created_row)
+        review = fixture.review()
+        self.assertEqual(len(review.payload["equipment"]), 6)
+        self.assertEqual([port["previous"]["tentacle_id"] for port in review.payload["ports"]], [0, 0])
+        self.assertNotIn(own.activity_id, review.affected)
+        review.apply().assert_retained()
+        kept = {"display": own._created_row["display"], "audio": own._created_row["audio"],
+                "source": "component:" + "4" * 32}
+        self.assertEqual({row["component_id"] for row in fixture.config["components"]}
+                         - {row["component_id"] for row in before["components"]}, set())
+        self.assertEqual([row["component_id"] for row in fixture.config["components"]
+                          if row["qualified_name"]["octopus_id"] == fixture.replacement.device_id],
+                         ["4" * 32, *own_equipment])
+        for activity in fixture.resources:
+            row = activity._created_row
+            self.assertIn(row, fixture.editor()["activities"])
+            self.assertTrue(all(row[role] in ("", kept[role]) for role in kept if activity is not own))
+            self.assertTrue(set(activity.components.values()) <= {None, *fixture.new})
+            self.assertEqual(set(activity._new_equipment), activity._allocated_equipment)
+        self.assertEqual({role: other._created_row[role] for role in kept}, kept)
+        self.assertEqual((own._new_equipment, own._created_row), (own_equipment, own_row))
+        self.assertEqual(other._new_equipment, {})
+
+    def test_equipment_with_one_name_goes_to_each_connection_that_has_it(self):
+        fixture = SameEquipmentFixture()
+        for adapters, expected in (((0,), {0: 0, 1: 0}), ((0, 1), {0: 0, 1: 1}),
+                                   ((2, 3), {0: 2, 1: 3}), ((3, 1), {0: 3, 1: 1})):
+            with self.subTest(adapters=adapters):
+                fixture.system["observations"] = [fixture.observation(component, tentacle=adapter)
+                                                  for adapter in adapters for component in fixture.new]
+                planned, _, _ = replacement_proposal(fixture.config, fixture.system, fixture.member.device_id,
+                                                     fixture.replacement.device_id)
+                self.assertEqual(len(planned["equipment"]), 6)
+                for row in planned["equipment"]:
+                    self.assertEqual(row["replacement"]["tentacle_id"], expected[row["previous"]["tentacle_id"]])
+
+    def test_merged_equipment_that_keeps_another_entry_is_rejected(self):
+        def second_entry(config):
+            config["components"].append({**config["components"][-1], "component_id": "e" * 32})
+
+        def old_reference(config):
+            config["activities"][-1].update(display="d" + "1" * 31)
+
+        for mutation in (second_entry, old_reference):
+            with self.subTest(fault=mutation.__name__):
+                fixture = SameEquipmentFixture()
+                fixture.apply_mutation = mutation
+                with self.assertRaisesRegex(AssertionError, "exact saved activity configuration"):
+                    fixture.review().apply()
 
     def test_changed_applied_saved_intent_cannot_rebind_activity_evidence(self):
         for name, mutation in corruptions().items():

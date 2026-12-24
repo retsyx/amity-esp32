@@ -1266,6 +1266,14 @@ activities must operate before and after replacement, with fresh physical CEC
 power, routing, key and standby evidence from the selected equipment. No
 activity is recreated to make the replacement work.
 
+`--test amity_replacement_same_equipment` replaces `amity-dut-2` with
+`amity-dut-4` after four activities saved the same-named TV and AVR on two
+adapters of the old board and on the new one, and the player on the two old
+adapters. Replace must be accepted and leave one entry for each piece of
+equipment: the new board's own, or else the first old one. The activities then
+control the TV, AVR and player at the new connection, and an activity that used
+the new board before is unchanged.
+
 ## Default physical address changes
 
 `--test default_physical_address` runs four cases on adapter 0 of `amity-dut`
@@ -1628,6 +1636,8 @@ three-owner scenario, `--test consortium_four_duts` for the four-owner scenario,
 saved identities, then adding a different board and proving both owners' physical control,
 `--test amity_replacement` for confirmed hardware replacement with retained activity
 configuration and physical control through the replacement adapter,
+`--test amity_replacement_same_equipment` for a replacement whose equipment is already saved
+on the new board, or twice on the old one,
 `--test default_physical_address` for four local/member scanned/fallback cases,
 `--test hostname` for local and two-board hostname changes across reboots,
 `--test ble_keyboard` for six real BLE keyboard cases (requires an unpaired main),

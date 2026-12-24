@@ -30,7 +30,8 @@ def replacement_proposal(configuration, system, previous_id, replacement_id):
     """Plan a replacement as the UI's Replace review does, without overrides.
 
     The saved equipment of the failed Amity is matched by OSD name against
-    the replacement's resolved observations, preferring the same connector.
+    the replacement's resolved observations, preferring the same connector and
+    then one that no other saved equipment has.
     Unseen equipment follows equipment that shared its old connector, or
     keeps that connector. Each old connector maps to the single connector
     its equipment now uses. Returns the request body the UI submits (without
@@ -51,8 +52,12 @@ def replacement_proposal(configuration, system, previous_id, replacement_id):
         if previous is None or previous["octopus_id"] != previous_id:
             continue
         matches = [name for name in seen if name.get("osd_name") == previous["osd_name"]]
-        found = next((name for name in matches if _same_port(name, previous)), matches[0] if matches else None)
-        rows.append({"component_id": component.get("component_id"), "previous": previous, "found": found})
+        rows.append({"component_id": component.get("component_id"), "previous": previous, "matches": matches,
+                     "found": next((name for name in matches if _same_port(name, previous)), None)})
+    for row in rows:
+        if row["found"] is None and row["matches"]:
+            taken = [other["found"] for other in rows]
+            row["found"] = next((name for name in row["matches"] if name not in taken), row["matches"][0])
     for row in rows:
         if row["found"] is not None:
             row["port"] = row["found"]
@@ -108,9 +113,10 @@ class ReplacementReview:
 
     Only unchanged equipment allocated by these fixture activities may move.
     The submitted mapping is the UI's own plan, which must equal the fixture's
-    physical moves. After exact saved-data verification, update the fixtures'
-    expected physical recipients and cleanup records, without writing
-    activities or equipment.
+    physical moves. Several old entries may name one new component. They become
+    the entry already saved there, or else the first of them. After exact
+    saved-data verification, update the fixtures' expected physical recipients
+    and cleanup records, without writing activities or equipment.
     """
 
     def __init__(self, previous, replacement, activities, equipment_pairs):
@@ -131,9 +137,8 @@ class ReplacementReview:
                        or not activity._created or activity._closed or activity._needs_standby
                        for activity in self.activities)):
             raise MembershipConflict("Replacement needs verified fixture members and saved standby activities")
-        if (not self.pairs or len({old for old, new in self.pairs}) != len(self.pairs)
-                or len({new for old, new in self.pairs}) != len(self.pairs)):
-            raise MembershipConflict("Replacement needs distinct old and new equipment pairs")
+        if not self.pairs or len({old for old, new in self.pairs}) != len(self.pairs):
+            raise MembershipConflict("Replacement needs one new recipient for each old equipment")
         for old, new in self.pairs:
             if (old.dut is not previous.candidate or new.dut is not replacement.candidate
                     or type(old) is not type(new) or old.name != new.name
@@ -208,7 +213,7 @@ class ReplacementReview:
             if [row for row in editor["activities"] if row.get("activity_id") == activity.activity_id] != [activity._created_row]:
                 raise MembershipConflict("Replacement cannot change an edited or missing fixture activity")
             created.update(activity._new_equipment)
-        equipment, ports, matched = [], {}, set()
+        equipment, ports, matched, self.merged = [], {}, set(), {}
         for component in self.expected["components"]:
             name = _saved_name(self.expected, component)
             if name is None or name["octopus_id"] != self.previous.device_id:
@@ -230,10 +235,26 @@ class ReplacementReview:
                 raise MembershipConflict("Equipment mappings disagree on a replacement connector")
             ports[key] = {"previous": port, "replacement": mapped}
             # The saved name keeps only the connection and OSD name.
-            component["qualified_name"] = {key: target[key] for key in ("octopus_id", "tentacle_id", "side", "osd_name")}
+            moved = {key: target[key] for key in ("octopus_id", "tentacle_id", "side", "osd_name")}
+            kept = next((row["component_id"] for row in self.expected["components"]
+                         if row.get("qualified_name") == moved), None)
+            if kept is None:
+                component["qualified_name"] = moved
+            else:
+                self.merged[component["component_id"]] = kept
             matched.add(old)
         if matched != {old for old, new in self.pairs}:
             raise MembershipConflict("Replacement mapping includes unsaved equipment")
+        self.expected["components"] = [row for row in self.expected["components"]
+                                       if row["component_id"] not in self.merged]
+        for row in self.expected["activities"]:
+            for role in ("display", "source", "audio", "switch_device"):
+                if row.get(role) in self.merged:
+                    row[role] = self.merged[row[role]]
+        # Like the UI, map only the first of several old connectors to one new connector.
+        planned = {}
+        for port in ports.values():
+            planned.setdefault(tuple(port["replacement"].values()), port)
         affected = set(self.previous._affected_activities(config, {self.previous.device_id}))
         if not affected or not affected <= {activity.activity_id for activity in self.activities}:
             raise MembershipConflict("Replacement affects an activity outside the fixture")
@@ -246,7 +267,19 @@ class ReplacementReview:
                 "expected_target_boot_id": self.previous.member_boot,
                 "previous_octopus_id": self.previous.device_id,
                 "replacement_octopus_id": self.replacement.device_id,
-                "old_hardware_isolated": True, "ports": list(ports.values()), "equipment": equipment}
+                "old_hardware_isolated": True, "ports": list(planned.values()), "equipment": equipment}
+
+    def _kept_row(self, row):
+        """Return an editor row whose merged equipment selections name the kept entries."""
+        def kept(selector):
+            identity = selector.removeprefix("component:")
+            return "component:" + self.merged[identity] if identity in self.merged else selector
+
+        row = deepcopy(row)
+        row.update({role: kept(row[role]) for role in ("display", "source", "audio") if role in row})
+        if row.get("switch"):
+            row["switch"]["device"] = kept(row["switch"]["device"])
+        return row
 
     def _reviewed(self, snapshot):
         """Return the UI's plan, which must equal the fixture's physical moves."""
@@ -305,7 +338,9 @@ class ReplacementReview:
             records = {row["component_id"]: row for row in self.expected["components"]}
             for activity in self.activities:
                 activity._new_equipment = {identity: deepcopy(records[identity])
-                                           for identity in activity._new_equipment}
+                                           for identity in activity._new_equipment if identity not in self.merged}
+                activity._allocated_equipment = activity._allocated_equipment - set(self.merged)
+                activity._created_row = self._kept_row(activity._created_row)
             self._assert_saved()
             if operation.get("reset") not in {"scheduled", "offline"}:
                 raise AssertionError("Replacement did not resolve the old member's removal")
