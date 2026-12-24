@@ -264,15 +264,15 @@
       "id": "assembly-expiry-unchecked",
       "check": "an expired assembly ends the connection",
       "file": "components/consortium/gatt_transport.cpp",
-      "find": "if(((!server_channel||!server_channel->authenticated())&&now_ms()-channel_started>=30000)||(record_started&&now_ms()-record_started>=30000)){\n            close_channel();++failed_proofs;ble_gap_terminate(work.connection",
-      "replace": "if(false){\n            close_channel();++failed_proofs;ble_gap_terminate(work.connection"
+      "find": "if(peer_expired(connected)){\n            close_channel();++failed_proofs;ble_gap_terminate(work.connection",
+      "replace": "if(false&&peer_expired(connected)){\n            close_channel();++failed_proofs;ble_gap_terminate(work.connection"
     },
     {
       "id": "assembly-expiry-30001",
       "check": "an assembly expires at 30 s",
       "file": "components/consortium/gatt_transport.cpp",
-      "find": "if(((!server_channel||!server_channel->authenticated())&&now_ms()-channel_started>=30000)||(record_started&&now_ms()-record_started>=30000)){\n            close_channel();++failed_proofs;ble_gap_terminate(work.connection",
-      "replace": "if(((!server_channel||!server_channel->authenticated())&&now_ms()-channel_started>=30001)||(record_started&&now_ms()-record_started>=30001)){\n            close_channel();++failed_proofs;ble_gap_terminate(work.connection"
+      "find": "record_started&&now-record_started>=30000",
+      "replace": "record_started&&now-record_started>=30001"
     },
     {
       "id": "assembly-expiry-keeps-link",
@@ -285,8 +285,43 @@
       "id": "idle-expiry-unchecked",
       "check": "an idle worker ends an expired assembly",
       "file": "components/consortium/gatt_transport.cpp",
-      "find": "if(channel_live&&(((!server_channel||!server_channel->authenticated())&&now_ms()-channel_started>=30000)||(record_started&&now_ms()-record_started>=30000))){",
-      "replace": "if(false){"
+      "find": "if((channel_live||connection!=BLE_HS_CONN_HANDLE_NONE)&&peer_expired(connected)){",
+      "replace": "if(false&&peer_expired(connected)){"
+    },
+    {
+      "id": "silent-peer-kept",
+      "check": "a peer that sent nothing is disconnected",
+      "file": "components/consortium/gatt_transport.cpp",
+      "find": "if((channel_live||connection!=BLE_HS_CONN_HANDLE_NONE)&&peer_expired(connected)){",
+      "replace": "if(channel_live&&peer_expired(connected)){"
+    },
+    {
+      "id": "silent-peer-counted",
+      "check": "a silent peer has not failed a proof",
+      "file": "components/consortium/gatt_transport.cpp",
+      "find": "if(channel_live)++failed_proofs;",
+      "replace": "++failed_proofs;"
+    },
+    {
+      "id": "hello-expiry-10001",
+      "check": "a peer has ten seconds for a valid hello",
+      "file": "components/consortium/gatt_transport.cpp",
+      "find": "now-std::max(connected,channel_closed)>=10000",
+      "replace": "now-std::max(connected,channel_closed)>=10001"
+    },
+    {
+      "id": "refused-hello-no-time",
+      "check": "a refused hello leaves ten seconds for another",
+      "file": "components/consortium/gatt_transport.cpp",
+      "find": "now-std::max(connected,channel_closed)>=10000",
+      "replace": "now-connected>=10000"
+    },
+    {
+      "id": "handshake-expiry-as-hello",
+      "check": "a valid hello leaves thirty seconds for the proof",
+      "file": "components/consortium/gatt_transport.cpp",
+      "find": "now-channel_started>=30000",
+      "replace": "now-channel_started>=10000"
     },
     {
       "id": "interleaved-record-accepted",

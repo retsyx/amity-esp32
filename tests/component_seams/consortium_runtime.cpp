@@ -32,6 +32,7 @@ esp_err_t amity::consortium::runtime_open_enrollment(uint64_t radio_generation) 
     return AMITY_SEAM(amity::consortium::runtime_open_enrollment, radio_generation);
 }
 void amity::consortium::runtime_close_enrollment() { AMITY_SEAM(amity::consortium::runtime_close_enrollment); }
+bool amity::consortium::runtime_end_enrollment() { return AMITY_SEAM(amity::consortium::runtime_end_enrollment); }
 bool amity::consortium::runtime_cancel_radio_workflows() { return AMITY_SEAM(amity::consortium::runtime_cancel_radio_workflows); }
 esp_err_t amity::consortium::runtime_register_gatt() { return AMITY_SEAM(amity::consortium::runtime_register_gatt); }
 auto amity::consortium::runtime_admission_status() -> RuntimeAdmissionStatus {

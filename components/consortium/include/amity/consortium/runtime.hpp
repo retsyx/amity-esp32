@@ -39,6 +39,10 @@ bool runtime_original_setup_eligible();
 // Called only by a physically authorized setup action; never an HTTP password alone.
 esp_err_t runtime_open_enrollment(uint64_t radio_generation);
 void runtime_close_enrollment();
+// Closes the open window so that a new button hold can start it again. False,
+// with nothing changed, without a window, while a main has this board join the
+// network, or once a main has added it.
+bool runtime_end_enrollment();
 // Cancels only transient radio work; prepared/committed journals are retained.
 bool runtime_cancel_radio_workflows();
 // Register before esp_matter::start. No second NimBLE/provisioning host is started.

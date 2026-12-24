@@ -622,8 +622,8 @@
       "id": "server-session-unchanged",
       "check": "each admitted connection is a new session",
       "file": "components/consortium/gatt_transport.cpp",
-      "find": "else{++server_session;server_connection=event->connect.conn_handle;}",
-      "replace": "else{server_connection=event->connect.conn_handle;}"
+      "find": "else{++server_session;server_connection=event->connect.conn_handle;server_connected=now_ms();}",
+      "replace": "else{server_connection=event->connect.conn_handle;server_connected=now_ms();}"
     },
     {
       "id": "timing-under-lock",

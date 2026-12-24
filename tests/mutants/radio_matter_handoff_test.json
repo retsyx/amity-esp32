@@ -596,6 +596,27 @@
       "file": "components/radio_control/radio_control.cpp",
       "find": "void peripheral_uncertain(){PeripheralLock lock;peripheral_tracking_failed=true;}",
       "replace": "void peripheral_uncertain(){PeripheralLock lock;Lock radio;peripheral_tracking_failed=true;}"
+    },
+    {
+      "id": "hold-again-by-inviter",
+      "check": "adding another Amity never ends this one's window",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(!inviter&&matter.owner==RadioMode::consortium_candidate){",
+      "replace": "if(matter.owner==RadioMode::consortium_candidate){"
+    },
+    {
+      "id": "hold-again-ignores-refusal",
+      "check": "a hold leaves the window of a saved addition",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(!runtime_end_enrollment())return ESP_ERR_INVALID_STATE;",
+      "replace": "runtime_end_enrollment();"
+    },
+    {
+      "id": "hold-again-unbounded",
+      "check": "a hold waits five seconds for the old window",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(checks++>=50)return ESP_ERR_TIMEOUT;",
+      "replace": "if(checks++>=51)return ESP_ERR_TIMEOUT;"
     }
   ]
 }

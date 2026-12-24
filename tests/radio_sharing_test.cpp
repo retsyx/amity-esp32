@@ -355,6 +355,43 @@ template <bool refused> void adding_window() {
     listens_again();
 }
 
+// Another hold of the button starts the window for adding this Amity again,
+// although a device that is not an Amity is connected to it and keeps it from
+// being found. The remotes are not listened for in between.
+void adding_window_again() {
+    begin(1);
+    ble::connect_cancel_delay(30);
+    const auto hold = [](uint64_t &generation) {
+        CHECK(reserve_consortium(false, generation) == ESP_OK && !remote_listening());
+        CHECK(gatt::gatt_server_open(generation, model::OctopusId::parse("0123456789abcdef0123456789abcdef").value(),
+                                     [](std::string_view, std::string &) { return ESP_OK; }) == ESP_OK);
+        CHECK(ble::advertising() && reservation().owner == RadioMode::consortium_candidate);
+    };
+    uint64_t first = 0, second = 0;
+    hold(first);
+    ble::accept(41);
+    amity_fake::advance_ms(5000);
+    CHECK(!ble::advertising() && ble::linked(41));
+    // As in runtime.cpp: the window closes at once, and its radio is returned
+    // once no owner's GAP procedure runs.
+    static uint64_t returned = 0;
+    amity_seam::install<&runtime_end_enrollment>([] {
+        gatt::gatt_server_close();
+        returned = reservation().generation;
+        return true;
+    });
+    const int64_t pressed = clock_ms();
+    ble::after(100, [] {
+        CHECK(gatt::gatt_quiescent());
+        release(returned);
+    });
+    hold(second);
+    CHECK(returned == first && second > first && !ble::linked(41) && clock_ms() - pressed <= 500);
+    // The first window's end no longer closes anything.
+    release(first);
+    CHECK(reservation().generation == second && ble::advertising());
+}
+
 // Setup takes the radio from this Amity searching for or connecting to another
 // one, which fails that step. Adding keeps the radio until its procedures and
 // its task have ended.
@@ -540,6 +577,7 @@ int main(int argc, char **argv) {
                                    {"pairing-security", pairing_link<true>},
                                    {"adding-window", adding_window<false>},
                                    {"adding-window-refused", adding_window<true>},
+                                   {"adding-window-again", adding_window_again},
                                    {"adding-scan", adding_client<false>},
                                    {"adding-connect", adding_client<true>},
                                    {"adding-ending", adding_ending},

@@ -21,7 +21,7 @@ PREFIX=r'''
 using namespace amity::consortium;using namespace amity::consortium::platform;
 using esp_err_t=int;constexpr int ESP_OK=0,ESP_ERR_INVALID_ARG=1,ESP_ERR_INVALID_STATE=2,ESP_ERR_NOT_SUPPORTED=3,ESP_FAIL=5;
 std::mutex lock,persistence_lock;Group group,durable;Identity identity;HostnameRegistry hostnames;
-uint64_t candidate_deadline=1000;bool candidate_passive=false,candidate_network_staged=false;unsigned saves=0;bool save_failure=false,registry_failure=false;std::string current_name="factory-name",proposal_bytes;std::vector<std::string> effects;
+uint64_t candidate_deadline=1000;bool candidate_passive=false,candidate_network_staged=false,candidate_network_busy=false;unsigned saves=0;bool save_failure=false,registry_failure=false;std::string current_name="factory-name",proposal_bytes;std::vector<std::string> effects;
 uint64_t now_ms(){return 100;}
 struct Network {std::function<esp_err_t(const std::string&)> set_hostname;std::function<std::string()> get_hostname;std::function<esp_err_t(const std::string&,const std::string&)> stage_connect;std::function<esp_err_t()> commit;std::function<esp_err_t()> rollback;}network;
 using RuntimeNetworkHooks=Network;
@@ -62,16 +62,16 @@ void joins_network_before_membership(){
  std::string response;bool joins=false;esp_err_t kept=ESP_OK;
  const auto start=[&]{
   reset();address.clear();joins=true;kept=ESP_OK;
-  network.stage_connect=[&](const std::string& ssid,const std::string& password){assert(ssid=="unit-network"&&password=="unit-password"&&locks_free());effects.push_back("join_network");if(joins)address="192.0.2.9";return joins?ESP_OK:ESP_FAIL;};
-  network.commit=[&]{assert(locks_free());effects.push_back("keep_network");return kept;};
+  network.stage_connect=[&](const std::string& ssid,const std::string& password){assert(ssid=="unit-network"&&password=="unit-password"&&locks_free()&&candidate_network_busy);effects.push_back("join_network");if(joins)address="192.0.2.9";return joins?ESP_OK:ESP_FAIL;};
+  network.commit=[&]{assert(locks_free()&&candidate_network_busy);effects.push_back("keep_network");return kept;};
   network.rollback=[]()->esp_err_t{assert(false);return ESP_FAIL;}; // The connection loop returns an unused network.
  };
- const auto unclaimed=[]{return !saves&&group.role==Group::unclaimed&&!candidate_passive&&current_name=="factory-name";};
+ const auto unclaimed=[]{return !candidate_network_busy&&!saves&&group.role==Group::unclaimed&&!candidate_passive&&current_name=="factory-name";};
  const std::string ready="{\"phase\":\"networked\",\"ready\":true}",failed="{\"phase\":\"networked\",\"ready\":false}";
  start();joins=false;assert(bootstrap_request(wifi(),response)==ESP_OK&&response==failed&&unclaimed()&&!candidate_network_staged&&status.phase=="network_failed");
  assert(bootstrap_request(prepare(),response)==ESP_ERR_INVALID_STATE&&unclaimed()); // Never prepared without a network.
  joins=true;assert(bootstrap_request(wifi(),response)==ESP_OK&&response==ready&&unclaimed()&&candidate_network_staged&&status.phase=="enrollment_open");
- assert(bootstrap_request(prepare(),response)==ESP_OK&&group.role==Group::prepared&&durable.role==Group::prepared&&!candidate_network_staged);
+ assert(bootstrap_request(prepare(),response)==ESP_OK&&group.role==Group::prepared&&durable.role==Group::prepared&&!candidate_network_staged&&!candidate_network_busy);
  assert(effects==std::vector<std::string>({"join_network","join_network","keep_network","persist_hostname","membership","retire","seal_admission"}));
  assert(bootstrap_request(prepare(),response)==ESP_OK&&std::count(effects.begin(),effects.end(),"keep_network")==1);
  assert(bootstrap_request(wifi(),response)==ESP_ERR_INVALID_STATE&&std::count(effects.begin(),effects.end(),"join_network")==2);

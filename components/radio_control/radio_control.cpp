@@ -200,8 +200,22 @@ esp_err_t reserve_consortium(bool inviter,uint64_t& generation){
     generation=0;
     if(!mutex)return ESP_ERR_INVALID_STATE;
     uint64_t handoff_generation=0;
+    // Fifty checks, five seconds, cover every wait for the radio below.
+    unsigned checks=0;
     RadioReservation matter;
     {Lock lock;matter=arbiter.reservation();}
+    if(!inviter&&matter.owner==RadioMode::consortium_candidate){
+        // Another button hold starts the Add window again, because a device
+        // that is not a main can have used it up. The old window returns the
+        // radio once its link and its work have ended.
+        if(!runtime_end_enrollment())return ESP_ERR_INVALID_STATE;
+        while(true){
+            {Lock lock;matter=arbiter.reservation();}
+            if(matter.owner==RadioMode::operational)break;
+            if(checks++>=50)return ESP_ERR_TIMEOUT;
+            vTaskDelay(pdMS_TO_TICKS(100));
+        }
+    }
     if(matter.owner==RadioMode::matter_induction){
         // SDK advertising changes use CHIP -> radio ordering. Never close an
         // incoming physical connection just to take over its radio workflow.
@@ -237,9 +251,6 @@ esp_err_t reserve_consortium(bool inviter,uint64_t& generation){
             }
         }
     }
-    // Share the original fifty-check/five-second cancellation budget between
-    // the idle Matter handoff and the requested Amity radio workflow.
-    unsigned checks=0;
     const auto wait_cleanup=[&](uint64_t expected,bool matter_handoff){
         while(checks++<50){
             {

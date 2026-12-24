@@ -342,32 +342,133 @@ void encrypted_first() {
     CHECK(gatt::response_record == 1 && gatt::response_status == 2 && gatt::failed_proofs == 1);
 }
 
-// A record still assembling 30 s after its first fragment ends the
-// connection without crypto, whether its next fragment or the idle worker
-// finds it.
-void assembly_expiry() {
+// The peer's connection ended this many times in all, the last on this link.
+void check_ended(size_t times, uint16_t handle) {
+    const auto ended = ble::terminations();
+    CHECK(ended.size() == times && ended.back().handle == handle && ended.back().reason == BLE_ERR_REM_USER_CONN_TERM);
+}
+
+// The ended link is gone and the window advertises again, for a main.
+void check_waits_for_main() {
+    amity_fake::advance_ms(1);
+    CHECK(gatt::server_open && gatt::server_connection == BLE_HS_CONN_HANDLE_NONE && ble_gap_adv_active());
+}
+
+// Any device can connect to the window. One that sends nothing for ten
+// seconds is disconnected, however many there have been, and a main can then
+// still add this board: silence is not a failed proof.
+void silent_peers() {
+    begin();
+    open();
+    for (uint16_t peer = 0; peer < 6; ++peer) {
+        const uint16_t handle = 41 + peer;
+        if (peer) {
+            ble::accept(handle);
+            ble::set_mtu(handle, 527);
+        }
+        work(9900);
+        CHECK(ble::terminations().size() == peer);
+        work(200);
+        check_ended(peer + 1u, handle);
+        CHECK(gatt::failed_proofs == 0 && !gatt::channel_live && handled.empty());
+        check_waits_for_main();
+    }
+    ble::accept(60);
+    ble::set_mtu(60, 527);
+    AdmissionClient main;
+    std::string reply;
+    CHECK(connect(main, 60) && request(main, "added", reply, 60) && reply == "reply:added");
+}
+
+// A hello that is still incomplete ten seconds after the connection ends it
+// without crypto, whether its next fragment or the idle worker finds it.
+void half_hello() {
     begin();
     open();
     const auto hello = client_hello();
     const auto half = hello.size() / 2;
+    amity_fake::advance_ms(5000);
     CHECK(ble::server_write(41, fragment(1, 0, hello.size(), 0, hello.substr(0, half))) == 0);
     work();
-    amity_fake::advance_ms(30000);
+    amity_fake::advance_ms(5000);
     CHECK(ble::server_write(41, fragment(1, 0, hello.size(), half, hello.substr(half))) == 0);
     work();
-    auto ended = ble::terminations();
-    CHECK(ended.size() == 1 && ended[0].handle == 41 && ended[0].reason == BLE_ERR_REM_USER_CONN_TERM);
+    check_ended(1, 41);
     CHECK(amity_fake::psa_keys() == 0 && !gatt::channel_live && gatt::failed_proofs == 1 && gatt::response_record == 0);
-    amity_fake::advance_ms(1);
+    check_waits_for_main();
     ble::accept(42);
     ble::set_mtu(42, 527);
+    work(5000);
     CHECK(ble::server_write(42, fragment(2, 0, hello.size(), 0, hello.substr(0, half))) == 0);
+    work(4900);
+    CHECK(ble::terminations().size() == 1 && gatt::channel_live);
+    work(200);
+    check_ended(2, 42);
+    CHECK(amity_fake::psa_keys() == 0 && !gatt::channel_live && gatt::failed_proofs == 2);
+}
+
+// A refused hello leaves the peer ten more seconds for a valid one.
+void refused_hello() {
+    begin();
+    open();
+    amity_fake::advance_ms(9000);
+    write_record(1, 0, std::string(64, 's'));
+    work();
+    CHECK(gatt::failed_proofs == 1 && !gatt::channel_live && ble::terminations().empty());
+    work(9900);
+    CHECK(ble::terminations().empty());
+    work(200);
+    check_ended(1, 41);
+    CHECK(gatt::failed_proofs == 1);
+}
+
+// After a valid hello the peer has thirty seconds for the handshake, whose
+// proof can take a slow main longer than ten.
+void handshake_expiry() {
+    begin();
+    open();
+    amity_fake::advance_ms(5000);
+    write_record(1, 0, client_hello());
+    work();
+    CHECK(gatt::server_channel && !gatt::server_channel->authenticated() && gatt::response_status == 1);
+    work(29900);
+    CHECK(ble::terminations().empty() && gatt::channel_live);
+    work(200);
+    check_ended(1, 41);
+    CHECK(!gatt::channel_live && gatt::failed_proofs == 1);
+}
+
+// An authenticated main may be quiet, but a record of its that is still
+// assembling 30 s after its first fragment ends the connection, whether its
+// next fragment or the idle worker finds it.
+void assembly_expiry() {
+    begin();
+    open();
+    AdmissionClient first;
+    CHECK(connect(first));
+    work(60000);
+    CHECK(ble::terminations().empty() && gatt::channel_live);
+    std::string sealed;
+    CHECK(first.encrypt("slow", sealed));
+    const auto half = sealed.size() / 2;
+    CHECK(ble::server_write(41, fragment(++records, 1, sealed.size(), 0, sealed.substr(0, half))) == 0);
+    work();
+    amity_fake::advance_ms(30000);
+    CHECK(ble::server_write(41, fragment(records, 1, sealed.size(), half, sealed.substr(half))) == 0);
+    work();
+    check_ended(1, 41);
+    CHECK(handled.empty() && !gatt::channel_live && gatt::failed_proofs == 1);
+    check_waits_for_main();
+    ble::accept(42);
+    ble::set_mtu(42, 527);
+    AdmissionClient second;
+    CHECK(connect(second, 42) && second.encrypt("slow", sealed));
+    CHECK(ble::server_write(42, fragment(++records, 1, sealed.size(), 0, sealed.substr(0, half))) == 0);
     work(29900);
     CHECK(ble::terminations().size() == 1 && gatt::channel_live);
     work(200);
-    ended = ble::terminations();
-    CHECK(ended.size() == 2 && ended[1].handle == 42 && amity_fake::psa_keys() == 0 && !gatt::channel_live);
-    CHECK(gatt::failed_proofs == 2);
+    check_ended(2, 42);
+    CHECK(handled.empty() && !gatt::channel_live && gatt::failed_proofs == 2);
 }
 
 // A fragment of another record while one is assembling ends the
@@ -398,6 +499,13 @@ void five_failures() {
     const auto ended = ble::terminations();
     CHECK(ended.size() == 1 && ended[0].handle == 41 && ended[0].reason == BLE_ERR_REM_USER_CONN_TERM);
     CHECK(ble::server_write(41, fragment(6, 0, 20, 0, std::string(20, 'h'))) == BLE_ATT_ERR_INSUFFICIENT_AUTHEN);
+    // Only the owner's next hold of the button opens it again.
+    gatt::gatt_server_close();
+    amity_fake::advance_ms(1);
+    open(10, 42);
+    CHECK(gatt::failed_proofs == 0);
+    AdmissionClient main;
+    CHECK(connect(main, 42));
 }
 
 }  // namespace
@@ -417,6 +525,10 @@ int main(int argc, char **argv) {
                                    {"closed-window", closed_window},
                                    {"passed-deadline", passed_deadline},
                                    {"encrypted-first", encrypted_first},
+                                   {"silent-peers", silent_peers},
+                                   {"half-hello", half_hello},
+                                   {"refused-hello", refused_hello},
+                                   {"handshake-expiry", handshake_expiry},
                                    {"assembly-expiry", assembly_expiry},
                                    {"interleaved-record", interleaved_record},
                                    {"five-failures", five_failures}}));

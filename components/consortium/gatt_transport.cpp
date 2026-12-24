@@ -38,6 +38,7 @@ QueueHandle_t create_work_queue(){return xQueueCreateStatic(work_queue_capacity,
 std::mutex state_mutex;
 uint64_t generation=0,deadline=0,server_session=0;
 uint16_t server_connection=BLE_HS_CONN_HANDLE_NONE,attribute_handle=0;
+uint64_t server_connected=0;
 std::string srv_response,advertised_name,server_id;uint32_t server_callback_cookie=0;
 BootstrapHandler server_handler;
 bool server_open=false,server_sealed=false,registered=false,worker_running=false;
@@ -52,17 +53,27 @@ uint32_t response_record=0;uint16_t response_offset=0;
 uint8_t response_endpoint=0,response_status=0;
 std::unique_ptr<AdmissionServer> server_channel;
 BootstrapRecords records;
-uint64_t channel_generation=0,channel_session=0,channel_started=0,record_started=0;
+uint64_t channel_generation=0,channel_session=0,channel_started=0,channel_closed=0,record_started=0;
 uint32_t pending_record=0;uint8_t pending_endpoint=0;
-void close_channel(){server_channel.reset();channel_live=false;channel_generation=channel_session=channel_started=record_started=0;pending_record=0;records.disconnect();}
+void close_channel(){server_channel.reset();channel_live=false;channel_generation=channel_session=channel_started=record_started=0;channel_closed=now_ms();pending_record=0;records.disconnect();}
+// A peer has ten seconds for a valid hello, after it connects or its channel
+// fails, and thirty for the handshake and for each record.
+bool peer_expired(uint64_t connected){
+    const auto now=now_ms();
+    if(!server_channel)return now-std::max(connected,channel_closed)>=10000;
+    return (!server_channel->authenticated()&&now-channel_started>=30000)||(record_started&&now-record_started>=30000);
+}
 // Runs only while a setup window is open or its channel is still closing.
 void worker_work(){
     Work work;
     while(true){
         if(xQueueReceive(work_queue,&work,pdMS_TO_TICKS(100))!=pdTRUE){
-            if(channel_live&&(((!server_channel||!server_channel->authenticated())&&now_ms()-channel_started>=30000)||(record_started&&now_ms()-record_started>=30000))){
-                uint16_t connection;{std::lock_guard<std::mutex> guard(state_mutex);connection=server_connection;}
-                close_channel();++failed_proofs;if(connection!=BLE_HS_CONN_HANDLE_NONE)ble_gap_terminate(connection,BLE_ERR_REM_USER_CONN_TERM);
+            uint16_t connection;uint64_t connected;{std::lock_guard<std::mutex> guard(state_mutex);connection=server_connection;connected=server_connected;}
+            if((channel_live||connection!=BLE_HS_CONN_HANDLE_NONE)&&peer_expired(connected)){
+                // A peer that sent nothing has not failed a proof. It must not
+                // close the window either.
+                if(channel_live)++failed_proofs;
+                close_channel();if(connection!=BLE_HS_CONN_HANDLE_NONE)ble_gap_terminate(connection,BLE_ERR_REM_USER_CONN_TERM);
             }
             std::lock_guard<std::mutex> guard(state_mutex);
             if(!server_open&&!channel_live&&!uxQueueMessagesWaiting(work_queue)){worker_running=false;return;}
@@ -70,16 +81,16 @@ void worker_work(){
         }
         processing_record=true;WorkFinished finished;
         if(work.close){close_channel();continue;}
-        std::string own_id;
+        std::string own_id;uint64_t connected;
         {std::lock_guard<std::mutex> guard(state_mutex);
             if(!server_open||generation!=work.generation||server_session!=work.session||server_connection!=work.connection||now_ms()>=deadline||failed_proofs>=5)continue;
-            own_id=server_id;
+            own_id=server_id;connected=server_connected;
         }
         if(channel_live&&(channel_generation!=work.generation||channel_session!=work.session))close_channel();
         if(!channel_live){
             channel_live=true;channel_generation=work.generation;channel_session=work.session;channel_started=now_ms();records.connect(work.generation);
         }
-        if(((!server_channel||!server_channel->authenticated())&&now_ms()-channel_started>=30000)||(record_started&&now_ms()-record_started>=30000)){
+        if(peer_expired(connected)){
             close_channel();++failed_proofs;ble_gap_terminate(work.connection,BLE_ERR_REM_USER_CONN_TERM);continue;
         }
         if(record_started&&(pending_record!=work.record||pending_endpoint!=work.endpoint)){
@@ -137,7 +148,7 @@ int advertise_remaining(){
 int server_gap(ble_gap_event *event,void *token){
     const auto expected=reinterpret_cast<uintptr_t>(token);std::lock_guard<std::mutex> guard(state_mutex);if(expected!=server_callback_cookie)return 0;
     if(event->type==BLE_GAP_EVENT_CONNECT){
-        if(!event->connect.status){if(!server_open||server_sealed||server_connection!=BLE_HS_CONN_HANDLE_NONE||server_session==UINT64_MAX)ble_gap_terminate(event->connect.conn_handle,BLE_ERR_REM_USER_CONN_TERM);else{++server_session;server_connection=event->connect.conn_handle;}}
+        if(!event->connect.status){if(!server_open||server_sealed||server_connection!=BLE_HS_CONN_HANDLE_NONE||server_session==UINT64_MAX)ble_gap_terminate(event->connect.conn_handle,BLE_ERR_REM_USER_CONN_TERM);else{++server_session;server_connection=event->connect.conn_handle;server_connected=now_ms();}}
         else advertise_remaining();
     }else if(event->type==BLE_GAP_EVENT_DISCONNECT&&event->disconnect.conn.conn_handle==server_connection){
         server_connection=BLE_HS_CONN_HANDLE_NONE;Work work;work.close=true;post_work(work);srv_response.clear();response_record=response_status=0;

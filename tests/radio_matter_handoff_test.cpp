@@ -453,6 +453,38 @@ void ordinary() {
     CHECK(reservation().owner == RadioMode::consortium_candidate);
 }
 
+// Another hold of the button ends the open window for adding this Amity and
+// starts a new one once the old one has returned the radio. It does not once
+// a main has added this Amity, for an Amity that adds another one, or when
+// the old window's work does not end in five seconds.
+void hold_again() {
+    begin();
+    uint64_t first = 0;
+    CHECK(reserve_consortium(false, first) == ESP_OK && first);
+    static unsigned ends = 0;
+    static bool open = false;
+    amity_seam::install<&runtime_end_enrollment>([] {
+        CHECK(!radio_held());
+        ++ends;
+        return open;
+    });
+    uint64_t second = 99;
+    CHECK(reserve_consortium(true, second) == ESP_ERR_INVALID_STATE && second == 0 && ends == 0);
+    second = 99;
+    CHECK(reserve_consortium(false, second) == ESP_ERR_INVALID_STATE && second == 0 && ends == 1 && delays == 0);
+    CHECK(reservation().generation == first && reservation().owner == RadioMode::consortium_candidate);
+    open = true;
+    CHECK(reserve_consortium(false, second) == ESP_ERR_TIMEOUT && second == 0 && ends == 2);
+    CHECK(delays == 50 && clock_ms() == 5000);
+    CHECK(reservation().generation == first && reservation().owner == RadioMode::consortium_candidate);
+    on_delay = [first](uint64_t after) {
+        if (after == 5300) release(first);
+        if (after == 5400) CHECK(finish_cancellation(reservation().generation) == ESP_OK);
+    };
+    CHECK(reserve_consortium(false, second) == ESP_OK && second > first && ends == 3 && clock_ms() == 5400);
+    CHECK(reservation().generation == second && reservation().owner == RadioMode::consortium_candidate);
+}
+
 // Disabling BLE before the peripheral disconnects keeps Matter until the
 // disconnect, which then releases the radio.
 void disable_before_disconnect() {
@@ -942,6 +974,7 @@ int main(int argc, char **argv) {
                             {"late-cleanup-result", late_cleanup_result},
                             {"late-advertising-cleanup", late_advertising_cleanup},
                             {"ordinary", ordinary},
+                            {"hold-again", hold_again},
                             {"worker-consumes-disable", worker_during_disable<false>},
                             {"worker-finishes-cleanup", worker_during_disable<true>},
                             {"disable-before-disconnect", disable_before_disconnect},

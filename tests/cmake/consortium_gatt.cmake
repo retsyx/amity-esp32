@@ -63,6 +63,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         REGISTRY
         SCENARIOS static-queue queue-fifo queue-creation-failure idle-worker fragmented-handshake
             new-session-new-channel worker-exits stale-generation stale-session stale-link closed-window
-            passed-deadline encrypted-first assembly-expiry interleaved-record five-failures)
+            passed-deadline encrypted-first silent-peers half-hello refused-hello handshake-expiry
+            assembly-expiry interleaved-record five-failures)
     unset(gatt_includes)
 endif()

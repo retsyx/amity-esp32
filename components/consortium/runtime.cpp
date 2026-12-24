@@ -218,7 +218,7 @@ std::atomic_bool initialized{false};
 std::atomic_bool invitation_running{false};
 std::atomic_bool invitation_cancelled{false};
 uint64_t candidate_generation=0,candidate_deadline=0,pending_radio_release=0;
-bool candidate_passive=false,candidate_network_staged=false;
+bool candidate_passive=false,candidate_network_staged=false,candidate_network_busy=false;
 int listener=-1;
 void error(std::string value){std::lock_guard<std::mutex> guard(lock);status.last_error=std::move(value);}
 template<class T>T random_id(){auto value=T::parse(random_hex(16));return value?*value:T{};}
@@ -1267,12 +1267,12 @@ esp_err_t bootstrap_request(std::string_view request,std::string &response){
         if(group.role!=Group::unclaimed)return ESP_ERR_INVALID_STATE;
         if(!host_ip().empty()){response="{\"phase\":\"networked\",\"ready\":true}";return ESP_OK;}
         auto hooks=network;if(!hooks.stage_connect||!hooks.commit||!hooks.rollback)return ESP_ERR_NOT_SUPPORTED;
-        status.phase="connecting_wifi";guard.unlock();persistence.unlock();
+        status.phase="connecting_wifi";candidate_network_busy=true;guard.unlock();persistence.unlock();
         // Neither Amity has saved anything yet. A failed join leaves this one
         // unclaimed, with its setup window open for another attempt.
         const auto result=hooks.stage_connect(ssid,password);
         std::fill(password.begin(),password.end(),0);password.clear();
-        guard.lock();if(result==ESP_OK)candidate_network_staged=true;
+        guard.lock();candidate_network_busy=false;if(result==ESP_OK)candidate_network_staged=true;
         if(candidate_deadline)status.phase=result==ESP_OK?"enrollment_open":"network_failed";
         response=result==ESP_OK?"{\"phase\":\"networked\",\"ready\":true}":"{\"phase\":\"networked\",\"ready\":false}";return ESP_OK;
     }
@@ -1288,9 +1288,9 @@ esp_err_t bootstrap_request(std::string_view request,std::string &response){
         // Amity on Wi-Fi, never a prepared one that cannot reach its main.
         if(host_ip().empty())return ESP_ERR_INVALID_STATE;
         if(candidate_network_staged){
-            const auto hooks=network;guard.unlock();persistence.unlock();
+            const auto hooks=network;candidate_network_busy=true;guard.unlock();persistence.unlock();
             const auto kept=hooks.commit();
-            persistence.lock();guard.lock();
+            persistence.lock();guard.lock();candidate_network_busy=false;
             if(kept!=ESP_OK)return kept;
             candidate_network_staged=false;
         }
@@ -1530,6 +1530,12 @@ esp_err_t runtime_open_enrollment(uint64_t generation){
     return e;
 }
 void runtime_close_enrollment(){uint64_t generation;{std::lock_guard<std::mutex> guard(lock);generation=candidate_generation;candidate_generation=candidate_deadline=0;if(group.role==Group::unclaimed&&!candidate_passive)status.phase="awaiting_setup";}gatt_server_close();defer_radio_release(generation);}
+bool runtime_end_enrollment(){
+    // An addition that joins the network or is being saved keeps its window.
+    std::lock_guard<std::mutex> persistence(persistence_lock);
+    {std::lock_guard<std::mutex> guard(lock);if(!candidate_deadline||candidate_network_busy||candidate_passive||group.role!=Group::unclaimed)return false;}
+    runtime_close_enrollment();return true;
+}
 bool runtime_cancel_radio_workflows(){
     {std::lock_guard<std::mutex> persistence(persistence_lock);std::lock_guard<std::mutex> guard(lock);
         invitation_cancelled=true;
