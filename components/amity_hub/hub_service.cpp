@@ -739,7 +739,11 @@ struct HubService::Impl : Adapter {
         for(;command.edge_cursor<intent.edge_count;++command.edge_cursor){const auto edge=intent.edges[command.edge_cursor];
             if(edge.down){
                 if(command.setup_blocked||activity_setup_in_progress())continue;
-                if(keys[edge.key].phase!=KeyPhase::up)continue;
+                // A press and its release that find the key held by a button
+                // leave that hold alone. A hold that failed no longer counts.
+                const bool single=intent.edge_count==2;
+                if(single&&keys[edge.key].phase==KeyPhase::down)break;
+                if(!single&&keys[edge.key].phase!=KeyPhase::up)continue;
                 auto recipient=resolve_key_role(Hub::audio_key(edge.key),command);if(command.discovery_sides)return false;
                 if(!recipient)continue;
                 auto& state=keys[edge.key];state.phase=KeyPhase::down;state.waiting=state.emitted=false;state.mapped=edge.key;++state.instance;
@@ -780,7 +784,8 @@ struct HubService::Impl : Adapter {
             else {if(key_owners.size()==4)return false;key_owners.push_back(owner);position=key_owners.end()-1;}
         }
         const auto slot=static_cast<uint8_t>(position-key_owners.begin());
-        if(!intent.edges[intent.edge_count-1].down)pressed_owner[first.key]=0xff;
+        // Only a button's own release ends its hold, not a single press.
+        if(!first.down)pressed_owner[first.key]=0xff;
         bool admitted=false;
         if(owner==octopus){
             InputCommand command(intent.edges,intent.edge_count,intent.generation);command.key_generation=key_generation.load();command.setup_blocked=activity_setup_in_progress();
@@ -806,7 +811,7 @@ struct HubService::Impl : Adapter {
                     ESP_LOGI(TAG,"Key transfer stage=owner_send key=%u owner=%s generation=%llu phase=%s edge_count=%u elapsed_us=%lld admitted=%d",static_cast<unsigned>(first.key),owner.str().c_str(),static_cast<unsigned long long>(intent.generation),intent.edge_count==2?"tap":"down",static_cast<unsigned>(intent.edge_count),elapsed,admitted);
             }
         }
-        if(admitted)pressed_owner[first.key]=intent.edges[intent.edge_count-1].down?slot:0xff;
+        if(admitted&&first.down&&intent.edge_count==1)pressed_owner[first.key]=slot;
         return admitted;
     }
 

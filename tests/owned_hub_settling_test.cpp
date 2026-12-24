@@ -102,6 +102,61 @@ static void audio_status_belongs_to_the_audio_device(bool remote){
     }
     owners.primary.on_change({});
 }
+// A single press from a home app, or a swipe on another remote, of a key that a
+// button holds leaves the hold alone. The hold ends at its own button-up.
+static void single_press_during_a_hold(bool remote){
+    Owners owners(remote);const auto owner=remote?member:controller;const int gpio=remote?4:2;
+    owners.configure({{"Watch","display","source","source","",0}},
+        {{"display",named(controller,m::Side::front,"TV")},{"source",named(owner,m::Side::back,"Source")}});
+    assert(owners.primary.request_activity(0)==ESP_OK);owners.finish(0);
+    fixture_tick=0;fixture_async_autocomplete=false;
+    for(const uint8_t key:{0x04,0x41}){
+        fixture_sent.clear();
+        const auto presses=[&]{return std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){return tx.gpio==gpio&&tx.frame.size==3&&tx.frame.data[1]==0x44&&tx.frame.data[2]==key;});};
+        const auto releases=[&]{return std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){return tx.gpio==gpio&&tx.frame.size==2&&tx.frame.data[1]==0x45;});};
+        const auto answer=[&](cec::TxResult result){assert(fixture_complete_next(result,gpio));owners.pump(2);};
+        const auto settle=[&]{while(fixture_complete_next(cec::TxResult::Success,gpio))owners.pump(2);};
+        assert(owners.primary.press_key(key,true));owners.pump(2);answer(cec::TxResult::Success);
+        assert(presses()==2&&releases()==0);
+        for(int n=0;n<2;++n){
+            assert(owners.primary.press_key(key));owners.pump(2);assert(presses()==2+n&&releases()==0);
+            answer(cec::TxResult::Success);assert(presses()==3+n&&releases()==0);
+        }
+        assert(owners.primary.release_key(key));owners.pump(2);assert(presses()==4&&releases()==1);
+        settle();assert(presses()==4&&releases()==1);
+        // Nothing of the hold is left: a single press is one again.
+        assert(owners.primary.press_key(key));owners.pump(2);settle();assert(presses()==5&&releases()==2);
+        // A press that fails ends the hold while the button is still down. It
+        // does not swallow a single press, which starts no new hold either.
+        assert(owners.primary.press_key(key,true));owners.pump(2);answer(cec::TxResult::Success);assert(presses()==7);
+        answer(cec::TxResult::Nack);settle();assert(presses()==7&&releases()==3);
+        for(int n=1;n<3;++n){assert(owners.primary.press_key(key));owners.pump(2);settle();assert(presses()==7+n&&releases()==3+n);}
+        assert(owners.primary.release_key(key));owners.pump(2);settle();assert(presses()==9&&releases()==5);
+        assert(owners.primary.press_key(key,true));owners.pump(2);answer(cec::TxResult::Success);assert(presses()==11);
+        assert(owners.primary.release_key(key));owners.pump(2);settle();assert(presses()==11&&releases()==6);
+    }
+}
+// The same while the button still waits for a scan to find its device: the hold
+// begins with the scan's result, and its own button-up ends it.
+static void single_press_during_a_lookup(bool remote){
+    Owners owners(remote);const auto owner=remote?member:controller;const int gpio=remote?4:2;
+    owners.configure({{"Watch","display","source","source","",0}},
+        {{"display",named(controller,m::Side::front,"TV")},{"source",named(owner,m::Side::back,"Source")}});
+    assert(owners.primary.request_activity(0)==ESP_OK);owners.finish(0);
+    auto& local=remote?*owners.other:owners.primary;const auto scanned=local.snapshot().discovery_generation;
+    // The device takes another name for a while, and no scan was made lately.
+    fixture_time+=130000000;fixture_incoming.push_back({gpio,{{0x40,0x47,'O','t','h','e','r'},7}});owners.pump(2);fixture_sent.clear();
+    const auto sent=[&](size_t size,uint8_t opcode){return std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){return tx.gpio==gpio&&tx.frame.size==size&&tx.frame.data[1]==opcode;});};
+    fixture_async_autocomplete=false;
+    assert(owners.primary.press_key(0x04,true));owners.pump(2);assert(owners.primary.press_key(0x04));owners.pump(2);
+    assert(sent(3,0x44)==0&&local.snapshot().discovering);
+    fixture_async_autocomplete=true;fixture_complete_all();
+    latest_task=remote?owners.other_task:owners.primary_task;fixture_finish_discovery(local,scanned);owners.pump(4);
+    const auto presses=sent(3,0x44);assert(presses>1&&sent(2,0x45)==0);
+    owners.pump(4);assert(sent(3,0x44)>presses&&sent(2,0x45)==0);
+    assert(owners.primary.release_key(0x04));owners.pump(4);const auto last=sent(3,0x44);assert(sent(2,0x45)==1);
+    owners.pump(8);assert(sent(3,0x44)==last&&sent(2,0x45)==1);
+}
 // An added Amity whose start waits for its first message or for a lookup goes
 // over to the next selection at once, too.
 static void remote_selection_replaces_a_waiting_start(int next,bool looking_up){
@@ -199,4 +254,4 @@ static void owner_without_saved_roles_keeps_shared_current_activity(){
     fixture_sent.clear();fixture_incoming.push_back({4,{{0x4f,0x82,0x10,0},4}});owners.pump(4);
     for(const int gpio:{3,4})assert(std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){return tx.gpio==gpio&&tx.frame.destination()==15&&tx.frame.size==2&&tx.frame.data[1]==0x36;})==1);
 }
-int main(){owner_without_saved_roles_keeps_shared_current_activity();for(bool paused_member:{false,true})for(bool pause_lookup:{false,true})owners_progress_independently(pause_lookup,paused_member);for(int next:{-1,0,1})for(bool looking_up:{false,true})remote_selection_replaces_a_waiting_start(next,looking_up);completion_readiness(false);completion_readiness(true);for(bool remote:{false,true})audio_status_belongs_to_the_audio_device(remote);std::puts("Owners execute independent local activity sequences through lookup/TX waits, preserve local Standby-before-On order, and need no remote CEC completion or device-status reply");}
+int main(){owner_without_saved_roles_keeps_shared_current_activity();for(bool paused_member:{false,true})for(bool pause_lookup:{false,true})owners_progress_independently(pause_lookup,paused_member);for(int next:{-1,0,1})for(bool looking_up:{false,true})remote_selection_replaces_a_waiting_start(next,looking_up);completion_readiness(false);completion_readiness(true);for(bool remote:{false,true}){audio_status_belongs_to_the_audio_device(remote);single_press_during_a_hold(remote);single_press_during_a_lookup(remote);}std::puts("Owners execute independent local activity sequences through lookup/TX waits, preserve local Standby-before-On order, and need no remote CEC completion or device-status reply");}

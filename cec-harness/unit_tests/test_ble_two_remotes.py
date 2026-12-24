@@ -114,6 +114,19 @@ class Main:
                 self.gate, self.fallback_at = False, None
             self.reconcile()
 
+    def single_press(self, key):
+        """A home app's press and release: part of the hold while a button holds the key."""
+        with self.lock:
+            if key not in self.pressed:
+                self.emit(self.recipient(key), 0x44, bytes([key]))
+                self.emit(self.recipient(key), 0x45)
+            elif self.fault == "single_press_ends_hold":
+                self.pressed.remove(key)
+                self.emit(self.recipient(key), 0x45)
+            elif self.fault == "single_press_stops_repeat":
+                self.pressed.remove(key)
+        return 0
+
     def disconnect(self, remote):
         with self.lock:
             for number in ((0, 1) if self.fault == "global_cancel" else (remote,)):
@@ -283,6 +296,30 @@ class TwoRemoteEvidenceTests(unittest.TestCase):
                     evidence.assert_shared_key(f.first, f.second, f.player)
             self.assertEqual(f.first.commands[-1], ((), 0))
             self.assertEqual(f.second.commands[-1], ((), 0))
+
+    def test_single_presses_of_a_held_key_leave_the_hold_to_its_own_button(self):
+        with self.fixture() as f:
+            presses = {name: lambda: f.firmware.single_press(Key.VOLUME_UP) for name in ("HomeKit", "Matter")}
+            with BLEInputEvidence(f.main, f.scan) as evidence:
+                evidence.assert_hold_outlasts_presses(f.first, f.avr, key=Key.VOLUME_UP, consumer_usage=0xE9,
+                                                      presses=presses)
+            check, = f.bed.control_observations[-1]["checks"]
+            self.assertTrue(check["passed"])
+            self.assertEqual([row["client"] for row in check["single_presses"]], ["HomeKit", "Matter"])
+            self.assertLess(check["single_presses"][-1]["continuing_press_wire_timestamp_ns"],
+                            check["release_wire_timestamp_ns"])
+        for fault, error, message in (
+                ("single_press_ends_hold", AssertionError, "from HomeKit ended a button that is still held"),
+                ("single_press_stops_repeat", TimeoutError, "No fresh physical BLE key press")):
+            with self.subTest(fault=fault), self.fixture(fault=fault) as f, self.assertRaisesRegex(error, message):
+                with BLEInputEvidence(f.main, f.scan) as evidence:
+                    evidence.assert_hold_outlasts_presses(
+                        f.first, f.player, key=Key.RIGHT, keyboard_usage=0x4F,
+                        presses={"HomeKit": lambda: f.firmware.single_press(Key.RIGHT)})
+        with self.fixture() as f, self.assertRaisesRegex(AssertionError, "Matter rejected"):
+            with BLEInputEvidence(f.main, f.scan) as evidence:
+                evidence.assert_hold_outlasts_presses(f.first, f.player, key=Key.RIGHT, keyboard_usage=0x4F,
+                                                      presses={"Matter": lambda: 1})
 
     def test_one_remotes_link_loss_cannot_end_the_other_remotes_hold(self):
         with self.fixture(fault="global_cancel") as f:

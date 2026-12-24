@@ -454,6 +454,60 @@ class BLEInputEvidence:
         finally:
             self._all_up_each((first, second), primary)
 
+    def assert_hold_outlasts_presses(self, keyboard, component, *, key, presses, keyboard_usage=None,
+                                     consumer_usage=None):
+        """Single presses of a held key from other clients must not end its hold.
+
+        ``presses`` maps a client's name to a call that presses the same key
+        once and returns status 0. The held stream must go on after each, and
+        end with one release after the keyboard's own button-up.
+        """
+        if (component not in self.components or not presses
+                or (keyboard_usage is None) == (consumer_usage is None)):
+            raise ValueError("Use one HID usage, a scanned recipient and at least one single press")
+        key = int(key)
+        record = self._begin(keyboard, "hold_with_single_presses")
+        record.update(component=component.name, key=key, single_presses=[])
+        primary = None
+
+        def released_since(started):
+            return any(gpio == component.gpio and frame.destination == component.address.logical
+                       and frame.opcode == 0x45 and frame.timestamp_ns > started
+                       for gpio, frame in self._snapshot())
+
+        try:
+            started, deadline = self._change(
+                lambda: keyboard.report(keyboard=() if keyboard_usage is None else (keyboard_usage,),
+                                        consumer=0 if consumer_usage is None else consumer_usage),
+                record, "key_down")
+            first = self._press(component, key, after=started, deadline_ns=deadline)
+            for client, press in presses.items():
+                requested = time.monotonic_ns()
+                status = press()
+                completed = time.monotonic_ns()
+                if isinstance(status, bool) or status != 0:
+                    raise AssertionError(f"{client} rejected a single press of the held key")
+                # What the press causes on the wire comes within the CEC budget.
+                self._hold_past(completed)
+                if released_since(started):
+                    raise AssertionError(f"A single press from {client} ended a button that is still held")
+                continued = self._press(component, key, after=completed + self._budget(),
+                                        deadline_ns=completed + 2 * self._budget())
+                record["single_presses"].append({"client": client, "requested_monotonic_ns": requested,
+                                                 "completed_monotonic_ns": completed,
+                                                 "continuing_press_wire_timestamp_ns": continued.timestamp_ns})
+            up, deadline = self._change(keyboard.all_up, record, "key_up")
+            release = self._release(component, after=up, deadline_ns=deadline)
+            record.update(first_press_wire_timestamp_ns=first.timestamp_ns,
+                          release_wire_timestamp_ns=release.timestamp_ns)
+            return self._finish(record, routes={key: component}, released=((component, release),),
+                                release_once=True)
+        except BaseException as error:
+            primary = error
+            raise
+        finally:
+            self._all_up(keyboard, primary)
+
     def assert_shared_recipient(self, keyboard, component):
         """Two navigation holds share one CEC stream and one final release."""
         if component not in self.components:

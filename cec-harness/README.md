@@ -151,6 +151,8 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   and reconnection after links dropped before the main reports them. A second
   keyboard on the Pi's second Bluetooth adapter checks two remotes at once, and
   repeated adding and removing against the remote battery HomeKit and Matter publish.
+- `functional_tests/held_button.py` (`--test held_button`): a button stays held
+  while HomeKit and Matter press the same key once, with local and member equipment.
 - `functional_tests/lost_remote.py` (`--test lost_remote`): a paired remote comes
   back without its key and must control nothing until it is unpaired and paired
   again; see [A remote that lost its pairing](#a-remote-that-lost-its-pairing).
@@ -1330,6 +1332,14 @@ activity restarts, one remote holds Volume Up and the other holds Right.
 Disconnecting the first must end only Volume Up; Right must keep repeating
 until the second remote releases it.
 
+`--test held_button` pairs one keyboard, a Matter and a HomeKit controller on a
+TV, AVR and source activity, on the main and then on `amity-dut-2`. While the
+keyboard holds Volume Up, each home app steps the volume up once; while it holds
+Right, each sends one Right (`assert_hold_outlasts_presses()`). For a CEC budget
+after each home app press the recipient must get no release, and then another
+repeat of the held key. The button-up must cause the single release. Without a
+held button, the same commands must each be one press and one release.
+
 `main.pair_ble_keyboard(battery_level=N)` also serves a Battery Service at N
 percent; `keyboard.set_battery(N)` changes it and notifies the main. Without a
 level the keyboard has no Battery Service. The battery case pairs HomeKit and
@@ -1641,6 +1651,7 @@ on the new board, or twice on the old one,
 `--test default_physical_address` for four local/member scanned/fallback cases,
 `--test hostname` for local and two-board hostname changes across reboots,
 `--test ble_keyboard` for six real BLE keyboard cases (requires an unpaired main),
+`--test held_button` for home app presses of a key that a remote holds (requires an unpaired main),
 `--test lost_remote` for paired remotes that come back without their key (needs both Bluetooth adapters),
 `--test matter` for Matter accessory controls with local and member equipment,
 `--test matter_pairing` for Matter pairing and setup at boot beside paired remotes (needs both Bluetooth adapters),

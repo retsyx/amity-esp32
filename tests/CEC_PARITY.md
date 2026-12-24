@@ -88,6 +88,7 @@ inference is a heuristic when the directly attached device stays silent.
 | Play/pause toggle | Default Python emulation alternates Play/Pause; repeats keep the same mapped key |
 | Hold a key | Submit its first press immediately; only that key's successful completion permits its next press |
 | Press another key while the first awaits ACK | Submit the new key independently without waiting for the first key's completion |
+| Press a held key once from a home app or another remote | Send nothing more; the hold goes on until its own button-up |
 | Release one of several held keys | End only that key's hold; already admitted presses finish and the other keys continue |
 
 Each key has independent pressed state and completion bookkeeping, with at
