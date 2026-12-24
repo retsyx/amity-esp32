@@ -82,6 +82,26 @@ static void completion_readiness(bool remote){
     assert(owners.primary.request_activity(-1)==ESP_OK);owners.finish(-1);
     assert(fixture_time==began&&!owners.primary.snapshot().activity_settling);
 }
+// Once an activity runs, the main does not publish the volume and the mute of
+// the audio device before it, also when both are on one adapter and the new one,
+// like many displays, never reports its own.
+static void audio_status_belongs_to_the_audio_device(bool remote){
+    Owners owners(remote);const auto owner=remote?member:controller;
+    owners.configure({{"Receiver","display","source","source","",0},{"Display","display","source","","",0}},
+        {{"display",named(owner,m::Side::front,"TV")},{"source",named(owner,m::Side::back,"Source")}});
+    Snapshot published;owners.primary.on_change([&](const auto& state){published=state;});
+    const auto start=[&](int index){assert(owners.primary.request_activity(index)==ESP_OK);owners.finish(index);owners.pump(4);assert(published.current_activity==index);};
+    for(const bool off_between:{false,true}){
+        start(0);
+        fixture_incoming.push_back({remote?4:2,{{0x40,0x7a,0x80|42},3}});owners.pump(4);
+        assert(published.audio_status_known&&published.muted&&published.volume==42);
+        fixture_sent.clear();if(off_between)start(-1);
+        start(1);
+        assert(std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){return tx.gpio==(remote?3:1)&&tx.frame.size==2&&tx.frame.data[1]==0x71;})==1);
+        assert(!published.audio_status_known&&!owners.primary.snapshot().audio_status_known);
+    }
+    owners.primary.on_change({});
+}
 // An added Amity whose start waits for its first message or for a lookup goes
 // over to the next selection at once, too.
 static void remote_selection_replaces_a_waiting_start(int next,bool looking_up){
@@ -179,4 +199,4 @@ static void owner_without_saved_roles_keeps_shared_current_activity(){
     fixture_sent.clear();fixture_incoming.push_back({4,{{0x4f,0x82,0x10,0},4}});owners.pump(4);
     for(const int gpio:{3,4})assert(std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){return tx.gpio==gpio&&tx.frame.destination()==15&&tx.frame.size==2&&tx.frame.data[1]==0x36;})==1);
 }
-int main(){owner_without_saved_roles_keeps_shared_current_activity();for(bool paused_member:{false,true})for(bool pause_lookup:{false,true})owners_progress_independently(pause_lookup,paused_member);for(int next:{-1,0,1})for(bool looking_up:{false,true})remote_selection_replaces_a_waiting_start(next,looking_up);completion_readiness(false);completion_readiness(true);std::puts("Owners execute independent local activity sequences through lookup/TX waits, preserve local Standby-before-On order, and need no remote CEC completion or device-status reply");}
+int main(){owner_without_saved_roles_keeps_shared_current_activity();for(bool paused_member:{false,true})for(bool pause_lookup:{false,true})owners_progress_independently(pause_lookup,paused_member);for(int next:{-1,0,1})for(bool looking_up:{false,true})remote_selection_replaces_a_waiting_start(next,looking_up);completion_readiness(false);completion_readiness(true);for(bool remote:{false,true})audio_status_belongs_to_the_audio_device(remote);std::puts("Owners execute independent local activity sequences through lookup/TX waits, preserve local Standby-before-On order, and need no remote CEC completion or device-status reply");}
