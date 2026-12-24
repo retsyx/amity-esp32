@@ -181,6 +181,9 @@ bool attempt_cleanup_failed;
 // could not be saved. The next Pair retries them before it searches.
 std::vector<ble_addr_t> stale_bonds;
 bool remotes_unsaved, retry_cleanup;
+// The controller refused Unpair its part of a bond while Matter setup or Add
+// Amity advertised. The worker retries it once neither does.
+bool revocation_refused;
 int64_t pairing_deadline;
 uint32_t pending_scan_seconds;
 bool pending_scan_clear_error;
@@ -430,18 +433,26 @@ bool load_layout(const ble_addr_t &address, ble::GattLayout &layout) {
     return loaded;
 }
 
+// The controller refuses to change its resolving list while it advertises.
+constexpr int kRevocationRefused = BLE_HS_HCI_ERR(BLE_ERR_CMD_DISALLOWED);
+
 int remove_peer(ble_addr_t address) {
     if (any_peer(address)) return 0;
     // A failed connection can still have its scan report's identity type.
     // Security records and controller commands use public/random (0/1).
     address.type &= 1;
+    int refused = 0;
 #if MYNEWT_VAL(BLE_HS_PVCY)
     // Revocation must precede deleting the security record which owns the IRK.
     const int privacy = ble_hs_pvcy_remove_entry(address.type, address.val);
-    if (privacy && privacy != BLE_HS_HCI_ERR(BLE_ERR_UNK_CONN_ID)) return privacy;
+    // A refused revocation needs a retry, but the record must not outlive a
+    // restart meanwhile. The restart empties the resolving list, and NimBLE
+    // fills it from the records.
+    if (privacy == kRevocationRefused) refused = privacy;
+    else if (privacy && privacy != BLE_HS_HCI_ERR(BLE_ERR_UNK_CONN_ID)) return privacy;
 #endif
     const int stored = ble_store_util_delete_peer(&address);
-    return stored == BLE_HS_ENOENT ? 0 : stored;
+    return stored && stored != BLE_HS_ENOENT ? stored : refused;
 }
 
 void add_stale_bond(const ble_addr_t &address) {
@@ -1468,7 +1479,9 @@ int on_scan_event(ble_gap_event *event, void *) {
 int retry_bond_cleanup() {
     int err = 0;
     while (!err && !stale_bonds.empty()) {
-        if (!find_remote(stale_bonds.back())) err = remove_peer(stale_bonds.back());
+        // An unpaired remote is listed until its link is down.
+        const Remote *remote = find_remote(stale_bonds.back());
+        if (!remote || remote->unpair == Unpair::Cleaned) err = remove_peer(stale_bonds.back());
         if (!err) stale_bonds.pop_back();
     }
     if (!err) err = make_key_room();
@@ -1685,11 +1698,13 @@ void clean_up_remotes() {
     const bool gap_idle = !ble_gap_conn_active() && !ble_gap_disc_active();
     for (auto &remote : remotes) {
         if (!gap_idle || remote.unpair != Unpair::Started) continue;
-        const int bond = remove_peer(remote.address);
-        if (bond) {
-            ESP_LOGW(kTag, "Removing remote bond: %d", bond);
-            add_stale_bond(remote.address);
+        int bond = remove_peer(remote.address);
+        if (bond) add_stale_bond(remote.address);
+        if (bond == kRevocationRefused) {
+            revocation_refused = true;
+            bond = 0;
         }
+        if (bond) ESP_LOGW(kTag, "Removing remote bond: %d", bond);
         const esp_err_t layout = erase_layout(remote.address);
         if (layout != ESP_OK) ESP_LOGW(kTag, "Removing remote layout failed: %s", esp_err_to_name(layout));
         remote.unpair = Unpair::Cleaned;
@@ -1702,6 +1717,8 @@ void clean_up_remotes() {
     remotes.erase(std::remove_if(remotes.begin(), remotes.end(), [](const Remote &remote) {
         return remote.unpair == Unpair::Cleaned && remote.link < 0;
     }), remotes.end());
+    if (revocation_refused && gap_idle && !ble_gap_adv_active())
+        revocation_refused = retry_bond_cleanup() == kRevocationRefused;
 }
 
 void worker(void *) {

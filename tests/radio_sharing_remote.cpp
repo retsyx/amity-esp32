@@ -35,7 +35,17 @@ namespace {
 [[noreturn]] void unexpected(const char *name) { amity_test::fail(__FILE__, __LINE__, name); }
 
 std::map<std::string, std::vector<uint8_t>> nvs;
-std::vector<ble_addr_t> bonded;
+std::vector<ble_addr_t> bonded;    // NimBLE's stored keys.
+std::vector<ble_addr_t> resolving; // The controller's own list of them.
+ble_addr_t unpaired{};
+// Only an unpaired remote loses its key.
+bool forget(std::vector<ble_addr_t> &keys, const ble_addr_t &peer) {
+    const auto key = std::find_if(keys.begin(), keys.end(), [&](const ble_addr_t &address) { return same_address(address, peer); });
+    if (key == keys.end()) return false;
+    CHECK(same_address(peer, unpaired));
+    keys.erase(key);
+    return true;
+}
 // The remote task's current turn: whether it has received, and its next wait.
 bool received = false;
 TickType_t next_wait = 0;
@@ -89,6 +99,7 @@ void start_remote(std::size_t saved) {
         std::copy(remote.address.begin(), remote.address.end(), address.val);
         bonded.push_back(address);
     }
+    resolving = bonded;
     nvs["remotes"] = ble::encode_saved_remotes(list);
     CHECK(ble_remote_start(nullptr, nullptr) == ESP_OK);
     CHECK(remotes_paired() == saved);
@@ -107,6 +118,24 @@ std::size_t remotes_paired() {
     ble_remote_status_t status{};
     ble_remote_get_status(&status);
     return status.count;
+}
+void unpair_remote() {
+    ble_remote_status_t status{};
+    ble_remote_get_status(&status);
+    CHECK(status.count && !status.last_error);
+    for (std::size_t i = 0; i < 6; ++i) unpaired.val[i] = status.remotes[0].peer.address[5 - i];
+    CHECK(ble_remote_unpair(status.remotes[0].peer.address) == ESP_OK);
+}
+bool controller_has_unpaired_key() {
+    ble_remote_status_t status{};
+    ble_remote_get_status(&status);
+    // It is gone from everything that a restart reads, and nothing failed.
+    std::vector<ble::SavedRemote> saved;
+    const auto &data = nvs["remotes"];
+    CHECK(!status.last_error && ble::decode_saved_remotes(data.data(), data.size(), kMaxRemotes, saved));
+    for (const auto &remote : saved) CHECK(memcmp(remote.address.data(), unpaired.val, 6));
+    for (const auto &address : bonded) CHECK(!same_address(address, unpaired));
+    return std::any_of(resolving.begin(), resolving.end(), [](const ble_addr_t &key) { return same_address(key, unpaired); });
 }
 void remote_advertises() {
     static constexpr uint8_t hid[] = {1};
@@ -135,7 +164,12 @@ esp_err_t nvs_get_blob(nvs_handle_t, const char *key, void *data, size_t *size) 
     *size = found->second.size();
     return ESP_OK;
 }
-esp_err_t nvs_set_blob(nvs_handle_t, const char *, const void *, size_t) { unexpected("a remote was saved"); }
+esp_err_t nvs_set_blob(nvs_handle_t, const char *key, const void *data, size_t size) {
+    if (std::string(key) != "remotes" || any_peer(unpaired)) unexpected("a remote was saved");
+    const auto bytes = static_cast<const uint8_t *>(data);
+    nvs[key].assign(bytes, bytes + size);
+    return ESP_OK;
+}
 esp_err_t nvs_erase_key(nvs_handle_t, const char *key) { return nvs.erase(key) ? ESP_OK : ESP_ERR_NVS_NOT_FOUND; }
 esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
 
@@ -186,11 +220,15 @@ int remote_mbuf_copydata(const os_mbuf *, int, int, void *) { unexpected("os_mbu
 
 // Security never completes, so a setup link stays open until it is cancelled.
 int ble_gap_security_initiate(uint16_t) { return 0; }
-int ble_hs_pvcy_remove_entry(uint8_t, const uint8_t *) { return BLE_HS_HCI_ERR(BLE_ERR_UNK_CONN_ID); }
-int ble_store_util_delete_peer(const ble_addr_t *peer) {
-    for (const auto &address : bonded) CHECK(!same_address(address, *peer));
-    return 0;
+// The controller refuses to change its list while it advertises.
+int ble_hs_pvcy_remove_entry(uint8_t type, const uint8_t *value) {
+    CHECK(!ble_gap_conn_active() && !ble_gap_disc_active());
+    if (ble_gap_adv_active()) return BLE_HS_HCI_ERR(BLE_ERR_CMD_DISALLOWED);
+    ble_addr_t peer{type, {}};
+    std::copy(value, value + 6, peer.val);
+    return forget(resolving, peer) ? 0 : BLE_HS_HCI_ERR(BLE_ERR_UNK_CONN_ID);
 }
+int ble_store_util_delete_peer(const ble_addr_t *peer) { return forget(bonded, *peer) ? 0 : BLE_HS_ENOENT; }
 int ble_store_read_peer_sec(const ble_store_key_sec *key, ble_store_value_sec *value) {
     for (const auto &address : bonded) {
         if (!same_address(address, key->peer_addr)) continue;

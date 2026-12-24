@@ -280,6 +280,21 @@ void cancel_stuck() {
     start_pairing(100);
 }
 
+// Unpair while setup is open forgets the remote at once. The controller, which
+// refuses its part meanwhile, follows as soon as setup has ended.
+void unpair_during_setup() {
+    begin(2);
+    start_pairing(200);
+    radio_sharing::unpair_remote();
+    amity_fake::advance_ms(10);
+    CHECK(radio_sharing::remotes_paired() == 1 && radio_sharing::controller_has_unpaired_key());
+    amity_fake::advance_ms(290000);
+    CHECK(window_open && radio_sharing::controller_has_unpaired_key());
+    close_window();
+    listens_again();
+    CHECK(!radio_sharing::controller_has_unpaired_key() && radio_sharing::remotes_paired() == 1);
+}
+
 // Setup takes the radio from a remote's pairing search.
 void pairing_search() {
     begin(1);
@@ -519,6 +534,7 @@ int main(int argc, char **argv) {
                                    {"window-expires", window_expires},
                                    {"phone-connects", phone_connects},
                                    {"cancel-stuck", cancel_stuck},
+                                   {"unpair-during-setup", unpair_during_setup},
                                    {"pairing-search", pairing_search},
                                    {"pairing-connect", pairing_link<false>},
                                    {"pairing-security", pairing_link<true>},

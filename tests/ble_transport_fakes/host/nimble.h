@@ -176,6 +176,7 @@ int ble_gap_terminate(uint16_t, uint8_t);
 int ble_gap_disc(uint8_t, int32_t, const struct ble_gap_disc_params *, ble_gap_event_fn *, void *);
 int ble_gap_disc_cancel(void);
 int ble_gap_disc_active(void);
+int ble_gap_adv_active(void);
 int ble_gap_wl_set(const ble_addr_t *, uint8_t);
 int ble_gap_security_initiate(uint16_t);
 int ble_store_util_delete_peer(const ble_addr_t *);

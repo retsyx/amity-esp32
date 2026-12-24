@@ -97,6 +97,8 @@ int64_t lose_link_at;
 // An encryption with a stale key ended just before the worker asked to pair.
 // Its event arrives after that request, and then the pairing fails.
 bool stale_result_late;
+// Matter setup or Add Amity advertises on the same controller.
+bool advertising;
 // A connection needs this long to reach the advertising remote; an attempt
 // with a shorter duration ends with NimBLE's connect timeout.
 int connect_latency_ms;
@@ -669,6 +671,7 @@ int ble_gap_disc(uint8_t own, int32_t duration, const ble_gap_disc_params *param
 }
 int ble_gap_disc_cancel() { fake::scanning = false; return 0; }
 int ble_gap_disc_active() { return fake::scanning; }
+int ble_gap_adv_active() { return fake::advertising; }
 int ble_gap_security_initiate(uint16_t handle) {
     auto *entry = fake::conn(handle);
     assert(entry);
@@ -746,6 +749,8 @@ int ble_hs_pvcy_remove_entry(uint8_t type, const uint8_t *address) {
     }
     auto &device = fake::bonded_device(peer);
     assert(peer.type == (device.address.type & 1));
+    // The controller also refuses while advertising. NimBLE passes that on.
+    if (fake::advertising) return BLE_HS_HCI_ERR(BLE_ERR_CMD_DISALLOWED);
     if (fake::privacy_remove_error) return fake::privacy_remove_error;
     if (!device.controller_irk) return BLE_HS_HCI_ERR(BLE_ERR_UNK_CONN_ID);
     device.controller_irk = false;
@@ -872,6 +877,7 @@ int main(int argc, char **argv) {
         scenario == "earlier-firmware-bond";
     const bool two = scenario == "two-remotes" || scenario == "unpair-one-keeps-other" ||
         scenario == "unpair-first-order" || scenario == "unpair-beside-sleeping" || scenario == "pairing-full" ||
+        scenario.rfind("unpair-during-setup", 0) == 0 ||
         scenario == "remote-backoff" || scenario.rfind("key-refused-beside-other", 0) == 0 ||
         scenario == "key-gone" || scenario == "remote-renews-key" || scenario == "key-store-full-pair-again";
     if (scenario == "pairing-resolved-random-error") fake::peer.type = 1;
@@ -949,6 +955,35 @@ int main(int argc, char **argv) {
         assert(fake::unpair()==ESP_ERR_NOT_FOUND);
         fake::disconnect();fake::run_steps(1);
         assert(!fake::status().count);
+    }else if(scenario=="unpair-during-setup" || scenario=="unpair-during-setup-connected") {
+        // The radio is given to Matter setup, which advertises.
+        const bool connected=scenario=="unpair-during-setup-connected";
+        fake::run_steps(1);
+        if(connected){fake::complete_connect();fake::run_steps(1);assert(fake::remote().connected);}
+        fake::nvs[fake::layout_key(0)]={1};
+        assert(ble_remote_pause_background(true)==ESP_ERR_TIMEOUT);
+        fake::complete_connect(BLE_HS_EPREEMPTED);
+        fake::advertising=true;
+        assert(fake::unpair()==ESP_OK);fake::run_steps(1);
+        // The remote is gone at once, and a restart now finds nothing of it.
+        assert(!fake::host_bond && !fake::saved_device(0) && fake::layout().empty());
+        assert(fake::status().count==(connected?2:1) && !fake::status().last_error);
+        // The controller has its copy of the key until setup has ended. The
+        // page shows no failure, and the controller is not asked meanwhile.
+        fake::run_steps(600);
+        assert(fake::controller_irk && fake::privacy_removals.size()==1 && !fake::status().last_error);
+        assert(fake::warnings.empty());
+        if(connected)assert(fake::remote(0).unpairing);
+        fake::advertising=false;
+        assert(ble_remote_pause_background(false)==ESP_OK);
+        const auto connects=fake::connects.size();
+        fake::run_steps(1);
+        assert(!fake::controller_irk && fake::privacy_removals.size()==2 && !fake::status().last_error);
+        assert(fake::connects.size()==connects+1); // The other remote is listened for again.
+        if(connected)fake::disconnect();
+        fake::run_steps(3);
+        assert(fake::privacy_removals.size()==2 && fake::warnings.empty() && !fake::status().last_error);
+        assert(fake::status().count==1 && fake::is(fake::remote(),1) && fake::devices[1].host_bond && fake::devices[1].controller_irk);
     }else if(scenario=="unpair-no-privacy") {
         assert(!MYNEWT_VAL(BLE_HS_PVCY));
         assert(fake::unpair()==ESP_OK);fake::run_steps(1);

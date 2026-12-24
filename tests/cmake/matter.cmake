@@ -72,8 +72,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             consortium_credentials_seams consortium_runtime_seams core_fakes amity_consortium amity_model
         REGISTRY
         SCENARIOS sleeping-remotes no-remote start-again already-open network-window fail-safe-armed
-            disabled-meanwhile opened-meanwhile window-expires phone-connects cancel-stuck pairing-search
-            pairing-connect pairing-security adding-window adding-window-refused adding-scan adding-connect
+            disabled-meanwhile opened-meanwhile window-expires phone-connects cancel-stuck unpair-during-setup
+            pairing-search pairing-connect pairing-security adding-window adding-window-refused adding-scan adding-connect
             adding-ending adding-released adding-cancelled-candidate adding-cancelled-inviter
             adding-reopened-candidate adding-reopened-inviter)
 

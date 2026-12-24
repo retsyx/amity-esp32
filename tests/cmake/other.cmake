@@ -205,6 +205,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES "${T}/ble_transport_fakes" "${C}/ble_remote/include"
         DEFINES ${nimble_options}
         SCENARIOS unpair-privacy unpair-privacy-cancel unpair-privacy-error unpair-privacy-connected
+            unpair-during-setup unpair-during-setup-connected
             pairing-cleanup-privacy pairing-cleanup-privacy-error pairing-disconnected-privacy
             pairing-disconnected-before-security pairing-resolved-identity-error pairing-resolved-random-error
             pairing-cleanup-retry pairing-retry-establishment pairing-retry-supervision pairing-retry-unencrypted

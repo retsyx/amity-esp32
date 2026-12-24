@@ -39,6 +39,9 @@ int64_t remote_turn();
 // accept list that has not been cancelled.
 bool remote_listening();
 std::size_t remotes_paired();
+// Unpair for the first remote, and whether the controller still has its key.
+void unpair_remote();
+bool controller_has_unpaired_key();
 // An unpaired remote advertises to the running pairing search.
 void remote_advertises();
 
