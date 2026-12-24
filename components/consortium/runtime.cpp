@@ -1380,10 +1380,14 @@ void invite_worker_work(void *arg){
     // Each step reads the membership again: it can change while the new Amity
     // joins the network.
     const auto admissible=[&]{
-        {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id!=scan)return false;admission.view.candidate_id=peer.id;current_group=group;local=identity;if(hostnames.lookup(peer.id).empty()&&hostnames.entries().size()>=HostnameRegistry::capacity)return false;}
+        std::string listed;
+        {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id!=scan)return false;admission.view.candidate_id=peer.id;current_group=group;local=identity;listed=hostnames.lookup(peer.id);if(listed.empty()&&hostnames.entries().size()>=HostnameRegistry::capacity)return false;}
+        // A factory reset keeps the identity of an Amity, so its old entry can still exist.
+        if(std::any_of(current_group.peers.begin(),current_group.peers.end(),[&](const auto& old){return old.id==peer.id||old.pin==peer.pin;})){
+            failure="This Amity is already added"+(listed.empty()?std::string{}:" as "+listed)+". Remove it from the Amity devices list, then add it again.";return false;
+        }
         host=host_ip();
-        return current()&&!host.empty()&&current_group.role==Group::coordinator&&!current_group.join_id&&current_group.peers.size()<maximum_roster_peers&&current_group.revision<UINT64_MAX&&
-            std::none_of(current_group.peers.begin(),current_group.peers.end(),[&](const auto& old){return old.id==peer.id||old.pin==peer.pin;});
+        return current()&&!host.empty()&&current_group.role==Group::coordinator&&!current_group.join_id&&current_group.peers.size()<maximum_roster_peers&&current_group.revision<UINT64_MAX;
     };
     good=good&&admissible();
     if(good&&!networked){

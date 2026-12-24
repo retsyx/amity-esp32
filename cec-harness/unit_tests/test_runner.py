@@ -382,7 +382,7 @@ class RunnerTests(unittest.TestCase):
                     "test_activity_unselected_equipment_announcement",
                     "test_activity_keys", "test_activity_keys_secondary",
                     "test_activity_start_traffic", "test_source_theft", "test_add_amity",
-                    "test_add_amity_beside_silent_device",
+                    "test_add_amity_beside_silent_device", "test_add_amity_after_factory_reset",
                     "test_consortium", "test_consortium_three_duts", "test_consortium_four_duts",
                     "test_hostname_local", "test_hostname_consortium",
                     "test_dual_display", "test_dual_display_local",

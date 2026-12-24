@@ -129,6 +129,8 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/add_amity.py`: adds the second bench board through the main
   Amity, verifies its membership, then removes and resets that added board. A
   second case adds it although a silent Bluetooth device connects to it first.
+  A third factory resets the board while the main still lists it: the main must
+  refuse it with the entry to remove, and add it once that is gone.
 - `functional_tests/consortium.py`: scans equipment on the main and up to three
   headless members, then checks activity power and source-theft suppression in
   every ownership direction.
@@ -700,6 +702,15 @@ is held once more: the connection must end within 2 seconds of the release, long
 before its own limit, and the new window must be on the air, which a third
 connection proves. The ordinary Add flow then adds and removes the board. The
 connection's start and end are BlueZ's; the board is never asked.
+
+`test_add_amity_after_factory_reset()` adds the board as `amity-listed` and holds
+its button until it factory resets. `member.factory_reset()` waits until the main
+has lost it, and `member.add_again()` then chooses it in a new search under
+another name and returns the reason the main gives. The reason must name
+`amity-listed` and say that it has to be removed. The case then removes that
+entry, holds the button again as Remove asks for an Amity that does not respond,
+and adds the board as usual.
+
 On exit, the helper removes only the new member that this scope
 successfully identified, using the existing Remove action with reviewed
 configuration/presentation and membership revisions, target boot and the exact
@@ -1689,7 +1700,8 @@ same-name devices across owners and adapters,
 two remote-key sub-tests,
 `--test source_theft` for unselected-source recovery,
 `--test add_amity` for adding and removing the second board, also after a silent Bluetooth
-device has connected to it (needs a free Bluetooth adapter), `--test consortium`
+device has connected to it (needs a free Bluetooth adapter) and after a factory reset
+while the main still lists it, `--test consortium`
 for the two-owner equipment scenario, `--test consortium_three_duts` for the
 three-owner scenario, `--test consortium_four_duts` for the four-owner scenario,
 `--test dual_display` for the TV/projector scenario on a member and on the main,

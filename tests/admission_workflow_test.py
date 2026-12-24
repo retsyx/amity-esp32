@@ -155,7 +155,25 @@ void removed_addition_ends(){
     }
     std::cout<<"PASS removing the new Amity ends an unfinished Add and says so\n";
 }
+// A factory reset keeps the identity of an Amity, and the main keeps its entry.
+// The person adding it again learns which entry to remove, and needs nothing else.
+void listed_amity_is_explained(){
+    const auto scan=ident<model::MessageId>(1);const auto owner=ident<model::OctopusId>(3);
+    for(bool named:{true,false}){
+        reset();group.peers.push_back({owner,"leaf-before-reset",std::string(64,'e'),true});
+        if(named){std::lock_guard<std::mutex> persistence(persistence_lock);std::unique_lock<std::mutex> guard(lock);assert(remember_hostname(owner,"bedroom",guard)==Error::none);}
+        assert(runtime_scan_admission(scan)==ESP_OK);during_wait=select;run();
+        const auto refused=runtime_admission_status();
+        assert(refused.phase=="failed"&&phases==std::vector<std::string>({"identify"})&&!saves&&!wifi_exports&&group.peers.size()==1&&!group.join_id);
+        assert(refused.error==std::string("This Amity is already added")+(named?" as bedroom":"")+". Remove it from the Amity devices list, then add it again.");
+        group.peers.clear();hostnames={};++group.revision;phases.clear();discoveries=0;
+        assert(runtime_scan_admission(scan)==ESP_OK);run();
+        assert(saves==1&&group.join_id&&admission.view.phase=="finishing"&&admission.view.error.empty());
+    }
+    std::cout<<"PASS an Amity that is still listed is refused with the entry to remove, and can be added once it is gone\n";
+}
 int run_tests(){
+    listed_amity_is_explained();
     unfinished_join_is_explained();
     removed_addition_ends();
     wifi_join_precedes_membership();

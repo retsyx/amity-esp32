@@ -36,7 +36,8 @@ from functional_tests.homekit_devices import test_homekit_devices
 from functional_tests.homekit_power_input import test_homekit_power_and_input
 from functional_tests.home_inputs import test_home_inputs_after_sixteen_activities
 from functional_tests.backup_restore import test_backup_restore_after_factory_reset
-from functional_tests.add_amity import test_add_amity, test_add_amity_beside_silent_device
+from functional_tests.add_amity import (test_add_amity, test_add_amity_after_factory_reset,
+                                        test_add_amity_beside_silent_device)
 from functional_tests.hdmi_scan import test_hdmi_scan
 from functional_tests.hdmi_scan_traffic import test_hdmi_scan_traffic
 from functional_tests.usb_reboot import test_usb_reboot
@@ -89,7 +90,8 @@ if __name__ == "__main__":
                                         test_activity_keys, test_activity_keys_secondary),
                            "activity_start_traffic": test_activity_start_traffic,
                            "source_theft": test_source_theft,
-                           "add_amity": (test_add_amity, test_add_amity_beside_silent_device),
+                           "add_amity": (test_add_amity, test_add_amity_beside_silent_device,
+                                         test_add_amity_after_factory_reset),
                            "consortium": test_consortium,
                            "consortium_three_duts": test_consortium_three_duts,
                            "consortium_four_duts": test_consortium_four_duts,

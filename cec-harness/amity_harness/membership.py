@@ -5,7 +5,7 @@ never an HTTP client. Remove revokes it and schedules its factory reset.
 No bearer tokens or opaque discovery tokens enter reports.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from copy import deepcopy
 import logging
 import re
@@ -484,6 +484,60 @@ class AddedAmity:
         """
         self._reset_if_offline = True
         return self
+
+    def factory_reset(self, *, timeout=60):
+        """Hold this member's own FW RESET until it resets, and wait until the main has lost it.
+
+        The main keeps its entry. Cleanup removes that entry and holds the
+        button again, as Remove asks for when an Amity does not respond.
+        """
+        _positive_seconds(timeout, "Factory reset timeout")
+        self.reset_if_offline()
+        record = self._record("factory_reset", boot=self.boot, hold_seconds=FACTORY_RESET_SECONDS)
+        deadline = time.monotonic() + timeout
+        self.candidate.press_fw_reset(FACTORY_RESET_SECONDS)
+        while self._preserved_members(self._system(), added=True)[self.device_id].get("boot_id") is not None:
+            time.sleep(min(0.25, self._remaining(deadline)))
+        self._step(record, "offline")
+
+    def add_again(self, name):
+        """Choose this member's board in a new search while its entry exists, and return why the main refuses it."""
+        scan_id, label = uuid4().hex, "Amity " + self.device_id[-6:]
+        deadline = time.monotonic() + self.timeout
+        record = self._record("add_again", scan_id=scan_id)
+
+        def tokens(state):
+            return [row["token"] for row in state.get("candidates", []) if row.get("label") == label]
+
+        def wait(reached):
+            while True:
+                state = self._request("/api/membership/admission", deadline=deadline)
+                if state.get("scan_id") != scan_id:
+                    raise MembershipConflict("The Add Amity search changed")
+                if state.get("phase") in {"failed", "cancelled", "complete"} or reached(state):
+                    return state
+                time.sleep(min(0.4, self._remaining(deadline)))
+
+        try:
+            self.main.wait_operation(self._request("/api/membership/scan", {"request_id": scan_id}, deadline=deadline))
+            self._step(record, "open_window", hold_seconds=3.5)
+            self.candidate.press_fw_reset(3.5)
+            found = wait(tokens)
+            if found["phase"] != "found":
+                raise MembershipConflict("The Add Amity search ended without the reset Amity")
+            self._step(record, "submit_add")
+            self._request("/api/membership/add", {"request_id": uuid4().hex, "scan_id": scan_id,
+                                                  "candidate_token": tokens(found)[0], "name": name}, deadline=deadline)
+            ended = wait(lambda state: state["phase"] == "finishing")
+        except BaseException:
+            # The dialog cancels its search when it closes.
+            with suppress(Exception):
+                self.main.request("/api/membership/cancel", {"request_id": uuid4().hex, "scan_id": scan_id})
+            raise
+        if ended["phase"] != "failed":
+            raise AssertionError("The main did not refuse an Amity that it still lists")
+        self._step(record, "refused")
+        return ended["error"]
 
     def review_removal(self, *activities, preserve=()):
         """Review an intentional cascade while these fixture activities exist."""
