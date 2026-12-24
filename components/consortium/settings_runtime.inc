@@ -32,9 +32,11 @@ const char* settings_error(Error result){switch(result){case Error::stale_boot:r
 const char* settings_message(std::string_view error){if(error=="STALE_BOOT")return "This device restarted. Open its settings again.";if(error=="CONFLICT")return "Settings changed. Open the settings again.";if(error=="EXPIRED")return "The request expired. Open the settings again.";if(error=="STORAGE_FAILURE")return "The device could not save its settings.";if(error=="QUEUE_FULL")return "The device is busy. Try again shortly.";if(error=="INVALID_MESSAGE")return "Check the device settings.";return "The device is not ready. Open its settings again.";}
 bool settings_enrolled(model::OctopusId owner){for(const auto& peer:group.peers)if(peer.id==owner&&peer.active)return true;return false;}
 struct SettingsLink {std::shared_ptr<Active> active;RuntimePeerStatus status;};
+// The configuration a link follows does not matter: settings do not depend on
+// it, and a member with other firmware never follows a saved change.
 SettingsLink settings_link(model::OctopusId owner){
     for(auto& active:links)if(active->peer==owner&&!active->cancelled&&!active->retiring&&!active->restart_requested&&!active->execution_fenced&&current_peer_credential(*active,group)&&(active->ready||active->management_ready)){
-        std::lock_guard<std::mutex> snapshot(active->mutex);if(active->status.config_revision==configuration&&active->status.boot_id)return {active,active->status};
+        std::lock_guard<std::mutex> snapshot(active->mutex);if(active->status.boot_id)return {active,active->status};
     }
     return {};
 }

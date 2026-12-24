@@ -227,12 +227,32 @@ void rename_sender_tests(){
  assert(active->session.scope()==original&&active->tls==tls&&active->ready&&!active->cancelled&&!restarts);
  std::cout<<"PASS rename sender: pending duplicate-name reservation, main/member name collision rejection and immediate authenticated member metadata on the existing connection\n";
 }
+// A link follows a saved change a moment later. Until then the member is as
+// reachable as before, and a write already sent to it is still in progress.
+void saved_change_tests(){
+ reset(true);auto active=connection(false);const auto command=ident<model::MessageId>(77),lost=ident<model::MessageId>(76);
+ assert(runtime_write_device_settings(active->peer,command,typed(core(active->status.boot_id)),clock_ms+500)==ESP_OK);
+ configuration=2;assert(parsed(runtime_device_settings_operation(active->peer,command)).get("stage")->string=="admitted");
+ const auto result=message(active,Kind::settings_result,parsed(settings_result(command,"write","applied","",snapshot(active->status.boot_id))));
+ assert(settings_dispatch(active,result,clock_ms)&&parsed(runtime_device_settings_operation(active->peer,command)).get("stage")->string=="applied");
+ reset(true);active=connection(false);configuration=2;
+ assert(parsed(runtime_device_settings(active->peer)).get("status")->string=="reading"&&active->queue.size()==1&&active->queue.front().revision==1);
+ assert(runtime_write_device_settings(active->peer,lost,typed(core(active->status.boot_id)),clock_ms+500)==ESP_OK&&active->queue.back().revision==1);
+ // Only another logical link ends the write: its answer cannot arrive there.
+ assert(active->session.begin_synchronization(1,ident<model::LinkId>(92))==Error::none&&active->session.synchronized(1,true,true)==Error::none);
+ assert(parsed(runtime_device_settings_operation(active->peer,lost)).get("stage")->string=="unknown");
+ std::cout<<"PASS settings across a saved change: a connected member stays reachable, its write stays in progress and only another link ends it\n";
+}
 void sender_tests(){
  reset(true);auto blocked=connection(false);const auto transport=blocked->tls;
  blocked->ready=blocked->status.ready=false;blocked->management_ready=blocked->status.management_ready=true;blocked->session.restrict_management();
  assert(parsed(runtime_device_settings(blocked->peer)).get("status")->string=="unsupported"&&blocked->queue.empty());
  assert(runtime_write_device_settings(blocked->peer,ident<model::MessageId>(79),typed(core(blocked->status.boot_id)),clock_ms+500)==ESP_ERR_INVALID_STATE&&blocked->queue.empty());
  assert(blocked->tls==transport&&!blocked->cancelled&&blocked->management_ready);
+ // Other firmware never follows a saved change, yet the member is connected.
+ configuration=2;assert(parsed(runtime_device_settings(blocked->peer)).get("status")->string=="unsupported"&&blocked->queue.empty());
+ assert(runtime_write_device_settings(blocked->peer,ident<model::MessageId>(78),typed(core(blocked->status.boot_id)),clock_ms+500)==ESP_ERR_INVALID_STATE&&blocked->queue.empty());
+ blocked->cancelled=true;assert(parsed(runtime_device_settings(blocked->peer)).get("status")->string=="offline");
  reset(true);auto active=connection(false);auto wrapper=parsed(runtime_device_settings(active->peer));assert(wrapper.get("status")->string=="reading"&&active->queue.size()==1);runtime_device_settings(active->peer);assert(active->queue.size()==1);
  active->execution_fenced=true;assert(!settings_link(active->peer).active);active->execution_fenced=false;
  active->restart_requested=true;assert(!settings_link(active->peer).active);active->restart_requested=false;
@@ -243,7 +263,7 @@ void sender_tests(){
  std::cout<<"PASS actual main client: coalescedreadonlyGET, authenticatedfreshcache, offline/unsupporteduneditable, preservedoriginalTTL, disconnectunknown and noautomaticresend\n";
 }
 }
-int main(int argc,char** argv){if(argc==2&&std::string(argv[1])=="--vectors"){using namespace amity::consortium;std::string line;while(std::getline(std::cin,line)){const auto at=line.find('\t');Json value;JsonError detail;bool valid=false;if(at!=std::string::npos&&parse_json(line.substr(at+1),value,detail)){const auto name=line.substr(0,at);if(name=="DeviceSettingsSnapshot")valid=valid_settings_snapshot(value);else if(name=="DeviceSettingsWrite"){DeviceSettingsWrite write;valid=parse_device_settings_write(value,write)==Error::none;}else if(name=="SettingsRead")valid=valid_settings_payload(Kind::settings_read,value);else if(name=="SettingsWrite")valid=valid_settings_payload(Kind::settings_write,value);else if(name=="SettingsResult")valid=valid_settings_payload(Kind::settings_result,value);}std::cout<<(valid?'1':'0')<<'\n';}return 0;}amity::consortium::codec_tests();amity::consortium::hostname_tests();amity::consortium::live_hostname_tests();amity::consortium::wifi_signal_tests();amity::consortium::rename_sender_tests();amity::consortium::receiver_tests();amity::consortium::logical_session_authorization_tests();amity::consortium::local_tests();amity::consortium::sender_tests();}
+int main(int argc,char** argv){if(argc==2&&std::string(argv[1])=="--vectors"){using namespace amity::consortium;std::string line;while(std::getline(std::cin,line)){const auto at=line.find('\t');Json value;JsonError detail;bool valid=false;if(at!=std::string::npos&&parse_json(line.substr(at+1),value,detail)){const auto name=line.substr(0,at);if(name=="DeviceSettingsSnapshot")valid=valid_settings_snapshot(value);else if(name=="DeviceSettingsWrite"){DeviceSettingsWrite write;valid=parse_device_settings_write(value,write)==Error::none;}else if(name=="SettingsRead")valid=valid_settings_payload(Kind::settings_read,value);else if(name=="SettingsWrite")valid=valid_settings_payload(Kind::settings_write,value);else if(name=="SettingsResult")valid=valid_settings_payload(Kind::settings_result,value);}std::cout<<(valid?'1':'0')<<'\n';}return 0;}amity::consortium::codec_tests();amity::consortium::hostname_tests();amity::consortium::live_hostname_tests();amity::consortium::wifi_signal_tests();amity::consortium::rename_sender_tests();amity::consortium::receiver_tests();amity::consortium::logical_session_authorization_tests();amity::consortium::local_tests();amity::consortium::sender_tests();amity::consortium::saved_change_tests();}
 '''
 def parser_vectors(binary):
  # These are protocol boundary expectations, independent of a second schema.
