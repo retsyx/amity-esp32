@@ -150,6 +150,9 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/missing_equipment.py`: retains a missing source selection,
   verifies switch fallback and lookup-scan cooldown, then uses its passive
   return without editing the activity.
+- `functional_tests/equipment_fields.py` (`--test equipment_fields`): adds a TV
+  by hand from Audio and then from Display, and a receiver from Switch Device and
+  then from Audio. Each second activity must start its equipment.
 - `functional_tests/removal_cascade.py`: removes a member with four saved
   activities referencing its source, display, audio and switch equipment,
   rejects a stale confirmation, and verifies exact cascading deletion and
@@ -1709,6 +1712,7 @@ three-owner scenario, `--test consortium_four_duts` for the four-owner scenario,
 `--test source_theft_isolated` for suppression ahead of the AVR,
 `--test qualified_names` for identical equipment identities on two owners,
 `--test missing_equipment` for source disappearance, cooldown and passive return,
+`--test equipment_fields` for equipment added by hand from one activity field and then another,
 `--test removal_cascade` for stale removal confirmation and exact activity/member cleanup,
 `--test removal_replacement` for removing an earlier member, retaining a later member's
 saved identities, then adding a different board and proving both owners' physical control,

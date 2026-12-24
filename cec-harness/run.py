@@ -14,6 +14,7 @@ from functional_tests.activity import (test_activity, test_activity_without_stat
 from functional_tests.activity_start import test_activity_start_traffic
 from functional_tests.qualified_names import test_qualified_names
 from functional_tests.missing_equipment import test_missing_equipment
+from functional_tests.equipment_fields import test_equipment_audio_after_switch, test_equipment_display_after_audio
 from functional_tests.removal_cascade import test_removal_cascade, test_removal_replacement
 from functional_tests.amity_replacement import test_amity_replacement, test_amity_replacement_same_equipment
 from functional_tests.default_physical_address import (
@@ -106,6 +107,7 @@ if __name__ == "__main__":
                            "shared_wire_quick_choice": test_shared_wire_quick_choice,
                            "qualified_names": test_qualified_names,
                            "missing_equipment": test_missing_equipment,
+                           "equipment_fields": (test_equipment_display_after_audio, test_equipment_audio_after_switch),
                            "removal_cascade": test_removal_cascade,
                            "removal_replacement": test_removal_replacement,
                            "amity_replacement": test_amity_replacement,
