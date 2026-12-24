@@ -168,7 +168,8 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   needed. The search must end the setup advertisement, the admin page must then
   report setup as closed, and Start pairing must put it on the air again.
 - `functional_tests/matter_pairing.py` (`--test matter_pairing`): opens Matter
-  pairing beside paired remotes, asleep and awake; see [Matter pairing with sleeping remotes](#matter-pairing-with-sleeping-remotes).
+  pairing beside paired remotes, asleep and awake, and unpairs a remote
+  meanwhile; see [Matter pairing with sleeping remotes](#matter-pairing-with-sleeping-remotes).
 - `functional_tests/homekit.py` (`--test homekit`): pairs an aiohomekit IP
   controller through the HomeKit UI, verifies the accessory serial number,
   selects published inputs and checks remote keys, playback, volume, mute and
@@ -1497,6 +1498,11 @@ every wake, a tap must reach the source as a fresh CEC press and release.
   through that window, which ends it. The test then removes that controller.
 - With two remotes, pairing must open while one sleeps and the other is in use,
   and the awake remote must keep working while pairing is open.
+- A remote is unpaired while pairing is open. The main must no longer list it
+  and must report no error, and pairing must stay on the air until Stop
+  pairing. The remote must then pair again and control the source. It is
+  unpaired once more beside open pairing, and the main restarts before pairing
+  has ended: the remote must not come back, and pairing it again must work.
 - With the last Matter pairing removed and no remote paired, a restarted main
   must open setup by itself within 30 seconds: the control. With a paired
   remote it must not, so that the remote works straight after a restart. The

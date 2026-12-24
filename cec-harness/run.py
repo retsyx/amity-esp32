@@ -27,6 +27,7 @@ from functional_tests.lost_remote import (test_remote_forgot_pairing, test_remot
                                           test_two_remotes_one_forgot_pairing)
 from functional_tests.matter import test_matter_accessory_local, test_matter_accessory_remote
 from functional_tests.matter_pairing import (test_matter_pairing_remote_asleep, test_matter_pairing_one_remote_asleep,
+                                             test_matter_pairing_unpair_remote,
                                              test_matter_setup_at_boot_paired_remote)
 from functional_tests.matter_playback import test_matter_playback_state
 from functional_tests.matter_setup_after_add import test_matter_setup_after_add
@@ -111,6 +112,7 @@ if __name__ == "__main__":
                                            test_two_remotes_one_forgot_pairing),
                            # Last: it replaces the bench's own Matter pairing.
                            "matter_pairing": (test_matter_pairing_remote_asleep, test_matter_pairing_one_remote_asleep,
+                                              test_matter_pairing_unpair_remote,
                                               test_matter_setup_at_boot_paired_remote)},
                           opt_in_tests={"soak": test_soak,
                                         "consortium_four_duts_main4": test_consortium_four_duts_main4},

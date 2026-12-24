@@ -89,7 +89,7 @@ class MatterPairing:
     def paired_keyboard(self):
         """Pair a test remote; after a failure, close setup before the remote is unpaired.
 
-        The main cannot remove a remote's bond while it advertises setup.
+        Unpairing beside open setup is judged by a scenario of its own.
         """
         with self.main.pair_ble_keyboard() as remote:
             try:

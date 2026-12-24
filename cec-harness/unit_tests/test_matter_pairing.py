@@ -54,10 +54,13 @@ class Board(SlotFixture):
     Without a Matter pairing it opens setup at boot only if no remote is paired.
     ``boot_setup`` makes it wrongly open setup beside a paired remote: "always",
     or after a "reconnect", or only if the remote was "awake" at the restart.
+    ``open_unpair`` is what Unpair does while setup is open: it "works", "fails"
+    with an error, or "returns" the remote after a restart.
     """
 
-    def __init__(self, clock, *, blocked=False, boot_setup=None):
+    def __init__(self, clock, *, blocked=False, boot_setup=None, open_unpair="fails"):
         super().__init__()
+        self.open_unpair, self.returning = open_unpair, []
         self.clock, self.blocked, self.boot_setup = clock, blocked, boot_setup
         self.boot_pending, self.unpair_error = False, 0
         self.fabrics, self.next_fabric, self.window = [1], 2, False
@@ -98,6 +101,7 @@ class Board(SlotFixture):
         awake = not self.asleep()
         for remote in self.remotes:
             remote["worker"].connected = remote["worker"].ready = False
+        self.remotes, self.returning = self.remotes + self.returning, []
         self.window = self.boot_pending and (not self.remotes or self.boot_setup == "always"
                                              or self.boot_setup == "awake" and awake)
         self.boot_pending = self.boot_pending and not self.window
@@ -137,8 +141,10 @@ class Board(SlotFixture):
         elif path == "/api/login":
             return {"token": "session"}
         elif path == "/api/remotes/unpair":
-            # The main forgets the remote but fails to remove its bond.
-            self.unpair_error = 12 if self.window else 0
+            # Failing, the main forgets the remote but not its bond.
+            self.unpair_error = 12 if self.window and self.open_unpair == "fails" else 0
+            if self.window and self.open_unpair == "returns":
+                self.returning = [{"address": data["address"], "worker": None}]
             return super().request(path, data, **kwargs)
         else:
             return super().request(path, data, **kwargs)
@@ -291,6 +297,21 @@ class PairingTests(unittest.TestCase):
                 self.assertEqual(self.checks(board, "matter_advertisements")[-1], "unexpected")
                 self.assertEqual([controller[0] for controller in board.controllers], ["replace"])
                 self.assert_restored(board)
+
+    def test_unpair_beside_open_setup_must_leave_no_error_and_no_remote(self):
+        board = self.board(open_unpair="works")
+        self.run_scenario(board, scenarios.test_matter_pairing_unpair_remote)
+        self.assertEqual((board.taps, board.boots), (["hci0", "hci0", "hci1"], 2))
+        self.assertEqual(self.checks(board, "matter_advertisements").count("heard"), 3)
+        self.assert_restored(board)
+        board = self.board(open_unpair="fails")
+        with self.assertRaisesRegex(KeyboardConflict, r"failed keyboard unpairing \(error 12\)"):
+            self.run_scenario(board, scenarios.test_matter_pairing_unpair_remote)
+        self.assertEqual((board.taps, board.boots, board.window), (["hci0"], 1, False))
+        board = self.board(open_unpair="returns")
+        with self.assertRaisesRegex(KeyboardConflict, "An existing remote is paired"):
+            self.run_scenario(board, scenarios.test_matter_pairing_unpair_remote)
+        self.assertEqual((board.taps, board.boots, board.window), (["hci0", "hci0"], 2, False))
 
     def test_a_failure_closes_setup_and_logs_in_before_it_unpairs_the_remote(self):
         for restarting in (False, True):

@@ -1,4 +1,4 @@
-"""Matter pairing beside paired Bluetooth remotes: it opens while they sleep, but not by itself at boot."""
+"""Matter pairing beside Bluetooth remotes: it opens while they sleep, not by itself at boot, and they can be unpaired."""
 
 from contextlib import contextmanager
 import time
@@ -109,6 +109,31 @@ def test_matter_pairing_one_remote_asleep():
             asleep.wake()
             for remote in (asleep, awake):
                 assert_controls(remote)
+
+
+def test_matter_pairing_unpair_remote():
+    """A remote unpaired while pairing is open is gone at once, also after a restart, and can be paired again."""
+    main = DUT("amity-dut")
+    player = PlaybackComponent(main.tentacle(0).back, "Matter Unpair", address=CecAddress(4, 0x1000))
+    with TestBed(main, player), MatterPairing(main) as pairing:
+        with pairing.paired_keyboard() as remote, MatterAdvertisements(main) as radio:
+            with _playing(main, player) as assert_controls:
+                assert_controls(remote)
+                radio.assert_silent()
+                _assert_opens(pairing, radio)
+                remote.unpair()
+                # Unpairing did not close the setup that it had to wait for.
+                radio.assert_heard(since=time.monotonic_ns())
+                pairing.stop()
+                radio.assert_silent(after_stop=True)
+                remote.pair()
+                assert_controls(remote)
+            _assert_opens(pairing, radio)
+            remote.unpair()
+        # Setup is still open when the main restarts. The remote must not come back.
+        pairing.restart()
+        with pairing.paired_keyboard() as remote, _playing(main, player) as assert_controls:
+            assert_controls(remote)
 
 
 def test_matter_setup_at_boot_paired_remote():
