@@ -34,7 +34,7 @@ def main():
         'remote_unpair_gate': None, 'remote_unpair_async': False,
         'config': {'activities': [{'name': 'TV', 'display': 'TV', 'source': 'Player'},
                                                {'name': 'Music', 'display': '', 'source': 'Player', 'audio': 'Receiver'}]},
-        'config_calls': 0, 'remotes': remote_state(), 'unpair_bodies': [], 'matter_remove_calls': [], 'fail_matter_remove': False, 'activity_calls': [], 'remote_calls': [], 'remote_pair_gate': None, 'fail_unpair': False, 'setup_error': False, 'matter': {'fabrics': [], 'commissioning': False}, 'discover_gate': None, 'fail_discover': False, 'fail_save': False, 'save_gate': None, 'defer_standby': False, 'fail_standby': False, 'expired': False, 'logins': 0,
+        'config_calls': 0, 'remotes': remote_state(), 'unpair_bodies': [], 'matter_remove_calls': [], 'fail_matter_remove': False, 'activity_calls': [], 'remote_calls': [], 'remote_pair_gate': None, 'fail_unpair': False, 'setup_error': False, 'matter': {'fabrics': [], 'commissioning': False}, 'discover_gate': None, 'fail_discover': False, 'fail_save': False, 'save_gate': None, 'defer_standby': False, 'fail_standby': False, 'fail_start': False, 'expired': False, 'logins': 0,
         'status': {'version': 'test', 'hardware': 'Amity Board / Fin', 'free_heap': 200000,
                    'wifi_connected': True, 'wifi_ssid': 'Home', 'wifi_rssi': -45, 'wifi_channel': 6,
                    'ready': True, 'discovering': False, 'discovery_generation': 1,
@@ -188,6 +188,8 @@ def main():
                 assert body['activity_id'] is None or index >= 0
                 if index < 0 and fixture['fail_standby']:
                     return self.reply({'error': 'Could not stop the activity'}, 500)
+                if index >= 0 and fixture['fail_start']:
+                    return self.reply({'error': 'Could not start the activity'}, 500)
                 fixture['activity_calls'].append(index)
                 if index >= 0 or not fixture['defer_standby']:
                     fixture['status']['current_activity'] = index
@@ -454,6 +456,52 @@ def main():
                 expect(page.locator('#activityList .activity-name').first).to_have_text('TV')
                 page.locator('#cancelActivity').click();expect(save).to_be_hidden();standby()
                 passed('modal starts and repairs saved activity; its fields become read only until standby')
+                # The editor's own start is no news to report; one from elsewhere is.
+                warning='Stop this activity before editing or deleting it.';notice=page.locator('#message')
+                page.evaluate('''() => {
+                    window.shownWarnings=0;
+                    new MutationObserver(()=>{if(noticeText.textContent===activeActivityMessage)++window.shownWarnings;})
+                        .observe(noticeText,{childList:true,characterData:true,subtree:true});
+                }''')
+                def poll():
+                    page.wait_for_function('() => !polling && !activityActionPending')
+                    page.evaluate('() => refresh()')
+                def started_quietly():
+                    expect(page.locator('#editorStart')).to_have_text('Repair');poll()
+                    expect(page.locator('#activityFields input').first).to_be_disabled()
+                    expect(notice).to_have_text('');assert page.evaluate('() => window.shownWarnings')==0
+                def started_elsewhere(index):
+                    fixture['status']['current_activity']=-1;poll();expect(page.locator('#editorStart')).to_have_text('Start')
+                    expect(notice).to_have_text('')
+                    fixture['status']['current_activity']=index;poll()
+                    expect(page.locator('#activityEditor #message')).to_have_text(warning)
+                    expect(notice).to_have_class('error');page.evaluate('() => { window.shownWarnings=0; }')
+                edit();page.locator('#editorStart').click();started_quietly();started_elsewhere(0)
+                page.locator('#editorStart').click();started_quietly();started_elsewhere(0)
+                page.locator('#cancelActivity').click();standby()
+                # A status read before the start can still arrive after it.
+                edit();page.wait_for_function('() => !polling');page.evaluate('() => { polling=true;window.shownWarnings=0; }')
+                page.locator('#editorStart').click();page.wait_for_function('() => !activityActionPending')
+                page.evaluate('() => { polling=false; }');started_quietly()
+                page.locator('#cancelActivity').click();standby()
+                passed('Start in the editor shows no error, also when an older status arrives late; a later start from elsewhere is reported')
+                edit();page.locator('#activityFields input').first.fill('TV started');page.locator('#editorStart').click();started_quietly();started_elsewhere(0)
+                assert fixture['config']['activities'][0]['name']=='TV started'
+                page.locator('#cancelActivity').click();standby();rename('TV');save.click();expect(save).to_be_hidden()
+                page.locator('#addActivity').click();page.locator('#activityFields input').first.fill('Added and started')
+                page.evaluate('() => { window.shownWarnings=0; }');page.locator('#editorStart').click();started_quietly()
+                assert fixture['config']['activities'][2]['name']=='Added and started' and fixture['status']['current_activity']==2
+                started_elsewhere(2);page.locator('#cancelActivity').click();standby()
+                page.locator('#activityList article').last.get_by_role('button',name='Delete',exact=True).click();save.click();expect(save).to_be_hidden()
+                expect(page.locator('#activityList .activity-name')).to_have_text(['TV','Music'])
+                passed('Save and start shows no error for an edited or added activity')
+                edit();fixture['fail_start']=True;page.locator('#editorStart').click()
+                expect(page.locator('#activityEditor #message')).to_have_text('Could not start the activity')
+                expect(page.locator('#editorStart')).to_have_text('Start');expect(page.locator('#activityFields input').first).to_be_enabled()
+                poll();expect(notice).to_have_text('Could not start the activity')
+                fixture['status']['current_activity']=0;poll();expect(page.locator('#activityEditor #message')).to_have_text(warning)
+                fixture['fail_start']=False;page.locator('#cancelActivity').click();standby()
+                passed('a failed start stays reported, and so does a start from elsewhere after it')
                 edit();page.locator('#activityFields input').first.fill('Escape edit');page.keyboard.press('Escape')
                 expect(page.locator('#activityEditor')).to_be_hidden();expect(save).to_be_hidden()
                 passed('Escape dismisses modal without applying edits')

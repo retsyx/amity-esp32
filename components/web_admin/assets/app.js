@@ -235,10 +235,12 @@ function updateActivityEditor(){
  $('activityFields').querySelectorAll('button').forEach(b=>b.disabled=activityLocked()||active);
  $('activityEditor').querySelectorAll('input').forEach(i=>i.disabled=activityLocked()||active||(i.hasAttribute('data-switch-input')&&!activity.switch));
  $('activityFields').querySelectorAll('.device-field').forEach(field=>{if(field.querySelector('input').disabled)field.dispatchEvent(new Event('devicechoiceschange'));});
- // Report the activity starting once, so a closed error stays closed.
+ // Report the activity starting once, so a closed error stays closed. The
+ // editor's own start needs no report.
  if(active!==!!editingActivity.activeReported){
-  editingActivity.activeReported=active;
-  if(active)message(activeActivityMessage,true);else if(noticeText.textContent===activeActivityMessage)dismissError();
+  const own=editingActivity.starting;editingActivity.activeReported=active;editingActivity.starting=false;
+  if(!active){if(noticeText.textContent===activeActivityMessage)dismissError();}
+  else if(!own)message(activeActivityMessage,true);
  }
 }
 function applyActivityDraft(){
@@ -287,8 +289,14 @@ async function persistActivities(editor=null){
 }
 async function startActivity(activity,draft=activity){
  if(activityLocked()||!matchesSaved(draft,activity))return;
- const index=savedEntry(activity).index;activityActionPending=true;standbyFrom=null;updateActivityButtons();
- try{const latest=await currentSavedConfiguration();await selectActivity(savedActivities[index]?.activity_id,latest.expected_config_revision);message('');await refresh();}finally{activityActionPending=false;updateActivityButtons();}
+ const index=savedEntry(activity).index,editor=editingActivity||{};activityActionPending=true;standbyFrom=null;updateActivityButtons();
+ try{
+  const latest=await currentSavedConfiguration();
+  // Status can show the start before its answer arrives, or only at a later poll.
+  editor.starting=true;
+  try{await selectActivity(savedActivities[index]?.activity_id,latest.expected_config_revision);}catch(error){editor.starting=false;throw error;}
+  message('');await refresh();
+ }finally{activityActionPending=false;updateActivityButtons();}
 }
 function modalAction(action){return async event=>{
  event.preventDefault();if(activityLocked())return;
