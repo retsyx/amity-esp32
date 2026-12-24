@@ -22,7 +22,7 @@ class Element {
 }
 const walk=node=>[node,...node.children.flatMap(walk)];
 // system.js renders through these app.js helpers; run the shipped definitions.
-const app=fs.readFileSync(require.resolve('../components/web_admin/assets/app.js'),'utf8'),appHelpers=['setText','replaceChanged'].map(name=>{const start=app.indexOf('function '+name+'(');assert.ok(start>=0,name+' not found');return app.slice(start,app.indexOf('\n',start));}).join('\n');
+const app=fs.readFileSync(require.resolve('../components/web_admin/assets/app.js'),'utf8'),appHelpers=['setText','replaceChanged'].map(name=>{const start=app.indexOf('function '+name+'(');assert.ok(start>=0,name+' not found');return app.slice(start,app.indexOf('\n',start));}).join('\n')+app.slice(app.indexOf('function firmwareTargetText('),app.indexOf('function renderFirmwareTarget('));
 const flush=async()=>{for(let n=0;n<8;n++)await new Promise(resolve=>setImmediate(resolve));};
 function fixture(options={}){
  const document={createElement(tag){return new Element(tag,this);}};document.body=new Element('body',document);const addButton=document.createElement('button');addButton.id='addAmity';document.body.append(addButton);
@@ -30,10 +30,12 @@ function fixture(options={}){
  const state={scan_id:null,phase:'idle',error:'',candidates:options.candidates??[{token:'opaque-one',label:'Amity A1B2'}],candidate_id:null};
  let operationStage='admitted',operationId=null,holdStatus=!!options.holdStatus,admissionReads=0;
  const main='1'.repeat(32),member='2'.repeat(32),management=document.createElement('div');management.id='managedAmityList';document.body.append(management);
+ const peers=[{octopus_id:member,hostname:'amity-office',enrolled:true,ready:true,supported_tentacles:1}],updates={image_bytes:'1000',targets:[],automatic_failures:[]};
  const request=async(path,data)=>{
   if(data!==undefined)posts.push([path,structuredClone(data)]);
   if(path==='config')return {controller_octopus_id:main,octopuses:[{octopus_id:main,supported_tentacles:1}]};
-  if(path==='system')return {octopus_id:main,hostname:'amity-main',membership:{peers:[{octopus_id:member,hostname:'amity-office',enrolled:true,ready:true,supported_tentacles:1}]}};
+  if(path==='system')return {octopus_id:main,hostname:'amity-main',membership:{peers}};
+  if(path==='updates/cohort')return structuredClone(updates);
   if(path==='membership/scan'&&options.failScan)throw Object.assign(Error(options.failScan),{status:409});
   if(path==='membership/scan'){const activate=()=>{state.scan_id=data.request_id;state.phase=options.scanning?'scanning':'found';return {operation_id:data.request_id,stage:'complete'};};if(options.holdScanStart)return new Promise(resolve=>heldScans.push(()=>resolve(activate())));return activate();}
   if(path==='membership/admission'){admissionReads++;const copy=structuredClone(state);if(holdStatus)return new Promise(resolve=>held.push(()=>resolve(copy)));return copy;}
@@ -56,7 +58,7 @@ function fixture(options={}){
  const input=title=>label(title).children.find(node=>node.tag==='input');
  const button=title=>walk(dialog()).find(node=>node.tag==='button'&&node.textContent===title);
  const tick=async()=>{now+=400;const due=[...timers].filter(([,timer])=>timer.at<=now);for(const [id,timer] of due){timers.delete(id);await timer.callback();}await flush();};
- return {context,document,state,posts,messages,errors,held,dialog,label,input,button,click,fill,tick,clock:()=>now,pollCount:()=>admissionReads,open:async()=>{await click(addButton);return dialog();},setStage:value=>operationStage=value,releaseScanStart:()=>{for(const resolve of heldScans.splice(0))resolve();},releaseStatus:()=>{holdStatus=false;for(const resolve of held.splice(0))resolve();}};
+ return {context,document,state,peers,updates,posts,messages,errors,held,dialog,label,input,button,click,fill,tick,clock:()=>now,pollCount:()=>admissionReads,open:async()=>{await click(addButton);return dialog();},setStage:value=>operationStage=value,releaseScanStart:()=>{for(const resolve of heldScans.splice(0))resolve();},releaseStatus:()=>{holdStatus=false;for(const resolve of held.splice(0))resolve();}};
 }
 (async()=>{
  const normal=fixture();await normal.open();assert.match(normal.dialog().textContent,/Hold the Reset button on the new Amity for 3 seconds\./);
@@ -100,6 +102,34 @@ function fixture(options={}){
    const reads=slow.pollCount();await slow.tick();assert.equal(slow.pollCount(),reads);await slow.click(slow.button('Close'));assert.equal(slow.messages.length,1);
   }else{await slow.click(slow.button('Close'));assert.deepEqual(slow.messages.at(-1),[waiting,false]);}
   assert.equal(slow.posts.filter(([path])=>path.endsWith('/cancel')).length,0);assert.deepEqual(slow.errors,[]);
+ }
+ // An Amity with other firmware is added first and updated after that. The
+ // dialog says so, in the words of the device list, and can be closed.
+ const added='Amity was added. It will be ready once its firmware is updated.',joining='3'.repeat(32);
+ for(const end of ['ready','closed','removed']){
+  const other=fixture(),api=other.context.window.amityInterface,peer={octopus_id:joining,hostname:'bedroom',enrolled:false,provisional:true,ready:false,management_ready:false};
+  const poll=async()=>{await api.refresh();await other.tick();},shows=(...texts)=>{for(const value of texts)assert.ok(other.dialog().textContent.includes(value),value+' is missing in: '+other.dialog().textContent);assert.ok(!/Finishing setup/.test(other.dialog().textContent));};
+  const row=()=>other.context.$('managedAmityList').children.find(node=>node.dataset.octopusId===joining).textContent;
+  api.project({version:1,device_choices:[],activities:[]});await other.open();await other.fill(other.input('Name'),'bedroom');await other.click(other.button('Add'));
+  Object.assign(other.state,{phase:'finishing',candidate_id:joining});other.peers.push(peer);await poll();assert.match(other.dialog().textContent,/Finishing setup/);assert.ok(!other.dialog().textContent.includes(added));
+  Object.assign(peer,{enrolled:true,provisional:false,management_ready:true});
+  for(const [target,failures,value] of [[null,[],'Updating firmware automatically'],[{phase:'uploading',offset:'340'},[],'Uploading: 34%'],
+   [{phase:'failed',offset:'1000'},[{octopus_id:joining,phase:'skipped'}],'Could not update now; will retry when available'],
+   [{phase:'failed',offset:'1000'},[{octopus_id:joining,phase:'failed'}],'Firmware update failed. Upload the update again.'],
+   [{phase:'activating',offset:'1000'},[],'Restarting']]){
+   other.updates.targets=target?[{octopus_id:joining,...target}]:[];other.updates.automatic_failures=failures;
+   await poll();shows(added,value);assert.ok(row().includes(value));assert.equal(other.button('Add').disabled,true);
+  }
+  if(end==='removed'){
+   other.peers.pop();Object.assign(other.state,{phase:'cancelled',error:'This Amity was removed.'});other.setStage('cancelled');await poll();
+   assert.deepEqual(other.messages,[['This Amity was removed.',true]]);assert.ok(!other.dialog().textContent.includes(added));
+   assert.ok(walk(other.dialog()).filter(node=>node.tag==='p'&&/Restarting/.test(node.textContent)).every(node=>node.hidden));continue;
+  }
+  // It restarts with the new firmware.
+  Object.assign(peer,{management_ready:false});await poll();shows(added);assert.ok(!other.dialog().textContent.includes('Restarting'));assert.deepEqual(other.messages,[]);
+  if(end==='ready'){peer.ready=true;other.state.phase='complete';other.setStage('complete');await poll();assert.equal(other.dialog(),undefined);assert.deepEqual(other.messages.at(-1),['Amity added.',false]);}
+  else{await other.click(other.button('Close'));assert.equal(other.dialog(),undefined);assert.deepEqual(other.messages,[[added,false]]);}
+  assert.equal(other.posts.filter(([path])=>path.endsWith('/cancel')).length,0);assert.deepEqual(other.errors,[]);
  }
  const blocked=fixture({failScan:waiting});await blocked.open();assert.deepEqual(blocked.messages.at(-1),[waiting,true]);assert.equal(blocked.button('Add').disabled,true);assert.equal(blocked.pollCount(),0);assert.deepEqual(blocked.errors,[]);
  const listed=fixture();listed.context.window.amityInterface.project({version:1,device_choices:[],activities:[]});await listed.context.window.amityInterface.refresh();assert.equal(listed.document.body.children.find(node=>node.id==='managedAmityList').children.length,2);assert.match(listed.document.body.textContent,/amity-office/);

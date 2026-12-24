@@ -44,6 +44,7 @@ def main():
         fixture.update(posts=[], reads=[], phase='distributing', automatic=False, ready=True, management_ready=False,
                        boot='old-boot', version=OLD, identity=OLD_IDENTITY, reject=False, offline=False,
                        auth_revoked=False, login_fail=False, login_calls=0, upload_abort=False, last_failed_upload=None, automatic_failures=[],
+                       joined=True, admission=dict(scan_id=None, phase='idle', error='', candidates=[], candidate_id=None),
                        targets=[dict(octopus_id=MAIN, phase='staged', offset=str(len(IMAGE))),
                                 dict(octopus_id=MEMBER, phase='uploading', offset='2048'),
                                 dict(octopus_id=OFFLINE, phase='queued', offset='0')])
@@ -88,6 +89,16 @@ def main():
                         fixture['automatic'] = True
                         return route.abort('connectionreset')
                     return route.fulfill(json=dict(staged=True))
+                if path == 'membership/scan':
+                    fixture['admission'].update(scan_id=route.request.post_data_json['request_id'], phase='found', candidates=[dict(token='nearby', label='Amity A1B2')])
+                    return route.fulfill(json=dict(operation_id=fixture['admission']['scan_id'], stage='complete'))
+                if path == 'membership/add':
+                    fixture['admission'].update(phase='finishing', candidate_id=MEMBER)
+                    fixture['joined'] = True
+                    return route.fulfill(json=dict(operation_id=route.request.post_data_json['request_id'], stage='admitted'))
+                if path.startswith('operations/'):
+                    return route.fulfill(json=dict(operation_id=path.split('/')[1], message='',
+                        stage='complete' if fixture['admission']['phase'] == 'complete' else 'admitted'))
                 if route.request.method == 'POST':
                     fixture['posts'].append((path, route.request.post_data))
                     raise AssertionError('The browser must not send per-device update commands: ' + path)
@@ -106,11 +117,11 @@ def main():
                         error='Firmware validation failed.' if fixture['phase']=='failed' else ''))
                 if path == 'system':
                     return route.fulfill(json=dict(octopus_id=MAIN, hostname='amity-main',
-                        named_devices=[dict(octopus_id=n, hostname=name) for n, name in [(MAIN, 'amity-main'), (MEMBER, 'amity-bedroom'), (OFFLINE, 'amity-den')]],
-                        membership=dict(membership_revision='1', peers=[dict(octopus_id=MEMBER, hostname='amity-bedroom', enrolled=True,
-                            ready=fixture['ready'], management_ready=fixture['management_ready']),
+                        named_devices=[dict(octopus_id=n, hostname=name) for n, name in [(MAIN, 'amity-main'), (MEMBER, 'amity-bedroom'), (OFFLINE, 'amity-den')] if n != MEMBER or fixture['joined']],
+                        membership=dict(membership_revision='1', peers=[*([dict(octopus_id=MEMBER, hostname='amity-bedroom', enrolled=True,
+                            ready=fixture['ready'], management_ready=fixture['management_ready'])] if fixture['joined'] else []),
                             dict(octopus_id=OFFLINE, enrolled=True, ready=False, management_ready=False)])))
-                values = {'config': config, 'activity-editor': editor,
+                values = {'config': config, 'membership/admission': fixture['admission'], 'activity-editor': editor,
                           'activity-editor/status': dict(version=fixture['version'], current_activity=-1, devices=[], device_choices=[],
                               expected_boot_id=fixture['boot'], expected_state_revision='1', hostname='amity-main'),
                           'remotes': dict(ready=True, max_remotes=2, remotes=[]), 'matter': dict(fabrics=[]), 'homekit': dict(available=False)}
@@ -166,6 +177,33 @@ def main():
             expect(row).not_to_contain_text('Firmware update failed')
             passed('a failed automatic update that will be repeated is not shown as final')
             page.close()
+
+            for closed in (False, True):
+                page = open_page(joined=False, ready=False, management_ready=True, automatic=True)
+                page.locator('[data-tab=amityDevices]').click()
+                page.locator('#addAmity').click()
+                dialog = page.locator('dialog:visible')
+                dialog.get_by_label('Name', exact=True).fill('amity-bedroom')
+                dialog.get_by_role('button', name='Add', exact=True).click()
+                expect(dialog).to_contain_text('Amity was added. It will be ready once its firmware is updated.')
+                expect(dialog.get_by_text('Uploading: 34%', exact=True)).to_be_visible()
+                expect(dialog).not_to_contain_text('Finishing setup')
+                assert dialog.evaluate('d=>d.scrollWidth<=d.clientWidth')
+                if closed:
+                    dialog.get_by_role('button', name='Close', exact=True).click()
+                    expect(page.locator('dialog:visible')).to_have_count(0)
+                    expect(page.locator('#message')).to_have_text('Amity was added. It will be ready once its firmware is updated.')
+                    expect(page.locator('#managedAmityList article').filter(has_text='amity-bedroom')).to_contain_text('Uploading: 34%')
+                else:
+                    fixture.update(phase='failed', targets=[dict(octopus_id=MEMBER, phase='failed', offset='0')],
+                                   automatic_failures=[dict(octopus_id=MEMBER, phase='failed')])
+                    expect(dialog.get_by_text('Firmware update failed. Upload the update again.', exact=True)).to_be_visible()
+                    fixture.update(ready=True, management_ready=False)
+                    fixture['admission']['phase'] = 'complete'
+                    expect(page.locator('dialog:visible')).to_have_count(0)
+                    expect(page.locator('#message')).to_have_text('Amity added.')
+                page.close()
+            passed('Add says that an Amity with other firmware was added and shows its update as the device list does, until it is ready or the window is closed')
 
             page = open_page()
             upload(page)

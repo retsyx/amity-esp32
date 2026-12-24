@@ -2,7 +2,7 @@
 // Activity editor documents carry scoped equipment identities and revisions
 // privately; only friendly attachment locations enter the controls.
 window.amityInterface=(()=>{
- let enabled=false,offered=[],entered=[],choices=[],componentOwners=[],componentDialogUpdate=null,replaceUpdate=null,componentPending=false,configuration=null,system=null,openDialog=null,originalSelections=new Map();
+ let enabled=false,offered=[],entered=[],choices=[],componentOwners=[],componentDialogUpdate=null,replaceUpdate=null,componentPending=false,configuration=null,system=null,updates=null,openDialog=null,originalSelections=new Map();
  const roles=['display','source','audio','switch'];
  const identifier=()=>crypto.randomUUID().replaceAll('-','');
  const baseAttachment=c=>[c.title,c.location].filter(Boolean).join(' · ');
@@ -157,10 +157,18 @@ window.amityInterface=(()=>{
   state.className=status==='Not responding'?'amity-device-status not-responding':'amity-device-status';
   about.append(heading,state);header.append(about,actions);row.append(header);return actions;
  }
+ // An added Amity that runs other firmware is updated before it is ready.
+ function updateStatus(id){
+  const peer=system?.membership?.peers?.find(p=>p.octopus_id===id);if(peer?.ready||!peer?.management_ready)return '';
+  const listed=targets=>targets?.find(target=>target.octopus_id===id),job=listed(updates?.targets),paused=listed(updates?.automatic_failures);
+  // Amity may still repeat an update that failed; the second list says so.
+  const target=job&&job.phase!=='failed'?job:paused||job;
+  return target?firmwareTargetText(target,updates.image_bytes):'Updating firmware automatically';
+ }
  async function refresh(){
   if(!enabled||!token)return;
   [configuration,system]=await Promise.all([request('config'),request('system')]);
-  const update=(system.membership?.peers||[]).some(peer=>peer.management_ready)?await request('updates/cohort').catch(()=>null):null;
+  updates=(system.membership?.peers||[]).some(peer=>peer.management_ready)?await request('updates/cohort').catch(()=>null):null;
   const rows=[];
   const original=configuration.controller_octopus_id||system.octopus_id;
   const localRow=document.createElement('article'),localActions=deviceHeader(localRow,system.hostname||'Name unavailable','This device');
@@ -172,10 +180,7 @@ window.amityInterface=(()=>{
   for(const board of boards){
    if(board.octopus_id===original)continue;
    const peer=system.membership?.peers?.find(p=>p.octopus_id===board.octopus_id),row=document.createElement('article');
-   const listed=targets=>targets?.find(target=>target.octopus_id===board.octopus_id),job=listed(update?.targets),paused=listed(update?.automatic_failures);
-   // Amity may still repeat an update that failed; the second list says so.
-   const target=job&&job.phase!=='failed'?job:paused||job;
-   const actions=deviceHeader(row,boardName(board),peer?.ready?'Connected':peer?.management_ready?(target?firmwareTargetText(target,update.image_bytes):'Updating firmware automatically'):peer?.enrolled?'Not responding':'Not added');
+   const actions=deviceHeader(row,boardName(board),peer?.ready?'Connected':updateStatus(board.octopus_id)||(peer?.enrolled?'Not responding':'Not added'));
    row.dataset.octopusId=board.octopus_id;actions.append(Object.assign(button('Remove',()=>remove(board)),{className:'primary danger'}),button('Replace',()=>replace(board)),button('Settings',()=>deviceSettings(board)));
    rows.push(row);
   }
@@ -339,15 +344,15 @@ window.amityInterface=(()=>{
  // Replace opens Add with a note on where to connect the new Amity, and
  // continues with the added Amity once it is confirmed.
  function add(options={}){
-  const d=dialog('Add Amity'),scanId=identifier(),name=field('Name'),status=text('Searching for Amity devices…');
+  const d=dialog('Add Amity'),scanId=identifier(),name=field('Name'),status=text('Searching for Amity devices…'),progress=text('');
   const selection=document.createElement('label'),select=document.createElement('select'),found=text('');selection.textContent='Amity device';selection.append(select);selection.hidden=true;
   name.input.required=true;name.input.maxLength=32;name.input.pattern='[A-Za-z0-9]((?:[A-Za-z0-9]|-){0,30}[A-Za-z0-9])?';name.input.title='Use 1–32 letters, digits or hyphens, beginning and ending with a letter or digit.';name.input.autocomplete='off';name.input.spellcheck=false;
-  name.label.hidden=true;found.hidden=true;
+  name.label.hidden=true;found.hidden=true;progress.hidden=true;
   if(options.note)d.append(text(options.note));
-  d.append(text('Hold the Reset button on the new Amity for 3 seconds. Keep it powered on and nearby.'),status,found,selection,name.label);
-  let closed=false,timer=null,polling=false,candidates=[],selected='',adding=false,admitted=false,finished=false,ended=false,operationId=null,phase='scanning',unfinished='';
+  d.append(text('Hold the Reset button on the new Amity for 3 seconds. Keep it powered on and nearby.'),status,progress,found,selection,name.label);
+  let closed=false,timer=null,polling=false,candidates=[],selected='',adding=false,admitted=false,finished=false,ended=false,operationId=null,phase='scanning',updating=false,unfinished='';
   const live=()=>!closed&&openDialog===d&&d.isConnected;
-  const fail=text=>{status.textContent='';message(text,true);};
+  const fail=text=>{status.textContent='';progress.hidden=true;message(text,true);};
   const controls=()=>{
    const choose=phase==='found'&&!!selected&&!adding&&!ended;name.label.hidden=!selected;name.input.disabled=!choose;
    select.disabled=adding||ended;start.disabled=!choose;
@@ -386,8 +391,11 @@ window.amityInterface=(()=>{
     phase=state.phase;
     showCandidates(state);
     if(['failed','cancelled'].includes(state.phase)){ended=true;adding=false;fail(state.error||'The search ended. Close this window and try again.');controls();return;}
+    // The device list also shows the update, so this window can be closed.
+    const update=state.phase==='finishing'&&state.candidate_id?updateStatus(state.candidate_id):'';if(update)updating=true;
+    setText(progress,update);progress.hidden=!update;
     // The server explains a join that takes long. It can still complete.
-    unfinished=state.phase==='finishing'&&state.error||'';
+    unfinished=state.phase==='finishing'&&(state.error||updating&&'Amity was added. It will be ready once its firmware is updated.')||'';
     setText(status,unfinished||(state.phase==='found'?(candidates.length>1?'Choose the Amity you want to add, then give it a name.':candidates.length===1?'Give this Amity a name.':'No Amity was found. Close this window and try again.'):state.phase==='connecting'?'Connecting to Amity…':state.phase==='finishing'||state.phase==='complete'?'Finishing setup…':'Searching for Amity devices…'));
 
     controls();
