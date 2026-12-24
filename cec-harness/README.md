@@ -80,6 +80,11 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   over HTTPS that closes its connection, and follows it to the main's own UI.
   A client stalled mid-request must neither delay those requests nor receive a
   response; the main closes it.
+- `functional_tests/silent_connections.py` (`--test silent_connections`): opens
+  twelve connections to the main's HTTPS port one after another and sends nothing
+  on them. After each, a request on an open page's connection and one on a new
+  connection may take at most two seconds longer than before the first. The last
+  silent connection must still be served when its first request comes late.
 - `functional_tests/member_reboot.py` (`--test activity_member_reboot`): reboots
   a member during playback, checks uninterrupted selection, equipment power and
   routing, then verifies fresh member key commands without restarting the activity.
@@ -1662,7 +1667,8 @@ From the checkout root **on the Pi**:
 ```
 
 The default remains `hdmi_scan`. Select `--test usb_reboot` for a quick main-board
-USB reboot and persistence check, `--test activity_member_reboot` for playback
+USB reboot and persistence check, `--test silent_connections` for pages beside
+connections that send nothing, `--test activity_member_reboot` for playback
 continuity through a member reboot, `--test activity_main_reboot` for members
 adopting no activity when only the main reboots, `--test main_absence` for a
 member that must look for its main, or `--test activity` for the activity

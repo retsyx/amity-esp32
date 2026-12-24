@@ -1,0 +1,50 @@
+{
+  "ctest": "^web_silent_connection_test\\.",
+  "targets": [
+    "web_silent_connection_test"
+  ],
+  "mutants": [
+    {
+      "id": "handshake-on-accept",
+      "check": "a silent connection costs no handshake",
+      "file": "components/web/stall.cpp",
+      "find": "std::exchange(server->config.open_fn,nullptr);",
+      "replace": "server->config.open_fn;"
+    },
+    {
+      "id": "open-function-lost",
+      "check": "a session is opened once it has something to read",
+      "file": "components/web/stall.cpp",
+      "find": "server->config.open_fn=open;",
+      "replace": "(void)open;"
+    },
+    {
+      "id": "accept-not-used",
+      "check": "connections opened together do not replace each other",
+      "file": "components/web/stall.cpp",
+      "find": "if(result==ESP_OK)httpd_sess_update_lru_counter(server,socket);",
+      "replace": ""
+    },
+    {
+      "id": "handshake-not-used",
+      "check": "a connection that greets late is in use from then on",
+      "file": "components/web/stall.cpp",
+      "find": "if(result==ESP_OK)httpd_sess_update_lru_counter(server,session->fd);",
+      "replace": ""
+    },
+    {
+      "id": "handshake-failure-ignored",
+      "check": "a failed handshake ends the connection",
+      "file": "components/web/stall.cpp",
+      "find": "const auto result=server->config.open_fn(server,session->fd);",
+      "replace": "server->config.open_fn(server,session->fd);const auto result=ESP_OK;"
+    },
+    {
+      "id": "close-queued",
+      "check": "a new connection keeps the place made for it",
+      "file": "components/web/stall.cpp",
+      "find": "return httpd_sess_close_lru_direct(server);",
+      "replace": "return __real_httpd_sess_close_lru(server);"
+    }
+  ]
+}

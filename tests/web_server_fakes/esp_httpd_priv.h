@@ -42,6 +42,7 @@ typedef struct {
     int fd;
     int data_len;
 } esp_http_server_event_data;
+esp_err_t httpd_sess_update_lru_counter(httpd_handle_t handle, int sockfd);
 
 struct sock_db {
     int fd;
@@ -98,6 +99,8 @@ struct httpd_data {
     uint64_t lru_counter;
     esp_http_server_event_id_t http_server_state;
 };
+
+esp_err_t httpd_sess_close_lru_direct(struct httpd_data *hd);
 
 // CONFIG_HTTPD_VALIDATE_REQ is off in the Amity build.
 #define httpd_valid_req(r) true

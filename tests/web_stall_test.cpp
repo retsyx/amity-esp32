@@ -24,6 +24,12 @@
 #include <unistd.h>
 
 extern "C" {
+esp_err_t __wrap_httpd_sess_new(httpd_data *server, int socket);
+esp_err_t __wrap_httpd_sess_process(httpd_data *server, sock_db *session);
+esp_err_t __wrap_httpd_sess_close_lru(httpd_data *server);
+esp_err_t __real_httpd_sess_new(httpd_data *server, int socket);
+esp_err_t __real_httpd_sess_process(httpd_data *server, sock_db *session);
+esp_err_t __real_httpd_sess_close_lru(httpd_data *server);
 esp_err_t __wrap_httpd_req_new(httpd_data *server, sock_db *session);
 esp_err_t __wrap_httpd_uri(httpd_data *server);
 esp_err_t __wrap_httpd_req_delete(httpd_data *server);
@@ -101,6 +107,28 @@ void prepare_and_serve() {
 
 }  // namespace
 
+// The SDK accepts a connection, opening its session if it has a function for
+// that, and later handles the session's requests.
+esp_err_t __real_httpd_sess_new(httpd_data *server, int) {
+    events += server->config.open_fn ? "new-open," : "new,";
+    return ESP_OK;
+}
+esp_err_t __real_httpd_sess_process(httpd_data *, sock_db *) {
+    events += "process,";
+    return ESP_OK;
+}
+esp_err_t __real_httpd_sess_close_lru(httpd_data *) {
+    events += "close-queued,";
+    return ESP_OK;
+}
+esp_err_t httpd_sess_close_lru_direct(httpd_data *) {
+    events += "close,";
+    return ESP_OK;
+}
+esp_err_t httpd_sess_update_lru_counter(httpd_handle_t, int) {
+    events += "used,";
+    return ESP_OK;
+}
 // The SDK parses a head, routes it, then runs the handler.
 esp_err_t __real_httpd_uri(httpd_data *server) {
     // Handlers run without the head deadline.
@@ -266,6 +294,38 @@ void other_server_passes() {
     CHECK(events == "head,handler,delete," && !pair.ended());
 }
 
+// The HTTPS server opens a session once it has something to read;
+// web_silent_connection_test.cpp runs this on the SDK's server. Another
+// server's session opens as its connection is accepted.
+void session_opening() {
+    prepare_and_serve();
+    static esp_err_t opened;
+    const httpd_open_func_t open = [](httpd_handle_t, int) {
+        events += "open,";
+        return opened;
+    };
+    int transport;
+    secure_server.data.config.open_fn = other_server.data.config.open_fn = open;
+    CHECK(__wrap_httpd_sess_new(&secure_server.data, 7) == ESP_OK && events == "new,used,");
+    CHECK(secure_server.data.config.open_fn == open);
+    events.clear();
+    opened = ESP_FAIL;
+    CHECK(__wrap_httpd_sess_process(&secure_server.data, &secure_server.session) == ESP_FAIL && events == "open,");
+    events.clear();
+    opened = ESP_OK;
+    CHECK(__wrap_httpd_sess_process(&secure_server.data, &secure_server.session) == ESP_OK && events == "open,used,");
+    events.clear();
+    secure_server.session.transport_ctx = &transport;
+    CHECK(__wrap_httpd_sess_process(&secure_server.data, &secure_server.session) == ESP_OK && events == "process,");
+    events.clear();
+    CHECK(__wrap_httpd_sess_close_lru(&secure_server.data) == ESP_OK && events == "close,");
+    events.clear();
+    CHECK(__wrap_httpd_sess_new(&other_server.data, 7) == ESP_OK);
+    CHECK(__wrap_httpd_sess_process(&other_server.data, &other_server.session) == ESP_OK);
+    CHECK(__wrap_httpd_sess_close_lru(&other_server.data) == ESP_OK);
+    CHECK(events == "new-open,process,close-queued,");
+}
+
 // The handshake deadline uses the same timer for the session's socket.
 void handshake() {
     // A TLS handshake gets 5 s.
@@ -293,5 +353,6 @@ int main(int argc, char **argv) {
                             {"unread-body", unread_body},
                             {"handler-response", handler_response},
                             {"other-server", other_server_passes},
+                            {"session-opening", session_opening},
                             {"handshake", handshake}});
 }

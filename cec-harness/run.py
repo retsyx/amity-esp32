@@ -41,6 +41,7 @@ from functional_tests.hdmi_scan import test_hdmi_scan
 from functional_tests.hdmi_scan_traffic import test_hdmi_scan_traffic
 from functional_tests.usb_reboot import test_usb_reboot
 from functional_tests.http_redirect import test_http_redirect
+from functional_tests.silent_connections import test_silent_connections
 from functional_tests.member_reboot import test_activity_member_reboot
 from functional_tests.main_reboot import test_activity_main_reboot
 from functional_tests.main_absence import test_main_absence
@@ -65,6 +66,7 @@ if __name__ == "__main__":
                            "reply_timing": test_reply_timing,
                            "usb_reboot": test_usb_reboot,
                            "http_redirect": test_http_redirect,
+                           "silent_connections": test_silent_connections,
                            "matter": (test_matter_accessory_local, test_matter_accessory_remote),
                            "matter_playback": test_matter_playback_state,
                            "matter_setup_after_add": test_matter_setup_after_add,

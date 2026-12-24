@@ -13,6 +13,7 @@
 #include "freertos/task.h"
 #include <atomic>
 #include <sys/socket.h>
+#include <utility>
 namespace web::stall {
 namespace {
 std::atomic<httpd_data *> secure{nullptr};
@@ -55,9 +56,37 @@ Response::~Response() {if(armed_)disarm();}
 // The SDK calls each of these across source files, so the linker routes
 // those calls here. Other HTTPD servers pass through unchanged.
 extern "C" {
+esp_err_t __real_httpd_sess_new(httpd_data *server,int socket);
+esp_err_t __real_httpd_sess_process(httpd_data *server,sock_db *session);
+esp_err_t __real_httpd_sess_close_lru(httpd_data *server);
 esp_err_t __real_httpd_req_new(httpd_data *server,sock_db *session);
 esp_err_t __real_httpd_uri(httpd_data *server);
 esp_err_t __real_httpd_req_delete(httpd_data *server);
+// The SDK runs a session's TLS handshake as it accepts the connection. Leave
+// it until the client has sent something. Until then the connection waits
+// with the idle sessions, as the most recently used of them.
+esp_err_t __wrap_httpd_sess_new(httpd_data *server,int socket) {
+    if(server!=web::stall::secure.load())return __real_httpd_sess_new(server,socket);
+    const auto open=std::exchange(server->config.open_fn,nullptr);
+    const auto result=__real_httpd_sess_new(server,socket);
+    server->config.open_fn=open;
+    if(result==ESP_OK)httpd_sess_update_lru_counter(server,socket);
+    return result;
+}
+// Runs when a session has something to read.
+esp_err_t __wrap_httpd_sess_process(httpd_data *server,sock_db *session) {
+    if(server!=web::stall::secure.load()||session->transport_ctx)return __real_httpd_sess_process(server,session);
+    const auto result=server->config.open_fn(server,session->fd);
+    if(result==ESP_OK)httpd_sess_update_lru_counter(server,session->fd);
+    return result;
+}
+// Makes room for a waiting connection at once. The SDK queues the close, and
+// queues a second one if it finds the connection still waiting before it reads
+// its queue. That one would end the new session in the same place.
+esp_err_t __wrap_httpd_sess_close_lru(httpd_data *server) {
+    if(server!=web::stall::secure.load())return __real_httpd_sess_close_lru(server);
+    return httpd_sess_close_lru_direct(server);
+}
 // From the session's first received byte until its head is routed.
 esp_err_t __wrap_httpd_req_new(httpd_data *server,sock_db *session) {
     if(server!=web::stall::secure.load())return __real_httpd_req_new(server,session);

@@ -13,6 +13,7 @@
 // with each TLS fragment. A total deadline for each TLS handshake, request
 // head, response and leftover-body purge bounds how long one slow client can
 // hold all others. Expiry shuts the socket down, ending its blocked transfer.
+// A connection that has sent nothing holds none: its handshake has not begun.
 namespace web::stall {
 constexpr uint64_t handshake_us=5000000,head_us=5000000;
 // A response or unread body of known size gets a base allowance plus time at

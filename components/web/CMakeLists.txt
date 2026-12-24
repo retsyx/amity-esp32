@@ -17,6 +17,11 @@ target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_tls_server_sess
 target_link_libraries(${COMPONENT_LIB} INTERFACE
     "-Wl,--wrap=esp_tls_conn_write"
     "-Wl,--undefined=__wrap_esp_tls_conn_write")
+# Start the HTTPS server's TLS handshakes once the client has sent something.
+target_link_libraries(${COMPONENT_LIB} INTERFACE
+    "-Wl,--wrap=httpd_sess_new" "-Wl,--undefined=__wrap_httpd_sess_new"
+    "-Wl,--wrap=httpd_sess_process" "-Wl,--undefined=__wrap_httpd_sess_process"
+    "-Wl,--wrap=httpd_sess_close_lru" "-Wl,--undefined=__wrap_httpd_sess_close_lru")
 # Bound the HTTPS server's request heads and leftover-body purges.
 target_link_libraries(${COMPONENT_LIB} INTERFACE
     "-Wl,--wrap=httpd_req_new" "-Wl,--undefined=__wrap_httpd_req_new"

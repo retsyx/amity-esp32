@@ -157,6 +157,27 @@
       "replace": "Response::~Response() {(void)armed_;}"
     },
     {
+      "id": "accept-any-server",
+      "check": "another server's session opens as it is accepted",
+      "file": "components/web/stall.cpp",
+      "find": "if(server!=web::stall::secure.load())return __real_httpd_sess_new(server,socket);",
+      "replace": ""
+    },
+    {
+      "id": "process-any-server",
+      "check": "another server's session is not opened again",
+      "file": "components/web/stall.cpp",
+      "find": "if(server!=web::stall::secure.load()||session->transport_ctx)return",
+      "replace": "if(session->transport_ctx)return"
+    },
+    {
+      "id": "close-any-server",
+      "check": "another server closes its sessions as before",
+      "file": "components/web/stall.cpp",
+      "find": "if(server!=web::stall::secure.load())return __real_httpd_sess_close_lru(server);",
+      "replace": ""
+    },
+    {
       "id": "stub-__wrap_httpd_req_new-error",
       "check": "stub: early return from __wrap_httpd_req_new()",
       "file": "components/web/stall.cpp",

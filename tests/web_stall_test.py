@@ -4,7 +4,8 @@
 The pinned SDK must keep calling each wrapped function from another source
 file, or the linker would silently bypass the deadline. Only the HTTPS server
 may create esp-tls server sessions, since its handshake deadline is global.
-web_stall_test.cpp runs the deadlines themselves.
+web_stall_test.cpp runs the deadlines themselves, and
+web_silent_connection_test.cpp the late handshakes.
 """
 import os
 from pathlib import Path
@@ -12,6 +13,8 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 IDF = Path(os.environ.get('IDF_PATH', Path.home() / '.espressif/v6.1/esp-idf'))
+WRAPPED = ('httpd_sess_new', 'httpd_sess_process', 'httpd_sess_close_lru', 'httpd_req_new', 'httpd_uri',
+           'httpd_req_delete')
 
 
 def function_body(source, name):
@@ -27,7 +30,10 @@ def function_body(source, name):
 def check_sdk():
     http = IDF / 'components/esp_http_server/src'
     private = (http / 'esp_httpd_priv.h').read_text()
-    for declaration in ('esp_err_t httpd_req_new(struct httpd_data *hd, struct sock_db *sd);',
+    for declaration in ('esp_err_t httpd_sess_new(struct httpd_data *hd, int newfd);',
+                        'esp_err_t httpd_sess_process(struct httpd_data *hd, struct sock_db *session);',
+                        'esp_err_t httpd_sess_close_lru(struct httpd_data *hd);',
+                        'esp_err_t httpd_req_new(struct httpd_data *hd, struct sock_db *sd);',
                         'esp_err_t httpd_uri(struct httpd_data *hd);',
                         'esp_err_t httpd_req_delete(struct httpd_data *hd);'):
         assert declaration in private, declaration
@@ -37,10 +43,15 @@ def check_sdk():
     sources = {path.name: path.read_text() for path in http.glob('*.c')}
     definitions = {name: [file for file, text in sources.items()
                           if re.search(r'^esp_err_t ' + name + r'\(struct httpd_data', text, re.M)]
-                   for name in ('httpd_req_new', 'httpd_uri', 'httpd_req_delete')}
-    assert definitions == {'httpd_req_new': ['httpd_parse.c'], 'httpd_uri': ['httpd_uri.c'],
+                   for name in WRAPPED}
+    assert definitions == {'httpd_sess_new': ['httpd_sess.c'], 'httpd_sess_process': ['httpd_sess.c'],
+                           'httpd_sess_close_lru': ['httpd_sess.c'],
+                           'httpd_req_new': ['httpd_parse.c'], 'httpd_uri': ['httpd_uri.c'],
                            'httpd_req_delete': ['httpd_parse.c']}, definitions
     # Each wrapped call crosses a source file.
+    accept = function_body(sources['httpd_main.c'], 'httpd_accept_conn')
+    assert 'httpd_sess_new(hd, new_fd)' in accept and 'return httpd_sess_close_lru(hd);' in accept
+    assert 'httpd_sess_process(ctx->hd, session)' in function_body(sources['httpd_main.c'], 'httpd_process_session')
     process = function_body(sources['httpd_sess.c'], 'httpd_sess_process')
     assert 'httpd_req_new(hd, session)' in process and 'httpd_req_delete(hd)' in process
     assert 'return httpd_uri(hd);' in function_body(sources['httpd_parse.c'], 'httpd_parse_req')
@@ -81,7 +92,7 @@ def main():
     check_handshake_owner()
     check_transfers()
     cmake = (ROOT / 'components/web/CMakeLists.txt').read_text()
-    for name in ('httpd_req_new', 'httpd_uri', 'httpd_req_delete'):
+    for name in WRAPPED:
         assert f'"-Wl,--wrap={name}"' in cmake, name
     print('PASS HTTPS stall linkage: wrapped HTTPD calls cross SDK source files; one handshake owner; '
           'uploads and log downloads keep their own bounds')
