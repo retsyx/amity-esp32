@@ -8,6 +8,7 @@
 #include "freertos/task.h"
 #include <lib/core/CHIPError.h>
 #include <esp_matter.h>
+#include <app/server/Server.h>
 #include <platform/ConnectivityManager.h>
 #include <algorithm>
 #include <array>
@@ -255,6 +256,13 @@ esp_err_t reserve_consortium(bool inviter,uint64_t& generation){
     if(handoff_generation){
         const auto e=wait_cleanup(handoff_generation,true);
         if(e!=ESP_OK){release(handoff_generation);return e;}
+    }
+    if(matter.owner==RadioMode::matter_induction){
+        // Left without its advertising, the window would be reported as open
+        // and could not be opened again until it expired. Advertising has
+        // stopped with no phone connected, so this ends no commissioning.
+        esp_matter::lock::ScopedChipStackLock chip_lock(portMAX_DELAY);
+        chip::Server::GetInstance().GetCommissioningWindowManager().CloseCommissioningWindow();
     }
     RadioResult result;
     {Lock lock;result=arbiter.request(inviter?RadioMode::consortium_inviter:RadioMode::consortium_candidate,now(),RadioArbiter::enrollment_ms,false);if(result==RadioResult::granted||result==RadioResult::cancelling)generation=arbiter.reservation().generation;}

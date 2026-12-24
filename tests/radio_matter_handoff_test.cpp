@@ -75,6 +75,15 @@ void script_sdk() {
         if (!enabled && hook) hook();
         return result;
     });
+    // The window closes only once its advertising has stopped with no phone
+    // connected. Closing it turns advertising off again.
+    amity_seam::install<&chip::CommissioningWindowManager::CloseCommissioningWindow>([](chip::CommissioningWindowManager &) {
+        CHECK(amity_fake::chip_stack_locked() && !radio_held() && !in_critical_section());
+        if (!window_open) return;
+        CHECK(!advertising && gap_roles.empty());
+        window_open = false;
+        CHECK(chip::DeviceLayer::ConnectivityMgr().SetBLEAdvertisingEnabled(false) == CHIP_NO_ERROR);
+    });
     amity_seam::install<&ble_remote_pause_background>([](bool paused) {
         CHECK((!amity_fake::chip_stack_locked() || sdk_advertising_call) && !radio_held());
         background_paused = paused;
@@ -188,8 +197,8 @@ RadioReservation reservation() {
 }
 
 // Idle Matter BLE hands off to a candidate or an inviter: advertising is
-// disabled, independently of the IP window, and the handoff waits for the
-// asynchronous stop. A queued old disable leaves the new owner alone.
+// disabled, the handoff waits for the asynchronous stop, and the window is then
+// closed. A queued old disable leaves the new owner alone.
 template <bool inviter> void idle_handoff() {
     begin();
     idle_matter();
@@ -198,7 +207,7 @@ template <bool inviter> void idle_handoff() {
     uint64_t admitted = 99;
     CHECK(reserve_consortium(inviter, admitted) == ESP_OK);
     const auto current = reservation();
-    CHECK(disables == 1 && window_open && !advertising && !desired_advertising);
+    CHECK(disables == 2 && !window_open && !advertising && !desired_advertising);
     CHECK(current.owner == (inviter ? RadioMode::consortium_inviter : RadioMode::consortium_candidate));
     CHECK(current.generation == admitted && admitted > previous.generation);
     CHECK(clock_ms() == 300 && delays == 3);
@@ -431,14 +440,16 @@ template <bool completed> void worker_during_disable() {
     };
     uint64_t admitted = 0;
     CHECK(reserve_consortium(false, admitted) == ESP_OK && admitted > previous.generation);
-    CHECK(reservation().owner == RadioMode::consortium_candidate && window_open);
+    CHECK(reservation().owner == RadioMode::consortium_candidate && !window_open);
 }
 
-// An admission with no Matter BLE involved disables nothing and waits for nothing.
+// An admission with no Matter BLE involved disables nothing, waits for nothing
+// and leaves a window that uses the network only open.
 void ordinary() {
     begin();
+    window_open = true;
     uint64_t admitted = 99;
-    CHECK(reserve_consortium(false, admitted) == ESP_OK && admitted && disables == 0 && delays == 0);
+    CHECK(reserve_consortium(false, admitted) == ESP_OK && admitted && disables == 0 && delays == 0 && window_open);
     CHECK(reservation().owner == RadioMode::consortium_candidate);
 }
 

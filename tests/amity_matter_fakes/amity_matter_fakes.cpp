@@ -294,6 +294,10 @@ bool FailSafeContext::IsFailSafeFullyDisarmed() const {
 
 }  // namespace app
 
+void CommissioningWindowManager::CloseCommissioningWindow() {
+    AMITY_SEAM(chip::CommissioningWindowManager::CloseCommissioningWindow, *this);
+}
+
 Server &Server::GetInstance() {
     static Server instance;
     return instance;

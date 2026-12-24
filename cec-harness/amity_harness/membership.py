@@ -5,6 +5,7 @@ never an HTTP client. Remove revokes it and schedules its factory reset.
 No bearer tokens or opaque discovery tokens enter reports.
 """
 
+from contextlib import contextmanager
 from copy import deepcopy
 import logging
 import re
@@ -27,6 +28,36 @@ class MembershipConflict(RuntimeError):
 
 class MembershipCleanupError(RuntimeError):
     pass
+
+
+@contextmanager
+def searching_for_amity(main):
+    """Press Add on the main and add nothing; leaving closes the dialog, which cancels the search."""
+    scan_id = uuid4().hex
+
+    def assert_searching():
+        state = main.request("/api/membership/admission")
+        if state.get("scan_id") != scan_id or state.get("phase") not in {"scanning", "found"}:
+            raise AssertionError("The main did not keep searching for a new Amity")
+
+    def cancel():
+        main.wait_operation(main.request("/api/membership/cancel",
+                                         {"request_id": uuid4().hex, "scan_id": scan_id}))
+        event("membership.search.cancelled", dut=main.name, scan_id=scan_id)
+
+    main.wait_operation(main.request("/api/membership/scan", {"request_id": scan_id}))
+    event("membership.search.started", dut=main.name, scan_id=scan_id)
+    try:
+        yield
+        assert_searching()
+    except BaseException as error:
+        try:
+            cancel()
+        except Exception as cleanup_error:
+            # An abandoned search ends by itself after three minutes.
+            error.add_note("The search for a new Amity was not cancelled: " + type(cleanup_error).__name__)
+        raise
+    cancel()
 
 
 class AddedAmity:

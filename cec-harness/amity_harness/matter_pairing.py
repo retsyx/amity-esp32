@@ -103,6 +103,12 @@ class MatterPairing:
                     error.add_note("Matter setup was not closed before unpairing: " + type(cleanup_error).__name__)
                 raise
 
+    def reported_open(self):
+        """Whether the admin page says that setup is open."""
+        commissioning, _ = self._state()
+        self._note("reported", open=commissioning)
+        return commissioning
+
     def open(self):
         """Press Start pairing once; return the time just before it."""
         started = time.monotonic_ns()

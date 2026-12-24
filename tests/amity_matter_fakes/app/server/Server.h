@@ -7,8 +7,8 @@
  */
 
 #pragma once
-// The Matter server's fabric table and fail-safe. The fail-safe query is a
-// strict seam.
+// The Matter server's fabric table, fail-safe and commissioning window. The
+// fail-safe query and closing the window are strict seams.
 #include "credentials/FabricTable.h"
 
 namespace chip {
@@ -21,14 +21,21 @@ public:
 
 }  // namespace app
 
+class CommissioningWindowManager {
+public:
+    void CloseCommissioningWindow();
+};
+
 class Server {
 public:
     static Server &GetInstance();
     FabricTable &GetFabricTable() { return mFabrics; }
+    CommissioningWindowManager &GetCommissioningWindowManager() { return mCommissioningWindowManager; }
     app::FailSafeContext &GetFailSafeContext() { return mFailSafeContext; }
 
 private:
     FabricTable mFabrics;
+    CommissioningWindowManager mCommissioningWindowManager;
     app::FailSafeContext mFailSafeContext;
 };
 

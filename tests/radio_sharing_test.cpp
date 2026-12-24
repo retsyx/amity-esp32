@@ -15,6 +15,7 @@
 #include "../components/radio_control/radio_control.cpp"
 #include "../components/consortium/gatt_transport.cpp"
 #include "../components/amity_matter/controller.hpp"
+#include "app/server/Server.h"
 #include "amity_matter_fakes.hpp"
 #include "consortium_gatt_fixture.hpp"
 #include "radio_sharing_remote.hpp"
@@ -112,6 +113,10 @@ void begin(std::size_t remotes) {
         [](chip::DeviceLayer::ConnectivityManager &, bool enabled) {
             return __wrap__ZN4chip11DeviceLayer8Internal14BLEManagerImpl22_SetAdvertisingEnabledEb(nullptr, enabled);
         });
+    amity_seam::install<&chip::CommissioningWindowManager::CloseCommissioningWindow>([](chip::CommissioningWindowManager &) {
+        CHECK(amity_fake::chip_stack_locked());
+        if (window_open) close_window();
+    });
     amity_seam::install<&runtime_radio_hooks>([](RuntimeRadioHooks) {});
     // As in runtime.cpp: true once adding has ended and no owner's GAP
     // procedure runs.
@@ -386,6 +391,24 @@ void adding_released() {
     listens_again();
 }
 
+// Adding an Amity takes the radio from an open window, which ends with its
+// advertising. It opens again only when asked: once adding has been cancelled,
+// or while it still holds the radio.
+template <bool inviter, bool cancelled> void adding_ends_window() {
+    begin(1);
+    start_pairing(200);
+    uint64_t generation = 0;
+    CHECK(reserve_consortium(inviter, generation) == ESP_OK);
+    CHECK(!window_open && !ble::advertising() && !remote_listening() && reservation().generation == generation);
+    if (cancelled) {
+        release(generation);
+        listens_again();
+    }
+    start_pairing(200);
+    close_window();
+    listens_again();
+}
+
 }  // namespace test
 }  // namespace amity::radio
 
@@ -504,5 +527,9 @@ int main(int argc, char **argv) {
                                    {"adding-scan", adding_client<false>},
                                    {"adding-connect", adding_client<true>},
                                    {"adding-ending", adding_ending},
-                                   {"adding-released", adding_released}}));
+                                   {"adding-released", adding_released},
+                                   {"adding-cancelled-candidate", adding_ends_window<false, true>},
+                                   {"adding-cancelled-inviter", adding_ends_window<true, true>},
+                                   {"adding-reopened-candidate", adding_ends_window<false, false>},
+                                   {"adding-reopened-inviter", adding_ends_window<true, false>}}));
 }

@@ -74,7 +74,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         SCENARIOS sleeping-remotes no-remote start-again already-open network-window fail-safe-armed
             disabled-meanwhile opened-meanwhile window-expires phone-connects cancel-stuck pairing-search
             pairing-connect pairing-security adding-window adding-window-refused adding-scan adding-connect
-            adding-ending adding-released)
+            adding-ending adding-released adding-cancelled-candidate adding-cancelled-inviter
+            adding-reopened-candidate adding-reopened-inviter)
 
     # As in the firmware build, the hooks' aggregate initializer may leave the
     # hostname hooks to the assignments that follow it.

@@ -184,6 +184,20 @@
       "replace": "if(e!=ESP_OK){return e;}"
     },
     {
+      "id": "handoff-keeps-window",
+      "check": "a window that lost its advertising is closed",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "        chip::Server::GetInstance().GetCommissioningWindowManager().CloseCommissioningWindow();\n",
+      "replace": ""
+    },
+    {
+      "id": "handoff-closes-network-window",
+      "check": "a window that uses the network only stays open",
+      "file": "components/radio_control/radio_control.cpp",
+      "find": "if(matter.owner==RadioMode::matter_induction){\n        // Left",
+      "replace": "{\n        // Left"
+    },
+    {
       "id": "wait-ignores-generation",
       "check": "a replaced generation ends the wait",
       "file": "components/radio_control/radio_control.cpp",
@@ -517,8 +531,8 @@
       "id": "radio-before-chip",
       "check": "the CHIP lock is never taken under the radio mutex",
       "file": "components/radio_control/radio_control.cpp",
-      "find": "if(matter.owner==RadioMode::matter_induction){",
-      "replace": "if(matter.owner==RadioMode::matter_induction){Lock order;"
+      "find": "if(matter.owner==RadioMode::matter_induction){\n        // SDK",
+      "replace": "if(matter.owner==RadioMode::matter_induction){Lock order;\n        // SDK"
     },
     {
       "id": "start-twice",

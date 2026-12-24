@@ -13,6 +13,9 @@ bool matter_will_advertise();
 esp_err_t reserve_matter();
 // Ends that reservation. The radio stays with Matter only if the SDK used it.
 void release_matter();
+// Takes the radio for Add Amity. An open Matter window that advertises over BLE
+// is closed, unless a phone is connected to it, which refuses the reservation.
+// Call it without the CHIP stack lock.
 esp_err_t reserve_consortium(bool inviter, uint64_t& generation);
 void release(uint64_t generation);
 }

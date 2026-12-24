@@ -17,7 +17,7 @@ from amity_harness.dut import AmityHTTPError
 from amity_harness.matter_advertisements import (MATTER_SERVICE, BlueZScan, MatterAdvertisements, observer_adapter,
                                                  setup_discriminator)
 from amity_harness.matter_pairing import MatterPairing, restart_main
-from functional_tests import matter_pairing as scenarios
+from functional_tests import matter_pairing as scenarios, matter_setup_after_add
 from unit_tests.test_ble_keyboard import SlotFixture, SlotWorker
 from unit_tests.virtual_time import use_virtual_time
 
@@ -152,6 +152,39 @@ class Board(SlotFixture):
         if self.clock.now < self.down_until:
             raise URLError(ConnectionRefusedError())
         return {"device_id": self.main.identity.device_id, "boot_id": self.boot, "ready": True}
+
+
+class AddingBoard(Board):
+    """A main that can search for a new Amity, which ends Matter setup.
+
+    ``stranded`` leaves setup reported as open without its advertisement, and
+    ``stops`` makes the search end by itself.
+    """
+
+    def __init__(self, clock, *, stranded=False, stops=False):
+        super().__init__(clock)
+        self.stranded, self.stops = stranded, stops
+        self.reported, self.search = False, {"scan_id": None, "phase": "idle"}
+
+    def request(self, path, data=None, **kwargs):
+        if path == "/api/membership/scan":
+            self.reported, self.window = self.stranded and self.window, False
+            self.search = {"scan_id": data["request_id"], "phase": "failed" if self.stops else "scanning"}
+            return {"operation_id": data["request_id"], "stage": "complete"}
+        if path == "/api/membership/admission":
+            return dict(self.search)
+        if path == "/api/membership/cancel":
+            assert data["scan_id"] == self.search["scan_id"]
+            self.search["phase"] = "cancelled"
+            return {"operation_id": data["request_id"], "stage": "complete"}
+        if path == "/api/matter/open" and self.reported:
+            return {}
+        if path == "/api/matter/close":
+            self.reported = False
+        result = super().request(path, data, **kwargs)
+        if path == "/api/matter":
+            result["commissioning"] = self.window or self.reported
+        return result
 
 
 class Air:
@@ -320,6 +353,33 @@ class PairingTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "did not hear the main"):
                 scenarios._assert_opens(pairing, radio)
         self.assert_restored(board)
+
+    def run_setup_after_add(self, **options):
+        Air.board = board = AddingBoard(self.clock, **options)
+        with patch.multiple(matter_setup_after_add, DUT=lambda name: board.main,
+                            TestBed=lambda main: nullcontext(board.bed)):
+            try:
+                matter_setup_after_add.test_matter_setup_after_add()
+            finally:
+                self.assertEqual(board.search["phase"], "cancelled")
+                self.assert_restored(board)
+                self.assertFalse(board.reported)
+        return board
+
+    def test_setup_opens_again_after_a_cancelled_add(self):
+        board = self.run_setup_after_add()
+        self.assertEqual(self.checks(board, "matter_advertisements"),
+                         ["listening", "silent", "heard", "silent", "heard", "silent"])
+
+    def test_setup_that_an_add_leaves_open_without_its_advertisement_fails(self):
+        with self.assertRaisesRegex(AssertionError, r"did not hear the main .* \(0 advertisements\)"):
+            self.run_setup_after_add(stranded=True)
+        checks = [check for record in Air.board.bed.control_observations for check in record["checks"]]
+        self.assertEqual([check["open"] for check in checks if check["phase"] == "reported"], [True])
+
+    def test_an_add_that_ends_by_itself_proves_nothing(self):
+        with self.assertRaisesRegex(AssertionError, "did not keep searching"):
+            self.run_setup_after_add(stops=True)
 
     def test_other_boards_and_a_window_that_stays_open_are_not_mistaken(self):
         board = self.board()

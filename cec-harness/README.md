@@ -163,6 +163,10 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/matter_playback.py` (`--test matter_playback`): sends Play and
   Pause, then changes the activity or turns off. Matter must go back to Not Playing
   for a controller that reads the state and for one that subscribed to it.
+- `functional_tests/matter_setup_after_add.py` (`--test matter_setup_after_add`):
+  opens Matter pairing, presses Add on the main and cancels it. No other Amity is
+  needed. The search must end the setup advertisement, the admin page must then
+  report setup as closed, and Start pairing must put it on the air again.
 - `functional_tests/matter_pairing.py` (`--test matter_pairing`): opens Matter
   pairing beside paired remotes, asleep and awake; see [Matter pairing with sleeping remotes](#matter-pairing-with-sleeping-remotes).
 - `functional_tests/homekit.py` (`--test homekit`): pairs an aiohomekit IP
@@ -1662,6 +1666,7 @@ on the new board, or twice on the old one,
 `--test lost_remote` for paired remotes that come back without their key (needs both Bluetooth adapters),
 `--test matter` for Matter accessory controls with local and member equipment,
 `--test matter_playback` for the Matter playback state after an activity change and after turning off,
+`--test matter_setup_after_add` for opening Matter pairing again after a cancelled Add (needs a free Bluetooth adapter),
 `--test matter_pairing` for Matter pairing and setup at boot beside paired remotes (needs both Bluetooth adapters),
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,
 `--test homekit_devices` for eight simultaneous devices of one HomeKit home,
