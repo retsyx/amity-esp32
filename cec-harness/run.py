@@ -46,7 +46,7 @@ from functional_tests.member_reboot import test_activity_member_reboot
 from functional_tests.main_reboot import test_activity_main_reboot
 from functional_tests.main_absence import test_main_absence
 from functional_tests.hostname import test_hostname_local, test_hostname_consortium
-from functional_tests.firmware_upgrade import test_firmware_upgrade, test_firmware_upgrade_main4
+from functional_tests.firmware_upgrade import test_firmware_save, test_firmware_upgrade, test_firmware_upgrade_main4
 from functional_tests.reply_timing import test_reply_timing
 from functional_tests.source_theft import (test_source_theft, test_source_theft_isolated,
                                            test_source_theft_isolated_local)
@@ -126,4 +126,5 @@ if __name__ == "__main__":
                           main_duts={"consortium_four_duts_main4": "amity-dut-4",
                                      "firmware_upgrade_main4": "amity-dut-4"},
                           firmware_variants={"firmware_upgrade_main4": test_firmware_upgrade_main4},
+                          firmware_only={"firmware_save": test_firmware_save},
                           firmware_upgrade=test_firmware_upgrade, prepare=prepare_main, finish=reset_main))

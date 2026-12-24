@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from urllib.parse import urlsplit
 
@@ -148,6 +149,50 @@ class InterruptedTransferFixture(UpgradeFixture):
         return upgrade.run(interrupt_secondary=self.members[0])
 
 
+class SavedChangeFixture(InterruptedTransferFixture):
+    """The first member receives its image while an activity is saved."""
+
+    def __init__(self, *, fault=None):
+        super().__init__('main')
+        self.save_fault, self.reads, self.saved = fault, 0, False
+
+    def save(self):
+        self.saved, self.reads = True, 0
+        row = {'activity_id': '7' * 32, 'source': '5' * 32, 'label': 'Saved in update'}
+        self.config['activities'].append(row)
+        if self.save_fault != 'same_revision':
+            self.config['config_revision'] = '8'
+        return SimpleNamespace(activity_id=row['activity_id'], _created_row=dict(row), boot=None)
+
+    def transfer_job(self):
+        if self.interrupted:
+            return super().transfer_job()
+        self.reads += 1
+        whole = str(self.bundle.image_bytes)
+        progress = ([('uploading', '512'), ('uploading', '1536')] if not self.saved else
+                    [('uploading', '3072'), ('uploading', whole), ('staged', whole)])
+        if self.saved and self.save_fault == 'repeated':
+            progress[2:] = [('queued', '0'), ('uploading', '1024'), ('staged', whole)]
+        elif self.saved and self.save_fault == 'repeated_unseen':
+            progress[2:] = [('uploading', '1024'), ('staged', whole)]
+        elif self.saved and self.save_fault == 'late':
+            del progress[0]
+        elif self.saved and self.save_fault == 'later':
+            del progress[:2]
+        value = self.job()
+        first, second = value['targets'][1:]
+        phase, offset = progress[min(self.reads, len(progress)) - 1]
+        first.update(phase=phase, offset=offset)
+        second.update(phase='queued', offset='0')
+        if self.save_fault == 'last_member':
+            second.update(phase='staged', offset=whole)
+        elif self.saved and self.reads > len(progress):
+            second.update(phase='uploading', offset='1024')
+        if self.saved and self.save_fault == 'replaced_job':
+            value['job_id'] = '8' * 32
+        return value
+
+
 class FirmwareInterruptionTests(unittest.TestCase):
     def setUp(self):
         self.clock = use_virtual_time(self)
@@ -187,6 +232,43 @@ class FirmwareInterruptionTests(unittest.TestCase):
                 self.assertEqual(len(fixture.usb_calls), 0 if fault == 'no_partial' else 1)
                 self.assertEqual(len(fixture.uploads), 1)
                 self.assertIsNone(upgrade.after_system)
+
+    def test_saved_change_crosses_one_transfer_and_leaves_the_old_firmware(self):
+        fixture = SavedChangeFixture()
+        upgrade = fixture.upgrade()
+        self.assertIs(upgrade.save_during_transfer(fixture.save), upgrade)
+        checks = [row['check'] for row in upgrade.report['checks']]
+        self.assertLess(checks.index('save'), checks.index('image_confirmed'))
+        self.assertLess(checks.index('image_confirmed'), checks.index('main_transfer_interrupt'))
+        self.assertEqual(checks[-1], 'main_transfer_aborted')
+        self.assertEqual(fixture.usb_calls, [fixture.main])
+        self.assertEqual(len(fixture.uploads), 1)
+        self.assertFalse(upgrade._verified)
+        activity, = upgrade.activities
+        upgrade.close()
+        self.assertEqual(activity.boot, INTERRUPTED_MAIN_BOOT, 'the saved activity must stay removable')
+
+    def test_repeated_transfer_after_a_saved_change_fails(self):
+        for fault in ('repeated', 'repeated_unseen'):
+            with self.subTest(fault=fault):
+                fixture = SavedChangeFixture(fault=fault)
+                upgrade = fixture.upgrade()
+                with self.assertRaisesRegex(AssertionError, 'same firmware again'):
+                    upgrade.save_during_transfer(fixture.save)
+                self.assertEqual(upgrade.report['checks'][-1]['check'], 'transfer_repeated')
+                self.assertFalse(fixture.usb_calls)
+                self.assertEqual(len(upgrade.activities), 1, 'cleanup must know the saved activity')
+
+    def test_saved_change_that_does_not_cross_the_transfer_is_no_evidence(self):
+        for fault, message in (('late', 'too late'), ('later', 'too late'), ('same_revision', 'does not concern'),
+                               ('last_member', 'No other member'), ('replaced_job', 'job was replaced')):
+            with self.subTest(fault=fault):
+                fixture = SavedChangeFixture(fault=fault)
+                upgrade = fixture.upgrade()
+                with self.assertRaisesRegex(AssertionError, message):
+                    upgrade.save_during_transfer(fixture.save)
+                self.assertEqual(fixture.saved, fault != 'last_member')
+                self.assertFalse(fixture.usb_calls)
 
     def test_secondary_restart_reuses_job_then_requires_another_boot_into_exact_image(self):
         fixture = InterruptedTransferFixture('secondary')

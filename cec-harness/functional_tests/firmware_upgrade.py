@@ -172,3 +172,25 @@ def test_firmware_upgrade():
 
 def test_firmware_upgrade_main4():
     _firmware_upgrade("amity-dut-4")
+
+
+def test_firmware_save():
+    """Saving an activity while a member is updated does not repeat its transfer."""
+    runtime = current_config()
+    bundle = FirmwareBundle.load(runtime.firmware)
+    main = DUT("amity-dut")
+    # The second member is still to be updated when the main abandons the
+    # update, so every board keeps its firmware.
+    secondaries = tuple(DUT(name, wiring=main.wiring) for name in main.wiring.identities if name != main.name)[:2]
+    if len(secondaries) != 2:
+        raise ValueError("This scenario requires two secondary Amities in TEST-HARNESS.md")
+    tv, avr, player = _equipment(main)
+    with TestBed(main, *secondaries, tv, avr, player, members=secondaries):
+        members = []
+        _CleanBench(main, members, main.request("/api/config"), main.get_system())
+        for secondary in secondaries:
+            members.append(main.add_amity(secondary, timeout=runtime.timeout))
+        _scan(main, (tv, avr, player))
+        update = FirmwareUpgrade(main, members, bundle, timeout=runtime.firmware_timeout)
+        update.save_during_transfer(
+            lambda: main.create_activity("Saved in update", display=tv, audio=avr, source=player))

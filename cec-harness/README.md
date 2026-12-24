@@ -43,7 +43,7 @@ mkdir -p test-results/functional
 
 The run needs a factory-reset main and unclaimed members; see
 [Main enrollment](#main-enrollment). Flashing preserves that state. The
-`_main4` variants, the firmware upgrade scenarios and soak are selected
+`_main4` variants, the firmware scenarios and soak are selected
 explicitly; see [Run functional tests](#run-functional-tests) and
 [Firmware upgrade prelude](#firmware-upgrade-prelude).
 
@@ -1591,6 +1591,17 @@ deletes its activities, removes every secondary and requires each
 factory-reset acknowledgement, and verifies the main's original settings and
 empty membership. The reset acknowledgement proves durable scheduling; erased
 secondary Wi-Fi credentials prevent observing reset completion through HTTP.
+
+`--test firmware_save --firmware PATH` runs alone, with the same preparation,
+and stays outside `--test all`. It adds two secondaries, uploads the file and
+saves an activity while the first secondary receives its image, after a quarter
+of it. The main tells the secondary about the saved activity right behind the
+image, so the secondary's confirmation of the image crosses it. The reported
+progress must go on to a confirmed image without starting again; a saved change
+that arrives after the whole image fails the scenario as no evidence. The
+scenario then reboots the main during the second secondary's transfer and
+requires, like the first part of the upgrade scenario, that every board still
+runs its original firmware and that the saved activity and settings remain.
 
 ## Run functional tests
 

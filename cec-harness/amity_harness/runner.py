@@ -101,8 +101,12 @@ def reset_main():
 
 
 def main(test, argv=None, *, firmware_upgrade=None, prepare=None, finish=None, opt_in_tests=None,
-         main_duts=None, firmware_variants=None, scenario_mains=None):
-    """Run scenarios; opt-in groups require explicit --test selection, even with all."""
+         main_duts=None, firmware_variants=None, scenario_mains=None, firmware_only=None):
+    """Run scenarios; opt-in groups require explicit --test selection, even with all.
+
+    A ``firmware_only`` scenario needs --firmware and runs instead of the
+    upgrade, never before other scenarios.
+    """
     if firmware_upgrade is not None and not callable(firmware_upgrade):
         raise ValueError("firmware_upgrade must be callable or None")
     if prepare is not None and not callable(prepare):
@@ -135,6 +139,11 @@ def main(test, argv=None, *, firmware_upgrade=None, prepare=None, finish=None, o
         raise ValueError("Firmware variant names must be distinct from other test names")
     firmware_tests = ({"firmware_upgrade": firmware_upgrade} if firmware_upgrade is not None else {})
     firmware_tests.update(firmware_variants)
+    firmware_only = {} if firmware_only is None else dict(firmware_only)
+    if any(not isinstance(name, str) or not name or not callable(scenario) for name, scenario in firmware_only.items()):
+        raise ValueError("Provide named callable firmware scenarios")
+    if firmware_only.keys() & (registered.keys() | firmware_tests.keys() | {"all", "enrollment", "firmware_upgrade"}):
+        raise ValueError("Firmware scenario names must be distinct from other test names")
     scenario_mains = {} if scenario_mains is None else dict(scenario_mains)
     known_scenarios = {scenario for group in registered.values() for scenario in group} | set(firmware_tests.values())
     if (any(scenario not in known_scenarios for scenario in scenario_mains)
@@ -162,7 +171,7 @@ def main(test, argv=None, *, firmware_upgrade=None, prepare=None, finish=None, o
         raise ValueError("Register enrollment using the prepare callback parameter")
     if "all" in registered:
         raise ValueError("The all test name is reserved for the ordinary test suite")
-    choices = [*registered, *firmware_tests,
+    choices = [*registered, *firmware_tests, *firmware_only,
                *(('enrollment',) if prepare is not None else ()), "all"]
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--test", choices=choices, default=next(iter(tests)),
@@ -207,18 +216,19 @@ def main(test, argv=None, *, firmware_upgrade=None, prepare=None, finish=None, o
             parser.error(f"{option} must be positive and finite")
     group_main = main_duts.get(args.test, "amity-dut")
     selected = (tests if args.test == "all" else
-                {} if args.test in firmware_tests or args.test == "enrollment" else {args.test: registered[args.test]})
+                {} if args.test in firmware_tests or args.test in firmware_only or args.test == "enrollment" else
+                {args.test: registered[args.test]})
     ordinary_plan = [(scenario, scenario_mains.get(scenario, group_main), False)
                      for group in selected.values() for scenario in group]
     selected_main = ordinary_plan[0][1] if ordinary_plan else group_main
     if any(owner != selected_main for _, owner, _ in ordinary_plan) and (prepare is None or finish is None):
         parser.error("Changing the main DUT requires preparation and reset callbacks")
-    if args.test in firmware_tests and args.firmware is None:
+    if (args.test in firmware_tests or args.test in firmware_only) and args.firmware is None:
         parser.error(f"--test {args.test} requires --firmware PATH")
     if args.test == "enrollment" and args.firmware is not None:
         parser.error("--test enrollment cannot be combined with --firmware")
     if args.firmware is not None:
-        if selected_main not in firmware_by_main:
+        if args.test not in firmware_only and selected_main not in firmware_by_main:
             parser.error("--firmware requires an upgrade scenario for the selected main DUT")
         if not args.firmware.is_file():
             parser.error("--firmware must name an existing firmware update file")
@@ -244,7 +254,8 @@ def main(test, argv=None, *, firmware_upgrade=None, prepare=None, finish=None, o
                        enrollment_timeout=args.enrollment_timeout)
     plan = ordinary_plan
     if args.firmware is not None:
-        upgrade_name, upgrade = firmware_by_main[selected_main]
+        upgrade_name, upgrade = ((args.test, firmware_only[args.test]) if args.test in firmware_only else
+                                 firmware_by_main[selected_main])
         selected = {upgrade_name: (upgrade,), **selected}
         plan.insert(0, (upgrade, selected_main, True))
     if prepare is not None:

@@ -21,9 +21,9 @@ class FirmwareRunnerTests(unittest.TestCase):
         self.firmware.write_bytes(b"update-file-fixture")
         self.options = ["--credentials", "/private/main.json", "--no-status-led"]
 
-    def invoke(self, tests, options=(), *, upgrade=None):
+    def invoke(self, tests, options=(), *, upgrade=None, **registrations):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            return main(tests, [*self.options, *options], firmware_upgrade=upgrade)
+            return main(tests, [*self.options, *options], firmware_upgrade=upgrade, **registrations)
 
     def test_upgrade_runs_once_before_every_selected_group(self):
         for selected, expected in (("activity", ["upgrade", "activity", "keys"]),
@@ -69,6 +69,31 @@ class FirmwareRunnerTests(unittest.TestCase):
                                      ["--test", "firmware_upgrade", "--firmware", str(self.firmware)],
                                      upgrade=upgrade), 0)
         self.assertEqual(calls, ["upgrade"])
+
+    def test_firmware_scenario_replaces_the_upgrade_only_when_selected(self):
+        calls = []
+        firmware = ["--firmware", str(self.firmware)]
+        for options, expected in ((["--test", "save", *firmware], ["save"]),
+                                  (["--test", "all", *firmware], ["upgrade", "ordinary"]),
+                                  (["--test", "all"], ["ordinary"])):
+            with self.subTest(options=options):
+                calls.clear()
+                self.assertEqual(self.invoke({"ordinary": lambda: calls.append("ordinary")}, options,
+                                             upgrade=lambda: calls.append("upgrade"),
+                                             firmware_only={"save": lambda: calls.append("save")}), 0)
+                self.assertEqual(calls, expected)
+
+    def test_firmware_scenario_requires_an_image_and_a_distinct_name(self):
+        def scenario():
+            self.fail("An invalid firmware scenario ran")
+
+        with self.assertRaises(SystemExit) as raised:
+            self.invoke({"ordinary": scenario}, ["--test", "save"], upgrade=scenario, firmware_only={"save": scenario})
+        self.assertEqual(raised.exception.code, 2)
+        for name, callback in (("ordinary", scenario), ("all", scenario), ("enrollment", scenario),
+                               ("firmware_upgrade", scenario), ("", scenario), ("save", None)):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.invoke({"ordinary": scenario}, upgrade=scenario, firmware_only={name: callback})
 
     def test_all_without_firmware_excludes_optional_upgrade(self):
         calls = []

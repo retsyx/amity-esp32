@@ -319,17 +319,20 @@ class FirmwareUpgrade:
         if state.get("expected_boot_id") != system["boot_id"] or state.get("current_activity") != -1 or state.get("activity_settling") is not False:
             raise AssertionError("Finish activity checks in standby before firmware upload")
         self.before_system = deepcopy(system)
-        self.before_config = self._get("/api/config", deadline)
+        self._expect_configuration(self._get("/api/config", deadline))
         if (self.before_config.get("controller_octopus_id") != self.main.identity.device_id
                 or self.before_config.get("consortium_id") != system["consortium_id"]
                 or system.get("applied_config_revision") != self.before_config.get("config_revision")
                 or system.get("applied_presentation_revision") != self.before_config.get("presentation_revision")):
             raise AssertionError("Firmware test configuration has not been applied")
         settings = self._settings(system, deadline)
-        self.report["expected_config_sha256"] = hashlib.sha256(json.dumps(saved_configuration(self.before_config), sort_keys=True).encode()).hexdigest()
         self._note("before", main_boot=system["boot_id"], image_elf_sha256=health.get("image_elf_sha256"),
                    owner_boots={owner: row["boot_id"] for owner, row in peers.items()})
         return health, settings
+
+    def _expect_configuration(self, config):
+        self.before_config = config
+        self.report["expected_config_sha256"] = hashlib.sha256(json.dumps(saved_configuration(config), sort_keys=True).encode()).hexdigest()
 
     def _partial_target(self, job, owner=None, *, minimum=0):
         if self._observe_job(job):
@@ -373,6 +376,58 @@ class FirmwareUpgrade:
         deadline = time.monotonic() + self.timeout
         old, settings = self._prepare(deadline)
         self._upload(old["version"], deadline)
+        return self._abandon(old, settings, deadline)
+
+    def save_during_transfer(self, save):
+        """Save a change while a member receives its image, then abandon the job.
+
+        ``save`` makes the change through the UI and returns its new activity.
+        The main tells the member about the change right behind the image, so
+        the member's confirmation of the image crosses it. The main must not
+        send the image again. Another member still has to wait for its own
+        image, so that no Amity has restarted when the main does.
+        """
+        deadline = time.monotonic() + self.timeout
+        old, settings = self._prepare(deadline)
+        self._upload(old["version"], deadline)
+        while True:
+            self.bed.session.assert_healthy()
+            job = self._get("/api/updates/cohort", deadline)
+            row = self._partial_target(job, minimum=self.bundle.image_bytes // 4)
+            if row is not None:
+                break
+            time.sleep(min(self.poll_interval, self._remaining(deadline)))
+        owner, sent = row["octopus_id"], int(row["offset"])
+        if not any(target["phase"] == "queued" for target in job["targets"]):
+            raise AssertionError("No other member still waits for its firmware")
+        self._note("save", targets=[self._target_progress(row)])
+        self.activities = (*self.activities, save())
+        config = self._get("/api/config", deadline)
+        if config.get("config_revision") == self.before_config.get("config_revision"):
+            raise AssertionError("The saved change does not concern the members")
+        self._expect_configuration(config)
+        crossed = False
+        while True:
+            self.bed.session.assert_healthy()
+            job = self._get("/api/updates/cohort", deadline)
+            if self._observe_job(job) or job.get("job_id") != self._job or job.get("phase") != "distributing":
+                raise AssertionError("The firmware update ended before the member confirmed its image")
+            row = next(target for target in job["targets"] if target["octopus_id"] == owner)
+            if not crossed and int(row["offset"]) == self.bundle.image_bytes:
+                raise AssertionError("The change was saved too late to cross the firmware transfer")
+            crossed = True
+            if row["phase"] == "staged":
+                break
+            if row["phase"] != "uploading" or int(row["offset"]) < sent:
+                self._note("transfer_repeated", targets=[self._target_progress(row)], error=row.get("error"))
+                raise AssertionError("The main sends a member the same firmware again after a saved change")
+            sent = int(row["offset"])
+            time.sleep(min(self.poll_interval, self._remaining(deadline)))
+        self._note("image_confirmed", targets=[self._target_progress(row)])
+        return self._abandon(old, settings, deadline)
+
+    def _abandon(self, old, settings, deadline):
+        """Reboot the main in a member's transfer and prove that nothing changed."""
         while True:
             self.bed.session.assert_healthy()
             row = self._partial_target(self._get("/api/updates/cohort", deadline))
