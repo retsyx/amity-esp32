@@ -65,6 +65,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if fixture.get('expired') and self.path.startswith('/api/') and self.path != '/api/setup':
+            return self.reply(dict(error='Login required'), 401)
         available = choices()
         status = dict(version='test', hostname='amity-main', ready=True, current_activity=-1, discovering=False,
                       discovery_generation=fixture['scans'], expected_config_revision=str(fixture['revision']), expected_presentation_revision='1',
@@ -87,6 +89,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
         if self.path == '/api/login':
+            fixture['expired'] = False
             return self.reply(dict(token='component-fixture'))
         fixture['posts'].append((self.path, deepcopy(data)))
         if self.path == '/api/activity-editor':
@@ -391,8 +394,45 @@ def main():
                 page.locator('#saveActivities').click()
                 expect(page.locator('#saveActivities')).to_be_hidden()
                 assert fixture['activities'][-1]['display'] == TV and fixture['activities'][-1]['source'] == PLAYER
-                assert errors == [], errors
                 passed('equipment found on another adapter relabels rows, choices and an open draft at once, and the draft still saves the same equipment')
+
+                # Until the scan after a restart, only equipment that activities
+                # use is known, so labels can differ from those before it.
+                rows = page.locator('#activityList article')
+                page.locator('#addActivity').click()
+                page.locator('#activityFields input').first.fill('Entered by hand')
+                d = add_dialog('KeptBox')
+                d.get_by_role('button', name='Add', exact=True).click()
+                expect(source()).to_have_value('KeptBox · amity-main · Adapter 1')
+                page.locator('#activityForm button[type=submit]').click()
+                rows.first.get_by_role('button', name='Edit', exact=True).click()
+                page.locator('#activityFields input').first.fill('Watch again')
+                expect(source()).to_have_value('Player · amity-main · Adapter 1')
+                page.locator('#activityForm button[type=submit]').click()
+                count = rows.count()
+                fixture['found'].remove(found)
+                fixture['expired'] = True
+                page.wait_for_function('() => !polling')
+                page.evaluate('() => refresh().catch(reportError)')
+                expect(page.locator('#login')).to_be_visible()
+                page.locator('#password').fill('fixture')
+                page.locator('#password').press('Enter')
+                expect(page.locator('#admin')).to_be_visible()
+                page.wait_for_function('() => !polling')
+                expect(rows).to_have_count(count)
+                expect(rows.first).to_contain_text('Watch again')
+                rows.first.get_by_role('button', name='Edit', exact=True).click()
+                expect(source()).to_have_value('Player · amity-main')
+                page.locator('#cancelActivity').click()
+                rows.last.get_by_role('button', name='Edit', exact=True).click()
+                expect(page.locator('#activityFields input').first).to_have_value('Entered by hand')
+                page.locator('#activityForm button[type=submit]').click()
+                page.locator('#saveActivities').click()
+                expect(page.locator('#saveActivities')).to_be_hidden()
+                assert fixture['activities'][0]['name'] == 'Watch again' and fixture['activities'][0]['source'] == PLAYER
+                assert fixture['activities'][-1]['source'] == f'{MAIN}:0:back:KeptBox'
+                assert errors == [], errors
+                passed('unsaved activities outlive a session that ends by itself, with equipment added by hand and under changed labels')
             finally:
                 browser.close()
     finally:

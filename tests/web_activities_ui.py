@@ -596,6 +596,72 @@ def main():
                 fixture['status']['current_activity']=0;poll();running(None)
                 standby();fixture['config']=baseline;page.reload();expect(rows).to_have_count(2);page.wait_for_function('() => !polling && !activityActionPending')
                 passed('activities reordered or added in another session keep Active and its locks on the running activity')
+                names,login=page.locator('#activityList .activity-name'),page.locator('#login')
+                def session_ends():
+                    page.wait_for_function('() => !polling');fixture['expired']=True;page.evaluate('() => refresh().catch(reportError)')
+                    expect(login).to_be_visible();expect(page.locator('#admin')).to_be_hidden();expect(notice).to_have_text('')
+                def log_in():
+                    page.locator('#password').fill('fixture-password');page.locator('#password').press('Enter')
+                    expect(page.locator('#admin')).to_be_visible();page.wait_for_function('() => !polling && !activityActionPending')
+                rename('Kept edit');drag(0,1);page.locator('#addActivity').click();page.locator('#activityFields input').first.fill('Kept addition')
+                page.locator('#activityForm button[type=submit]').click();expect(names).to_have_text(['Music','Kept edit','Kept addition'])
+                session_ends();log_in()
+                expect(names).to_have_text(['Music','Kept edit','Kept addition']);expect(notice).to_have_text('');expect(discard).to_be_visible()
+                expect(starts.first).to_be_enabled();expect(starts.nth(1)).to_be_disabled()
+                identities=[row['activity_id'] for row in fixture['config']['activities']]
+                save.click();expect(save).to_be_hidden()
+                assert [row['name'] for row in fixture['config']['activities']]==['Music','Kept edit','Kept addition']
+                assert [row['activity_id'] for row in fixture['config']['activities']][:2]==identities[::-1]
+                rename('Kept again');session_ends();log_in();discard.click();expect(names).to_have_text(['Music','Kept edit','Kept addition']);expect(save).to_be_hidden()
+                passed('unsaved activities outlive a session that ends by itself, and can still be saved or discarded')
+                rename('Dropped edit');session_ends();fixture['config']=deepcopy(baseline);log_in()
+                expect(notice).to_have_text('The saved activities changed, so your unsaved changes were dropped.')
+                expect(names).to_have_text(['Submitted','Music']);expect(save).to_be_hidden()
+                page.locator('#dismissMessage').click()
+                session_ends();fixture['config']['activities'].reverse();log_in();expect(names).to_have_text(['Music','Submitted']);expect(notice).to_have_text('')
+                fixture['config']=baseline;page.reload();expect(names).to_have_text(['Submitted','Music']);page.wait_for_function('() => !polling && !activityActionPending')
+                rename('Stored edit');page.locator('#addActivity').click();page.locator('#activityFields input').first.fill('Stored addition')
+                page.locator('#activityForm button[type=submit]').click();session_ends()
+                fixture['config']=deepcopy(baseline);fixture['config']['activities'][0]['name']='Stored edit'
+                fixture['config']['activities'].append({**deepcopy(other),'activity_id':'e'*32,**dict.fromkeys(('display','source','audio'),''),'name':'Stored addition'})
+                log_in();expect(names).to_have_text(['Stored edit','Music','Stored addition']);expect(save).to_be_hidden();expect(notice).to_have_text('')
+                fixture['config']=baseline;page.reload();expect(names).to_have_text(['Submitted','Music']);page.wait_for_function('() => !polling && !activityActionPending')
+                passed('unsaved activities are dropped with a message when the saved ones changed while logged out, unless they are what was saved')
+                questions,sent=[],[]
+                page.on('request',lambda request:sent.append(request.url.split('/api/')[-1]) if request.method=='POST' and '/api/' in request.url else None)
+                def upload(control,name,contents):
+                    page.locator(control).set_input_files({'name':name,'mimeType':'application/octet-stream','buffer':contents})
+                def change_password():
+                    for control in ('#newPassword','#confirmNewPassword'):page.locator(control).fill('new-password')
+                    page.locator('#changePassword button').click()
+                firmware=bytearray(300);firmware[0]=0xe9;firmware[32:36]=(0xabcd5432).to_bytes(4,'little');firmware[48:53]=b'0.2.0'
+                endings={'Log out?':page.locator('#logout').click,'Restart Amity?':page.locator('#reboot').click,'Change password?':change_password,
+                         'Replace saved configuration with this backup?':lambda:upload('#restore','backup.json',b'{"activities":[]}'),
+                         'The selected firmware version (0.2.0)':lambda:upload('#firmware','amity.bin',bytes(firmware))}
+                def ask(action,accept):
+                    questions.clear();sent.clear()
+                    page.once('dialog',lambda dialog:(questions.append(dialog.message),dialog.accept() if accept else dialog.dismiss()))
+                    page.locator('[data-tab=advanced]').click()
+                    with page.expect_event('dialog'):action()
+                    page.wait_for_function('() => !polling')
+                rename('Unsaved edit')
+                for question,action in endings.items():
+                    ask(action,False);expect(page.locator('#firmware')).to_be_enabled()
+                    assert len(questions)==1 and questions[0].startswith('Activity changes that you have not saved will be lost.\n'+question),questions
+                    expect(page.locator('#admin')).to_be_visible();assert not sent,sent
+                page.locator('[data-tab=activities]').click();expect(names).to_have_text(['Unsaved edit','Music']);expect(save).to_be_visible()
+                passed('logging out, restarting, changing the password, restoring and updating ask before unsaved activities are lost')
+                for question in ('Log out?','Restart Amity?','Change password?'):
+                    ask(endings[question],True);expect(login).to_be_visible();log_in()
+                    expect(names).to_have_text(['Submitted','Music']);expect(save).to_be_hidden();expect(notice).to_have_text('')
+                    rename('Unsaved edit')
+                ask(endings['Replace saved configuration with this backup?'],True);expect(notice).to_have_text('Configuration restored.')
+                expect(names).to_have_text(['Submitted','Music']);expect(save).to_be_hidden()
+                def unexpected(dialog):
+                    questions.append(dialog.message);dialog.dismiss()
+                questions.clear();page.on('dialog',unexpected);page.locator('#logout').click();expect(login).to_be_visible();log_in()
+                page.remove_listener('dialog',unexpected);assert not questions,questions
+                passed('unsaved activities do not return after the user agreed to lose them, and logging out without any asks nothing')
                 edit();page.locator('#activityFields input').first.fill('Draft survives polling')
                 fixture['status']['discovering']=True;page.evaluate('() => refresh()')
                 assert page.locator('#activityEditor button:enabled').count()==0

@@ -102,7 +102,8 @@ window.amityInterface=(()=>{
   }
   throw Error('Amity is still applying the change. Check its status before trying again.');
  }
- function close(){enabled=false;configuration=null;system=null;offered=[];entered=[];choices=[];componentOwners=[];originalSelections.clear();openDialog?.close();openDialog?.remove();openDialog=null;componentDialogUpdate=null;replaceUpdate=null;componentPending=false;}
+ // Unsaved activities that outlive the session still need the equipment that they name.
+ function close(keepChoices=false){enabled=false;configuration=null;system=null;if(!keepChoices){offered=[];entered=[];choices=[];}componentOwners=[];originalSelections.clear();openDialog?.close();openDialog?.remove();openDialog=null;componentDialogUpdate=null;replaceUpdate=null;componentPending=false;}
  function dialog(title){
   openDialog?.close();openDialog?.remove();const d=document.createElement('dialog');openDialog=d;const heading=document.createElement('h3');heading.textContent=title;d.append(heading);document.body.append(d);d.showModal();d.addEventListener('close',()=>{if(openDialog===d)openDialog=null;d.remove();});return d;
  }
@@ -223,6 +224,8 @@ window.amityInterface=(()=>{
     if(address!==row.default_front_physical_address)changes.push({tentacle_id:row.tentacle_id,default_front_physical_address:address});
    }
    if(!changes.length&&!renamed){status.textContent='No settings changed.';return;}
+   const endsSession=renamed&&board.octopus_id===system?.octopus_id;
+   if(endsSession&&dirty&&!confirm(unsavedWarning()+'Rename this Amity?'))return;
    const reviewed=snapshot;let adaptersSaved=false,completed=false;
    dismissError(d);busy=true;save.disabled=true;reload.disabled=true;hostname.input.disabled=true;inputs.forEach(({input})=>input.disabled=true);
    async function apply(data){
@@ -250,7 +253,7 @@ window.amityInterface=(()=>{
      if(!await apply({expected_hostname_revision:reviewed.hostname_revision,hostname:nextHostname,changes:[]}))return;
     }
     completed=true;
-    if(renamed&&board.octopus_id===system?.octopus_id){startHostnameReconnect({hostname:nextHostname,bootId:reviewed.boot_id,deviceId:board.octopus_id});return;}
+    if(endsSession){dirty=false;startHostnameReconnect({hostname:nextHostname,bootId:reviewed.boot_id,deviceId:board.octopus_id});return;}
     if(await load(true))status.textContent='Settings saved.';
     if(renamed){await refresh().catch(reportError);await refreshActivityConfiguration().catch(reportError);}
    }catch(error){

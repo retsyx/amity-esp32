@@ -55,8 +55,10 @@ function updateActivityButtons(){
  if(locked)endActivityDrag(true);updateActivityState();
 }
 function markDirty(){dirty=activitySnapshot(config.activities)!==persistedActivities;$('saveActivities').hidden=!dirty;$('discardActivities').hidden=!dirty;renderRecommendations();}
+// Added to the question before an action that ends the session.
+function unsavedWarning(){return dirty?'Activity changes that you have not saved will be lost.\n':'';}
 function reportError(error){if(!firmwareUpdating&&!hostnameReconnect&&!error.silent)message(error.message,true);}
-function showLogin(){if(firmwareUpdating)return;window.amityInterface?.close();homekitPending=false;renderHomekit({});if($('activityEditor').open)$('activityEditor').close();editingActivity=null;token='';state={};sessionStorage.removeItem('amityToken');$('onboarding').hidden=true;$('login').hidden=false;$('admin').hidden=true;$('logout').hidden=true;}
+function showLogin(){if(firmwareUpdating)return;window.amityInterface?.close(dirty);homekitPending=false;renderHomekit({});if($('activityEditor').open)$('activityEditor').close();editingActivity=null;token='';state={};sessionStorage.removeItem('amityToken');$('onboarding').hidden=true;$('login').hidden=false;$('admin').hidden=true;$('logout').hidden=true;}
 async function readResponseJSON(response){
  // A fresh body can lose its transport after headers arrive. Keep parsing
  // and application decoding outside that read boundary.
@@ -608,6 +610,9 @@ async function poll(){
  }
 }
 async function enter(){
+ // A session that ended by itself leaves its unsaved activities here. They
+ // stay if the saved ones are still those that they were based on.
+ const unsaved=dirty?config.activities:null;
  state={};standbyFrom=null;configurationUnreadable=false;$('hostnameLink').hidden=true;
  try{config=await readActivities();}
  catch(error){
@@ -615,7 +620,13 @@ async function enter(){
   configurationUnreadable=true;config={version:1,activities:[]};state={version:(await request('setup')).version};
  }
  $('configurationError').hidden=!configurationUnreadable;document.querySelectorAll('[data-needs-configuration]').forEach(e=>{e.hidden=configurationUnreadable;});
- rememberSaved();markDirty();scanPending=false;scanAfter=null;scanGeneration=null;recommendations=[];renderRecommendations();$('devices').hidden=true;$('onboarding').hidden=true;$('login').hidden=true;$('admin').hidden=false;$('logout').hidden=false;selectTab(configurationUnreadable?'advanced':'activities');renderActivities();await refresh();await window.amityInterface?.open();
+ const kept=!!unsaved&&!configurationUnreadable&&activitySnapshot(config.activities)===persistedActivities;
+ if(kept)config.activities=unsaved;else rememberSaved();
+ markDirty();scanPending=false;scanAfter=null;scanGeneration=null;recommendations=[];renderRecommendations();$('devices').hidden=true;$('onboarding').hidden=true;$('login').hidden=true;$('admin').hidden=false;$('logout').hidden=false;selectTab(configurationUnreadable?'advanced':'activities');renderActivities();
+ // A save that was not confirmed before the session ended is not a change by someone else.
+ const content=activities=>activitySnapshot(activities.map(a=>({...a,activity_id:''})));
+ if(unsaved&&!kept&&content(unsaved)!==content(config.activities))message('The saved activities changed, so your unsaved changes were dropped.',true);
+ await refresh();await window.amityInterface?.open();
 }
 async function showWelcome(){
  if(firmwareUpdating||hostnameReconnect)return;
@@ -642,7 +653,7 @@ $('loginForm').addEventListener('submit',run(async e=>{
  catch(error){if(firmwareUpdating&&firmwareUpdateRecord?.authRequired)message(error.message||'Could not log in. Try again.',true);else reportError(error);if(error.retryAfter){submit.textContent=`Try again in ${error.retryAfter}s`;await new Promise(resolve=>setTimeout(resolve,error.retryAfter*1000));}}
  finally{submit.disabled=false;submit.textContent='Log in';}
 }));
-$('logout').addEventListener('click',run(async()=>{await request('logout',{});showLogin();}));
+$('logout').addEventListener('click',run(async()=>{if(dirty&&!confirm(unsavedWarning()+'Log out?'))return;await request('logout',{});dirty=false;showLogin();}));
 $('addActivity').addEventListener('click',()=>openActivityEditor());
 $('saveActivities').addEventListener('click',run(async()=>{if(!activityLocked())await persistActivities();}));
 $('discardActivities').addEventListener('click',()=>{if(activityLocked())return;config.activities=structuredClone(savedActivities);rememberSaved();renderActivities();message('');});
@@ -708,11 +719,11 @@ $('restore').addEventListener('change',run(async e=>{
   const contents=await file.text();let configuration;
   try{configuration=JSON.parse(contents);}catch{}
   if(!Array.isArray(configuration?.activities))throw Error('This file is not an Amity backup.');
-  if(!confirm('Replace saved configuration with this backup? If replacing a failed main Amity, confirm that the old main is powered off and disconnected.'))return;
+  if(!confirm(unsavedWarning()+'Replace saved configuration with this backup? If replacing a failed main Amity, confirm that the old main is powered off and disconnected.'))return;
   const boot=(await readStatus()).boot_id,latest=await currentSavedConfiguration();
   const result=await window.amityInterface.wait(await request('activity-editor/restore',{request_id:requestId(),expected_config_revision:latest.expected_config_revision,expected_presentation_revision:latest.expected_presentation_revision,expected_boot_id:boot,confirm:true,previous_controller_isolated:true,configuration}));
   window.amityInterface.accept(result);
-  const warning=result.warning||(result.unresolved||[]).join(' ');await enter();message(warning||'Configuration restored.',!!warning);
+  const warning=result.warning||(result.unresolved||[]).join(' ');dirty=false;await enter();message(warning||'Configuration restored.',!!warning);
  }finally{e.target.value='';}
 }));
 // Match firmware_version.hpp: semantic precedence, ignoring build metadata.
@@ -871,7 +882,7 @@ $('firmware').addEventListener('change',run(async e=>{
    `The selected firmware version (${version||'unknown'}) cannot be compared with the running version (${current}). It may be a downgrade. Downgrading is not supported. Continue at your own risk?`:
    comparison<0?`You are installing version ${version} over version ${current}. Downgrading is not supported. Continue at your own risk?`:
    `Current version is ${current}.\nInstall firmware ${version}?`;
-  if(!confirm(warning))return;
+  if(!confirm(unsavedWarning()+warning))return;
   const health=await request('setup');
   if(!validFirmwareHealth(health))throw Error('Could not read Amity’s boot status. Reload and try again.');
   if(health.update_manifest_required&&!image.release)throw Error('Choose amity-update.bin, which includes the release information.');
@@ -893,7 +904,7 @@ $('firmware').addEventListener('change',run(async e=>{
   if(error.status===401)await showWelcome();throw error;
  }finally{input.disabled=false;input.value='';if(!firmwareUpdating)progress.hidden=true;}
 }));
-$('reboot').addEventListener('click',run(async()=>{if(confirm('Restart Amity?')){await request('reboot',{});showLogin();message('Restarting Amity.');}}));
+$('reboot').addEventListener('click',run(async()=>{if(confirm(unsavedWarning()+'Restart Amity?')){await request('reboot',{});dirty=false;showLogin();message('Restarting Amity.');}}));
 function stopHostnameReconnect(){
  const flow=hostnameReconnect;hostnameReconnect=null;
  if(!flow)return;
@@ -962,7 +973,8 @@ $('factoryReset').addEventListener('click',run(async()=>{
 $('changePassword').addEventListener('submit',run(async e=>{
  e.preventDefault();const password=$('newPassword').value;
  if(password!==$('confirmNewPassword').value)throw Error('Passwords do not match.');
- await request('password',{password});$('changePassword').reset();showLogin();message('Password changed.');
+ if(dirty&&!confirm(unsavedWarning()+'Change password?'))return;
+ await request('password',{password});$('changePassword').reset();dirty=false;showLogin();message('Password changed.');
 }));
 window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue='';}});
 setInterval(()=>{if(token)poll();},4000);

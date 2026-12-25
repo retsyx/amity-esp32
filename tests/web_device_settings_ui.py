@@ -149,6 +149,12 @@ def main():
             for invalid in ('', '-leading', 'trailing-', 'invalid.name'):
                 hostname.fill(invalid);save.click();assert len(settings_posts())==start
             hostname.fill('Living-Room');fixture['settings_fail']=True;save.click();expect(d.locator('#message')).to_contain_text('Stop activities before saving');expect(hostname).to_have_value('Living-Room');expect(save).to_be_enabled();passed('invalid hostname blocked and failed save stays editable')
+            close(d);page.locator('[data-tab=activities]').click();page.locator('#addActivity').click();page.locator('#activityForm button[type=submit]').click();expect(page.locator('#saveActivities')).to_be_visible()
+            questions=[];d=open_settings(0);hostname.fill('Living-Room');start=len(settings_posts())
+            page.once('dialog',lambda dialog:(questions.append(dialog.message),dialog.dismiss()));save.click();page.wait_for_function('() => !polling')
+            assert questions==['Activity changes that you have not saved will be lost.\nRename this Amity?'],questions
+            assert len(settings_posts())==start;expect(hostname).to_have_value('Living-Room');expect(save).to_be_enabled()
+            page.once('dialog',lambda dialog:dialog.accept());passed('renaming the main asks before unsaved activities are lost, and then opens the new address without asking again')
             fixture['settings_fail']=False;save.click();expect(page.locator('#hostnameLink')).to_be_visible();expect(page.locator('#hostnameLink')).to_have_attribute('href','https://living-room.local');expect(page.locator('h1')).to_have_text('living-room');expect(page.locator('#admin')).to_be_hidden()
             expect(page).to_have_url('https://living-room.local/',timeout=20000)
             assert fixture['hostname_probes']>=5 and fixture['hostname_ready'] and not fixture['early_navigation']
