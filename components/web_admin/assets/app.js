@@ -254,7 +254,8 @@ function updateActivityEditor(){
 }
 function applyActivityDraft(){
  const {target,activity,recommendation}=editingActivity;
- if(recommendation!==null){if(!activity.name)throw Error('Activity name is required.');recommendations[recommendation]=structuredClone(activity);renderRecommendations();return null;}
+ // Adding a recommendation changes a name that is in use.
+ if(recommendation!==null){validateActivity(activity,[]);recommendations[recommendation]=structuredClone(activity);renderRecommendations();return null;}
  if(activityActive(target))throw Error(activeActivityMessage);
  validateActivity(activity,config.activities.filter(a=>a!==target));
  if(target){Object.keys(target).forEach(key=>delete target[key]);Object.assign(target,structuredClone(activity));}
@@ -388,9 +389,12 @@ function renderActivities(){
 function is_equivalent(a,b){return ['display','source','audio'].every(role=>(a[role]??'')===(b[role]??''));}
 function addRecommendation(a){
  if(config.activities.length>=16)return message('Up to 16 activities are supported.',true);
- const added=structuredClone(a),base=(a.name||'New activity').slice(0,63);added.name=base;
- for(let n=2;config.activities.some(existing=>existing.name===added.name);n++){const suffix=` (${n})`;added.name=base.slice(0,63-suffix.length)+suffix;}
- config.activities.push(added);renderActivities();
+ const added=structuredClone(a),name=a.name||'New activity';added.name=name;
+ for(let n=2;config.activities.some(existing=>existing.name===added.name);n++){
+  const letters=[...name],suffix=` (${n})`;while(new TextEncoder().encode(letters.join('')+suffix).length>63)letters.pop();
+  added.name=letters.join('')+suffix;
+ }
+ validateActivity(added,config.activities);config.activities.push(added);renderActivities();
 }
 function renderRecommendations(){
  $('recommendationList').replaceChildren();
