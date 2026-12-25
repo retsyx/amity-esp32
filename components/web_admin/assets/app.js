@@ -942,7 +942,10 @@ function startHostnameReconnect({hostname,bootId,deviceId}){
  message(`Reconnecting to ${hostname}.local… If your browser requires certificate approval, open the link below.`);
  probeHostnameReconnect(flow);
 }
-window.addEventListener('pagehide',stopHostnameReconnect);
+// Back can show a hidden page again as it was left. It then goes on reconnecting.
+let hiddenReconnect=null;
+window.addEventListener('pagehide',()=>{hiddenReconnect=hostnameReconnect;stopHostnameReconnect();});
+window.addEventListener('pageshow',event=>{if(event.persisted&&hiddenReconnect)startHostnameReconnect(hiddenReconnect);});
 $('factoryReset').addEventListener('click',run(async()=>{
  if(!confirm('This will factory reset Amity. You will need to reconfigure it again. Are you sure?'))return;
  const button=$('factoryReset');button.disabled=true;

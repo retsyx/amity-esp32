@@ -68,7 +68,8 @@ function makeFixture({scenarios=[],holdOldStatus=false,page='https://amity-dut.l
  const submit=async()=>{evaluate("startHostnameReconnect({hostname:'living-room',bootId:'"+OLD_BOOT+"',deviceId:'"+DEVICE+"'})");await flush();};
  const probes=()=>calls.filter(call=>call.url.endsWith('/api/ready'));
  const hide=async()=>{for(const listener of windowListeners.pagehide||[])listener({});await flush();};
- return {get,storage,calls,navigation,heldBodies,heldStatus,ready,scenarios,evaluate,advance,initialize,submit,probes,hide,location,
+ const show=async persisted=>{for(const listener of windowListeners.pageshow||[])listener({persisted});await flush();};
+ return {get,storage,calls,navigation,heldBodies,heldStatus,ready,scenarios,evaluate,advance,initialize,submit,probes,hide,show,location,
   get aborts(){return aborts;},get maxProbeActive(){return maxProbeActive;},get adapterCloses(){return adapterCloses;},timeouts:()=>[...timers.values()].filter(entry=>!entry.repeat)};
 }
 (async()=>{
@@ -103,6 +104,20 @@ function makeFixture({scenarios=[],holdOldStatus=false,page='https://amity-dut.l
  assert.match(waiting.get('message').textContent,/reload this page/);assert.doesNotMatch(blocked.get('message').textContent,/reload/,'The old .local name does not work after the rename');
  const left=makeFixture({page:'https://192.168.1.20',scenarios:[{timeout:true}],inUse:()=>({})});await left.initialize();await left.submit();await left.hide();await left.advance(10000);
  assert.equal(left.probes().length,1);assert.equal(left.get('login').hidden,true);
+
+ // Back, also from the browser's certificate warning, can show the page again
+ // as it was left. It then goes on reconnecting, at most once at a time.
+ const restored=makeFixture({scenarios:[{timeout:true},{error:'browser'}]});await restored.initialize();await restored.show(false);assert.equal(restored.probes().length,0);
+ await restored.submit();
+ for(let visit=1;visit<3;visit++){
+  await restored.hide();const count=restored.probes().length;await restored.advance(10000);assert.equal(restored.probes().length,count);
+  await restored.show(true);assert.equal(restored.probes().length,count+1);assert.match(restored.get('message').textContent,/Reconnecting to living-room\.local/);assert.equal(restored.get('login').hidden,true);
+ }
+ await restored.advance(4000);assert.equal(restored.maxProbeActive,1);assert.deepEqual(restored.navigation,[]);
+ restored.scenarios.push({});await restored.advance(2000);assert.deepEqual(restored.navigation,['https://living-room.local']);
+ // A page that was not reconnecting is shown again as it was.
+ const plain=makeFixture();await plain.initialize();await plain.hide();await plain.show(true);await plain.advance(1000);
+ assert.equal(plain.probes().length,0);assert.equal(plain.get('admin').hidden,false);assert.equal(plain.evaluate('token'),'old-session');
 
  console.log('PASS shipped hostname reconnect UI: live rename/session cleanup, DNS and timeout retry, unchanged boot and exact identity/readiness, safe cross-origin fetch, continuous TLS/CORS fallback, cancellation/supersession and stale old-session replies');
 })().catch(error=>{console.error(error);process.exitCode=1;});
