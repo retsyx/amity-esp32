@@ -15,6 +15,7 @@ namespace ble {
 namespace {
 constexpr size_t kMaxReports = 16, kMaxFields = 64, kMaxUsages = 256;
 constexpr uint32_t kMaxBits = 4096;
+constexpr uint32_t kKeyboardPage = 0x07, kConsumerPage = 0x0c;
 struct Global {
     uint16_t page = 0;
     uint32_t size = 0, count = 0;
@@ -159,9 +160,11 @@ bool HidKeyboard::input(uint8_t map, uint8_t id, const uint8_t *data, size_t len
                                                 : static_cast<int64_t>(value) - field.logical_min;
             if (index < 0) continue;
             const uint32_t key = field.usage(static_cast<uint64_t>(index));
+            // Only these pages have buttons. Others describe pointers and the like.
+            if (key >> 16 != kKeyboardPage && key >> 16 != kConsumerPage) continue;
             // Keyboard ErrorRollOver/PostFail/ErrorUndefined invalidate the whole
             // report. Keep held keys until a valid report or disconnection.
-            if ((key >> 16) == 7 && (key & 0xffff) >= 1 && (key & 0xffff) <= 3) return false;
+            if ((key >> 16) == kKeyboardPage && (key & 0xffff) >= 1 && (key & 0xffff) <= 3) return false;
             add_unique(down, key);
             if (down.size() > kMaxUsages) return false;
         }

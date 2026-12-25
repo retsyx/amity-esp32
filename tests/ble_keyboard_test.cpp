@@ -122,6 +122,29 @@ int main() {
         assert(keyboard.input(0,0,down,sizeof(down)) && (events.back() == Event{0xc,selected[i],true}));
     }
 
+    // A keyboard with a pointer. Its mouse buttons, movement and system
+    // controls are not keys; the keys beside them, in the same report, are.
+    const uint8_t pointer[] = {
+        0x05,0x01,0x09,0x06,0xa1,0x01,0x05,0x07,0x19,0x4f,0x29,0x52,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x04,0x81,0x02,
+        0x05,0x0c,0x09,0xe9,0x95,0x01,0x81,0x02,0x05,0x09,0x19,0x01,0x29,0x03,0x95,0x03,0x81,0x02,
+        0x05,0x01,0x09,0x30,0x09,0x31,0x09,0x38,0x15,0x81,0x25,0x7f,0x75,0x08,0x95,0x03,0x81,0x06,
+        0x09,0x81,0x09,0x82,0x09,0x83,0x15,0x01,0x25,0x03,0x95,0x01,0x81,0x00,0xc0
+    };
+    keyboard.clear(); events.clear();
+    assert(keyboard.add_map(0,pointer,sizeof(pointer)));
+    for (uint8_t i = 0; i < 100; ++i) {
+        const uint8_t moved[] = {static_cast<uint8_t>(i & 1 ? 0xe0 : 0x20),static_cast<uint8_t>(i & 1),
+                                 static_cast<uint8_t>(i & 2),1,static_cast<uint8_t>(i & 3)};
+        assert(keyboard.input(0,0,moved,sizeof(moved)));
+    }
+    assert(events.empty());
+    const uint8_t pressed_moving[] = {0x38,5,5,0,1};
+    assert(keyboard.input(0,0,pressed_moving,sizeof(pressed_moving)));
+    assert((events == std::vector<Event>{{7,0x52,true},{0xc,0xe9,true}}));
+    // No button of a supported remote or keyboard is on another page.
+    for (const uint16_t page : {0x00,0x01,0x02,0x08,0x09,0x0b,0x0d,0xff00})
+        for (uint32_t usage_id = 0; usage_id <= 0xffff; ++usage_id) assert(!ble::atomic_button(page,usage_id));
+
     // Truncated/oversized descriptors and stack underflow fail atomically.
     for (size_t len = 0; len < sizeof(boot); ++len) {
         ble::HidKeyboard malformed;
