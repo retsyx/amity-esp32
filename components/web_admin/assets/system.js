@@ -35,16 +35,23 @@ window.amityInterface=(()=>{
   if(Array.isArray(document.component_owners))componentOwners=document.component_owners;
   componentDialogUpdate?.();
  }
+ // The role tells the activity editor which field to return to.
+ function notListed(role){return Object.assign(Error('Choose '+role+' from the device list, including its location.'),{role});}
  function reference(role,value,previous){
   if(!value)return '';
   // Equal display text can represent different CEC sides. An unchanged field
   // keeps its saved selector; a new ambiguous choice still needs resolution.
-  if(previous&&value===previous.visible){const retained=choiceFor(role,previous.value);if(retained)return retained.value;throw Error('Choose '+role+' from the device list, including its location.');}
+  if(previous&&value===previous.visible){const retained=choiceFor(role,previous.value);if(retained)return retained.value;throw notListed(role);}
   const matches=choices.filter(c=>(c.roles||[]).includes(role)&&(attachment(c)===value||c.value===value));
   if(matches.length===1)return matches[0].value;
   const titles=choices.filter(c=>(c.roles||[]).includes(role)&&c.title===value);
   if(titles.length===1)return titles[0].value;
-  throw Error('Choose '+role+' from the device list, including its location.');
+  throw notListed(role);
+ }
+ // The selectors that an activity's equipment is saved as.
+ function equipment(a){
+  const previous=originalSelections.get(a.activity_id);
+  return Object.fromEntries(roles.map(role=>[role,reference(role,role==='switch'?a.switch?.device:a[role],previous?.[role])]));
  }
  function project(document){
   if(document.version!==1||!Array.isArray(document.device_choices))throw Error('Amity returned an invalid activity document. Reload before continuing.');
@@ -58,7 +65,7 @@ window.amityInterface=(()=>{
  }
  function submit(document){
   return {version:1,request_id:identifier(),expected_config_revision:document.expected_config_revision,expected_presentation_revision:document.expected_presentation_revision,
-   activities:(document.activities||[]).map(a=>{const previous=originalSelections.get(a.activity_id);const row={name:a.name,display:reference('display',a.display,previous?.display),source:reference('source',a.source,previous?.source),audio:reference('audio',a.audio,previous?.audio)};if(a.activity_id)row.activity_id=a.activity_id;if(a.switch)row.switch={device:reference('switch',a.switch.device,previous?.switch),input:a.switch.input};return row;})};
+   activities:(document.activities||[]).map(a=>{let used;try{used=equipment(a);}catch(error){throw Error(a.name+': '+error.message);}const row={name:a.name,display:used.display,source:used.source,audio:used.audio};if(a.activity_id)row.activity_id=a.activity_id;if(a.switch)row.switch={device:used.switch,input:a.switch.input};return row;})};
  }
  function projectStatus(value){
   updateChoices(value);
@@ -573,5 +580,5 @@ window.amityInterface=(()=>{
   update();
  }
  $('addAmity').addEventListener('click',run(()=>add()));
- return {get enabled(){return enabled;},get componentPending(){return componentPending;},project,projectStatus,submission:submit,accept,wait,close,refresh,open:refresh,addComponent,deviceNames:role=>choices.filter(c=>(c.roles||[]).includes(role)).map(c=>attachment(c)),isDeviceChoice:value=>choices.some(c=>attachment(c)===value)};
+ return {get enabled(){return enabled;},get componentPending(){return componentPending;},project,projectStatus,submission:submit,accept,wait,close,refresh,open:refresh,addComponent,deviceNames:role=>choices.filter(c=>(c.roles||[]).includes(role)).map(c=>attachment(c)),checkEquipment:equipment};
 })();

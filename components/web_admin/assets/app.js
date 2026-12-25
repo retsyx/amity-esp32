@@ -217,9 +217,8 @@ function updateActivityState(){
 function validateActivity(a,others){
  if(!a.name)throw Error('Activity name is required.');
  if(others.some(other=>other.name===a.name))throw Error('Activity names must be unique.');
- if(new TextEncoder().encode(a.name).length>63)throw Error('Activity fields must be at most 63 bytes and contain no control characters.');
- for(const value of [a.name,a.display,a.source,a.audio,a.switch?.device])
-  if(value&&(!window.amityInterface?.isDeviceChoice(value)&&(new TextEncoder().encode(value).length>63)||/[\x00-\x1f]/.test(value)))throw Error('Activity fields must be at most 63 bytes and contain no control characters.');
+ if(new TextEncoder().encode(a.name).length>63||/[\x00-\x1f]/.test(a.name))throw Error('Activity fields must be at most 63 bytes and contain no control characters.');
+ window.amityInterface.checkEquipment(a);
  if(a.switch&&(!Number.isInteger(a.switch.input)||a.switch.input<0||a.switch.input>255))throw Error('Switch input must be between 0 and 255.');
 }
 // A recommendation index edits that suggestion in place; Save and start adds it.
@@ -311,7 +310,10 @@ async function startActivity(activity,draft=activity){
 function modalAction(action){return async event=>{
  event.preventDefault();if(activityLocked())return;
  try{dismissError($('activityEditor'));await action();}
- catch(error){if(!error.silent)message(error.message,true);}
+ catch(error){
+  if(!error.silent)message(error.message,true);
+  if(error.role)$('activityFields').querySelector(`[data-device-role=${error.role}]`)?.focus();
+ }
 };}
 $('activityForm').addEventListener('submit',modalAction(()=>{applyActivityDraft();$('activityEditor').close();}));
 $('cancelActivity').addEventListener('click',()=>{if(!activityLocked())$('activityEditor').close();});

@@ -558,6 +558,17 @@ def main():
                 edit();page.locator('#activityFields input').first.fill('Music');page.locator('#activityForm').get_by_role('button',name='OK',exact=True).click()
                 expect(page.locator('#activityEditor #message')).to_have_text('Activity names must be unique.');page.locator('#cancelActivity').click();expect(save).to_be_hidden()
                 passed('duplicate activity names stay in the modal for correction')
+                calls_before,writes_before=len(fixture['activity_calls']),fixture['config_calls']
+                for role in ('display','source','audio','switch'):
+                    field=page.locator(f'#activityFields [data-device-role={role}]');page.evaluate("() => message('')");edit()
+                    for press in (page.locator('#activityForm').get_by_role('button',name='OK',exact=True),page.locator('#editorStart')):
+                        field.fill('Mystery box');expect(notice).to_have_text('');press.click()
+                        expect(page.locator('#activityEditor #message')).to_have_text(f'Choose {role} from the device list, including its location.')
+                        expect(field).to_be_focused();expect(field).to_have_value('Mystery box')
+                        expect(page.locator('.device-options:visible').get_by_role('option',name='Add component…',exact=True)).to_be_visible()
+                    page.locator('#cancelActivity').click();expect(save).to_be_hidden()
+                assert len(fixture['activity_calls'])==calls_before and fixture['config_calls']==writes_before
+                passed('equipment that is not in the list is refused in the modal, with its field ready for another choice')
                 baseline=deepcopy(fixture['config']);before_calls=len(fixture['activity_calls'])
                 fixture['config']['activities'].reverse();starts.first.click()
                 expect(page.locator('#message')).to_contain_text('Activities changed in another session')
@@ -1322,10 +1333,20 @@ def main():
                 page.evaluate('() => refresh()')
                 offline_names = ['New Console', 'Offline Console', 'Offline TV', 'Player']
                 assert device_names() == offline_names, device_names()
+                rename('Offline equipment');expect(save).to_be_visible();discard.click()
+                passed('saved equipment that is not found now stays valid while its activity is edited')
                 edit()
                 page.locator('#activityFields input').nth(2).fill('New Console')
                 page.locator('#activityForm').get_by_role('button', name='OK', exact=True).click()
                 assert device_names() == offline_names
+                rename('Not at fault', 1)
+                fixture['status']['devices'] = []
+                poll()
+                save.click()
+                expect(page.locator('#message')).to_have_text('Games: Choose source from the device list, including its location.')
+                fixture['status']['devices'] = [new_console]
+                poll()
+                passed('a save refused because chosen equipment is gone names the activity')
                 discard.click()
                 assert device_names() == offline_names
                 edit()

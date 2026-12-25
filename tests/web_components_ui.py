@@ -276,7 +276,13 @@ def main():
 
                 page.locator('#addActivity').click()
                 page.locator('#activityFields input').first.fill('Local box')
-                d = add_dialog('OfflineBox')
+                source().fill('OfflineBox')
+                page.locator('#activityForm').get_by_role('button', name='Add', exact=True).click()
+                expect(page.locator('#activityEditor #message')).to_have_text('Choose source from the device list, including its location.')
+                capture('unknown-equipment')
+                page.locator('.device-options:visible').get_by_role('option', name='Add component…', exact=True).click()
+                d = page.locator('#componentEditor')
+                expect(d.locator('#componentOsdName')).to_have_value('OfflineBox')
                 d.get_by_role('button', name='Add', exact=True).click()
                 expect(d).to_be_hidden()
                 page.locator('#activityForm').get_by_role('button', name='Add', exact=True).click()
@@ -288,7 +294,7 @@ def main():
                 page.wait_for_function('() => !polling')
                 assert 'OfflineBox' in options()
                 assert not any(path.endswith('/discover') for path, _ in fixture['posts'])
-                passed('saving an activity with added equipment keeps it on offer after a reload, without a scan or the equipment being found')
+                passed('refused equipment can be added from the same field; saving an activity with added equipment keeps it on offer after a reload, without a scan or the equipment being found')
 
                 page.locator('#addActivity').click()
                 page.locator('#activityFields input').first.fill('Offline activity')
