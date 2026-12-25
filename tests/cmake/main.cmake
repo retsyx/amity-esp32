@@ -61,7 +61,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         wifi-policy-read-fails wifi-policy-set-fails wifi-policy-verify-fails wifi-policy-stays-on wifi-outage
         release-timing
         remote-input-two-remotes remote-input-disconnect remote-input-swipe-other-lost remote-input-swipe-own-lost
-        remote-input-unknown-remote remote-input-steps-during-setup
+        remote-input-new-remote remote-input-unknown-remote remote-input-steps-during-setup
         remote-input-volume-burst remote-input-volume-taps remote-input-volume-reversal remote-input-volume-large-step
         rename-published rename-back rename-alias-fails rename-address-fails rename-https-fails rename-homekit-fails
         rename-old-alias-fails rename-network-fails rename-without-station rename-https-busy rename-https-exhausted

@@ -135,6 +135,7 @@ struct Remote {
     ble_addr_t address{}; // Identity.
     char name[kNameSize] = "";
     int link = -1;
+    int last_link = -1; // The index of its last link, kept for its next one.
     bool waiting = false; // Listed by the pending background connection.
     Unpair unpair = Unpair::None;
     // The error that ended its last link, and that error when the link failed
@@ -290,16 +291,25 @@ void reset_link(int index) {
     links[index] = Link{};
     links[index].profile = new_profile(index);
 }
-uint32_t open_link(int index, uint16_t handle) {
+// `remote` is null for a remote that is being paired.
+uint32_t open_link(int index, uint16_t handle, const Remote *remote) {
     reset_link(index);
     if (!++link_serial) ++link_serial;
     links[index].serial = link_serial;
     links[index].handle = handle;
     links[index].link_up_us = esp_timer_get_time();
+    if (siri_callback && !(remote && remote->last_link == index))
+        siri_callback(uint8_t(index), BLE_REMOTE_SIRI_NEW, nullptr, 0, siri_context);
     return link_serial;
 }
-int open_slot() {
-    for (size_t i = 0; i < kMaxRemotes; ++i) if (!links[i].serial) return int(i);
+// The input code keeps what is held on a remote under its link index. So a
+// paired remote returns to its last one, which no other remote takes. There is
+// one for every remote, as none is being paired beside kMaxRemotes paired ones.
+int open_slot(const Remote *remote) {
+    if (remote && remote->last_link >= 0 && !links[remote->last_link].serial) return remote->last_link;
+    for (size_t i = 0; i < kMaxRemotes; ++i)
+        if (!links[i].serial && std::none_of(remotes.begin(), remotes.end(),
+                                             [&](const Remote &other) { return other.last_link == int(i); })) return int(i);
     return -1;
 }
 bool setup_active() { return state.pairing || state.scanning || state.connecting || pending_scan_seconds; }
@@ -743,13 +753,13 @@ void background_failed(int err) {
 void accept_background_link(uint16_t handle) {
     ble_gap_conn_desc desc{};
     Remote *remote = ble_gap_conn_find(handle, &desc) ? nullptr : find_remote(desc.peer_id_addr);
-    const int index = open_slot();
+    const int index = open_slot(remote);
     // Without a stored key, starting security would pair with whatever device this is.
     if (!remote || remote->unpair != Unpair::None || remote->link >= 0 || index < 0 || !has_key(remote->address)) {
         ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
         return;
     }
-    open_link(index, handle);
+    open_link(index, handle, remote);
     Link &link = links[index];
     link.peer = remote->address;
     link.needs_setup = true;
@@ -786,14 +796,14 @@ int on_gap_event(ble_gap_event *event, void *arg) {
             finish_procedure(BLE_HS_EAPP);
             break;
         }
-        const int index = status ? -1 : open_slot();
+        const int index = status ? -1 : open_slot(nullptr);
         if (!status && index < 0) {
             ble_gap_terminate(handle, BLE_ERR_REM_USER_CONN_TERM);
             finish_procedure(BLE_HS_ENOMEM);
             break;
         }
         if (index >= 0) {
-            open_link(index, handle);
+            open_link(index, handle, nullptr);
             links[index].setup = true;
             links[index].connect_started_us = setup_started_us;
         }
@@ -866,6 +876,7 @@ int on_gap_event(ble_gap_event *event, void *arg) {
             if (remote->last_error && link.ready) count_failure(remote->failures);
             remote->retry_at = esp_timer_get_time() + (remote->last_error ? backoff_us(remote->failures) : 0);
             if (link.profile.battery_percent >= 0) remote->battery_percent = link.profile.battery_percent;
+            remote->last_link = index;
             remote->link = -1;
         }
         if (procedure_pending && procedure_handle == link.handle) finish_procedure(BLE_HS_ENOTCONN);

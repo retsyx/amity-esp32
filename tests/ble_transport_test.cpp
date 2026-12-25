@@ -986,7 +986,7 @@ int main(int argc, char **argv) {
         scenario == "pairing-stale-result-late" || scenario == "pairing-failure-late-keys" || scenario == "pairing-mid-turn" ||
         scenario == "pairing-while-paused" || scenario == "unsaved-bond-alone" ||
         scenario == "earlier-firmware-bond" || scenario == "short-reports" || scenario.rfind("long-reports", 0) == 0;
-    const bool two = scenario == "two-remotes" || scenario == "unpair-one-keeps-other" ||
+    const bool two = scenario == "two-remotes" || scenario == "remote-keeps-index" || scenario == "unpair-one-keeps-other" ||
         scenario == "unpair-first-order" || scenario == "unpair-beside-sleeping" || scenario == "pairing-full" ||
         scenario.rfind("unpair-during-setup", 0) == 0 ||
         scenario == "remote-backoff" || scenario.rfind("key-refused-beside-other", 0) == 0 ||
@@ -1967,6 +1967,58 @@ int main(int argc, char **argv) {
         assert(fake::remote(0).connected && fake::remote(1).waiting && !fake::remote(1).last_error);
         assert(fake::connects.size() == 3 && fake::connects[2].listed.size() == 1);
         assert(fake::same(fake::connects[2].listed[0], fake::devices[1].address));
+    } else if (scenario == "remote-keeps-index") {
+        // The input code keeps a remote's held Siri buttons under its link
+        // index, so a remote returns to its own index in whatever order they
+        // wake. Only the first link of another remote starts without them.
+        using E = std::tuple<uint8_t, uint16_t, bool>;
+        static std::vector<int> fresh; // The index of each announced new remote.
+        siri_callback = [](uint8_t remote, ble_remote_siri_event_t event, const uint8_t *, size_t, void *) {
+            if (event == BLE_REMOTE_SIRI_NEW) fresh.push_back(remote);
+        };
+        fake::record_keys();
+        const auto wake = [](int device) {
+            fake::run_steps(1);
+            fake::complete_connect(0, device);
+            fake::run_steps(1);
+        };
+        const auto index = [](int device) {
+            fake::events.clear();
+            fake::notify(5, {0x01}, device);
+            fake::notify(5, {0x00}, device);
+            assert(fake::events.size() == 2 && fake::events[0] == E(std::get<0>(fake::events[1]), 0, true));
+            return int(std::get<0>(fake::events[0]));
+        };
+        wake(0);
+        wake(1);
+        assert(index(0) == 0 && index(1) == 1 && (fresh == std::vector<int>{0, 1}));
+        for (int round = 0; round < 2; ++round) {
+            fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM), 0);
+            fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM), 1);
+            wake(1);
+            assert(index(1) == 1);
+            wake(0);
+            assert(index(0) == 0 && fresh.size() == 2);
+        }
+        // Unpaired and paired again, the second remote is a new one. It does not
+        // take the index of the first one, which is asleep.
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM), 0);
+        fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM), 1);
+        fake::run_steps(1);
+        assert(fake::unpair(1) == ESP_OK);
+        fake::run_steps(1);
+        fake::complete_connect(BLE_HS_EPREEMPTED);
+        fake::run_steps(1);
+        assert(fake::status().count == 1 && ble_remote_start_pairing(20) == ESP_OK);
+        fake::run_steps(1);
+        fake::complete_connect(BLE_HS_EAPP);
+        fake::run_steps(1);
+        fake::immediate_connect = true;
+        fake::advertise(1);
+        fake::run_steps(1);
+        assert(index(1) == 1 && (fresh == std::vector<int>{0, 1, 1}));
+        wake(0);
+        assert(index(0) == 0 && fresh.size() == 3);
     } else if (scenario == "unpair-one-keeps-other") {
         using E = std::tuple<uint8_t, uint16_t, bool>;
         fake::record_keys();

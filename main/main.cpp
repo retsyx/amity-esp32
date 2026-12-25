@@ -50,7 +50,7 @@
 #include <cstring>
 namespace {
 amity::SystemControl hub;
-enum class InputType { Atomic, SiriButtons, SiriTouch, Reset };
+enum class InputType { Atomic, SiriButtons, SiriTouch, SiriNew, Reset };
 static_assert(BLE_REMOTE_MAX_REMOTES<=ble::RemoteInputController::max_remotes);
 struct Input {
     InputType type=InputType::Atomic;
@@ -165,11 +165,12 @@ void remote_key(uint8_t remote,uint16_t page,uint16_t usage,bool down,void *) {
 void remote_siri(uint8_t remote,ble_remote_siri_event_t event,const uint8_t *data,size_t size,void *) {
     if(!original_interfaces_enabled.load())return;
     Input input{};
+    input.remote=remote;
+    if(event==BLE_REMOTE_SIRI_NEW) {input.type=InputType::SiriNew;enqueue_input(input);return;}
     if(!data||size>sizeof(input.data)) {input_lost.store(true);return;}
     if(event==BLE_REMOTE_SIRI_BUTTONS)input.type=InputType::SiriButtons;
     else if(event==BLE_REMOTE_SIRI_TOUCH)input.type=InputType::SiriTouch;
     else return;
-    input.remote=remote;
     input.timestamp=esp_timer_get_time();
     stamp_activity(input);
     input.size=static_cast<uint8_t>(size);
@@ -468,6 +469,9 @@ void input_task(void *) {
                 break;
             case InputType::SiriTouch:
                 remote.siri.touches(event.data,event.size,stamp);
+                break;
+            case InputType::SiriNew:
+                remote.siri.new_remote();
                 break;
             case InputType::Reset:
                 // One remote's link ended; other remotes' holds and swipes continue.

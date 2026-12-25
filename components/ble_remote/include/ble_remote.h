@@ -22,13 +22,16 @@ extern "C" {
 
 // `remote` identifies the link that produced an event: 0..BLE_REMOTE_MAX_REMOTES-1.
 // It is not the pairing order. A link's index stays fixed while it is up and is
-// reused only after that link's disconnect callback has run.
+// reused only after that link's disconnect callback has run. A paired remote
+// that reconnects gets the index of its last link.
 typedef void (*ble_remote_key_callback_t)(uint8_t remote, uint16_t usage_page, uint16_t usage,
                                         bool pressed, void *context);
 typedef void (*ble_remote_disconnect_callback_t)(uint8_t remote, void *context);
-typedef enum { BLE_REMOTE_SIRI_BUTTONS, BLE_REMOTE_SIRI_TOUCH } ble_remote_siri_event_t;
+typedef enum { BLE_REMOTE_SIRI_BUTTONS, BLE_REMOTE_SIRI_TOUCH, BLE_REMOTE_SIRI_NEW } ble_remote_siri_event_t;
 // Siri reports use Apple's protocol, independently of the Atomic HID decoder.
 // Data is valid only during this callback; copy it before returning.
+// NEW has no data. It comes before the first report of a link whose remote is
+// not the one that last had its index: what that one held down is not held here.
 typedef void (*ble_remote_siri_callback_t)(uint8_t remote, ble_remote_siri_event_t event,
                                          const uint8_t *data, size_t size, void *context);
 typedef struct {

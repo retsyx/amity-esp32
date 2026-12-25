@@ -201,4 +201,11 @@ void SiriInputAdapter::cancel() {
     physical_touches_ = 0;
     reset_touch();
 }
+
+void SiriInputAdapter::new_remote() {
+    buttons_ = 0;
+    physical_touches_ = 0;
+    touch_blocked_ = false;
+    reset_touch();
+}
 } // namespace ble

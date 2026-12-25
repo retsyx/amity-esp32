@@ -2032,6 +2032,27 @@ void remote_input_disconnect() {
     CHECK(amity_fake::logged("Remote input reset (remote=1)") && !amity_fake::logged("Remote input reset (remote=0)"));
 }
 
+// The buttons and the finger that a remote held when its link was lost stay
+// with that remote. Another one that takes its place presses, holds and swipes
+// from its first report.
+void remote_input_new_remote() {
+    run_input_task({
+        [] { siri_buttons(1, 0x002); },
+        [] { remote_disconnect(1, nullptr); },
+        [] { remote_siri(1, BLE_REMOTE_SIRI_NEW, nullptr, 0, nullptr); },
+        [] { siri_buttons(1, 0x002); },
+        [] { siri_buttons(1, 0); },
+        [] { siri_touch(1, 100, 0); },
+        [] { remote_disconnect(1, nullptr); },
+        [] { remote_siri(1, BLE_REMOTE_SIRI_NEW, nullptr, 0, nullptr); },
+        [] { siri_touch(1, 9000, 0); },
+        [] { siri_touch(1, 9100, 310); }, // One step right.
+        [] { siri_touch(1, 30000, 310, 0); },
+    });
+    CHECK((hub_keys == std::vector<std::string>{"hold 65", "release 65", "hold 65", "release 65", "press 4"}));
+    CHECK(!input_lost.load());
+}
+
 // Swipe steps continue when another remote's link is lost, and stop when the
 // link of the remote that swiped is lost.
 void remote_input_swipe_disconnect(uint8_t lost, std::size_t steps) {
@@ -2530,6 +2551,7 @@ int main(int argc, char **argv) {
         {"release-timing", release_timing},
         {"remote-input-two-remotes", remote_input_two_remotes},
         {"remote-input-disconnect", remote_input_disconnect},
+        {"remote-input-new-remote", remote_input_new_remote},
         {"remote-input-swipe-other-lost", remote_input_swipe_other_lost},
         {"remote-input-swipe-own-lost", remote_input_swipe_own_lost},
         {"remote-input-unknown-remote", remote_input_unknown_remote},

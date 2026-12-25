@@ -266,8 +266,8 @@ static void pairs_elsewhere(const ble_addr_t &identity,uint8_t key) {
 static void pairs_with_component(Remote *remote,const ble_addr_t &identity,uint8_t key) {
     const ble_addr_t device=remote?remote->address:address(0x77);
     open_link_to(2,&device,1,on_gap_event,nullptr);
-    const int index=open_slot();
-    open_link(index,2);
+    const int index=open_slot(remote);
+    open_link(index,2,remote);
     if(remote)remote->link=index;
     links[index].setup=state.connecting=!remote;
     pairing_succeeds(2,&identity,key);
@@ -288,8 +288,8 @@ int ble_gap_terminate(uint16_t,uint8_t) {return 0;}
 static void setup_fails(const ble_addr_t &identity) {
     const ble_addr_t device=address(0x77);
     open_link_to(2,&device,1,on_gap_event,nullptr);
-    const int index=open_slot();
-    open_link(index,2);
+    const int index=open_slot(nullptr);
+    open_link(index,2,nullptr);
     links[index].setup=state.connecting=true;
     sent=identity;
     finish_setup(0,ble::SiriGeneration::Unsupported);

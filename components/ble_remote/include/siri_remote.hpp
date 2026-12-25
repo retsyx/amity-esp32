@@ -45,6 +45,8 @@ public:
     void touches(const uint8_t *data, size_t size, InputStamp stamp);
     void activity_changed();
     void cancel();
+    // Another remote takes this one's place; nothing is held on it yet.
+    void new_remote();
 private:
     struct Touch {
         uint16_t timestamp = 0;
