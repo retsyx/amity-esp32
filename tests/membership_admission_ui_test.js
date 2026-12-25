@@ -38,13 +38,14 @@ function fixture(options={}){
   if(path==='updates/cohort')return structuredClone(updates);
   if(path==='membership/scan'&&options.failScan)throw Object.assign(Error(options.failScan),{status:409});
   if(path==='membership/scan'){const activate=()=>{state.scan_id=data.request_id;state.phase=options.scanning?'scanning':'found';return {operation_id:data.request_id,stage:'complete'};};if(options.holdScanStart)return new Promise(resolve=>heldScans.push(()=>resolve(activate())));return activate();}
-  if(path==='membership/admission'){admissionReads++;const copy=structuredClone(state);if(holdStatus)return new Promise(resolve=>held.push(()=>resolve(copy)));return copy;}
+  if(path==='membership/admission'){admissionReads++;if(options.drop){await options.drop;throw Error('Amity could not be reached.');}const copy=structuredClone(state);if(holdStatus)return new Promise(resolve=>held.push(()=>resolve(copy)));return copy;}
   if(path==='membership/cancel'){if(data.scan_id!==state.scan_id)throw Object.assign(Error('This search is no longer active.'),{status:409});state.phase='cancelled';return {stage:'complete'};}
-  if(path==='membership/add'){if(options.failAdd)throw Object.assign(Error('Adding this Amity could not start.'),{status:409});state.phase='connecting';operationId=data.request_id;return {operation_id:operationId,stage:'admitted'};}
+  if(path==='membership/add'){if(options.failAdd&&await options.failAdd)throw Object.assign(Error('Adding this Amity could not start.'),{status:409});state.phase='connecting';operationId=data.request_id;return {operation_id:operationId,stage:'admitted'};}
   if(path==='operations/'+operationId)return {operation_id:operationId,stage:operationStage,status:operationStage,message:state.error};
   throw Error('Unexpected HTTP request '+path);
  };
  const context={window:{},document,crypto:crypto.webcrypto,structuredClone,Response,readResponseJSON:response=>response.json(),token:'fixture-session',console,
+  Date:class extends Date{static now(){return now;}},
   $:id=>walk(document.body).find(node=>node.id===id),message:(value,error)=>messages.push([value,!!error]),request,
   setTimeout:(callback,delay)=>{const id=++nextTimer;timers.set(id,{callback,at:now+delay});return id;},clearTimeout:id=>timers.delete(id),
   run:action=>async event=>{try{await action(event);}catch(error){errors.push(error.message);}},
@@ -58,7 +59,7 @@ function fixture(options={}){
  const input=title=>label(title).children.find(node=>node.tag==='input');
  const button=title=>walk(dialog()).find(node=>node.tag==='button'&&node.textContent===title);
  const tick=async()=>{now+=400;const due=[...timers].filter(([,timer])=>timer.at<=now);for(const [id,timer] of due){timers.delete(id);await timer.callback();}await flush();};
- return {context,document,state,peers,updates,posts,messages,errors,held,dialog,label,input,button,click,fill,tick,clock:()=>now,pollCount:()=>admissionReads,open:async()=>{await click(addButton);return dialog();},setStage:value=>operationStage=value,releaseScanStart:()=>{for(const resolve of heldScans.splice(0))resolve();},releaseStatus:()=>{holdStatus=false;for(const resolve of held.splice(0))resolve();}};
+ return {context,document,state,peers,updates,posts,messages,errors,held,dialog,label,input,button,click,fill,tick,clock:()=>now,sleep:ms=>{now+=ms;},pollCount:()=>admissionReads,open:async()=>{await click(addButton);return dialog();},setStage:value=>operationStage=value,releaseScanStart:()=>{for(const resolve of heldScans.splice(0))resolve();},releaseStatus:()=>{holdStatus=false;for(const resolve of held.splice(0))resolve();}};
 }
 (async()=>{
  const normal=fixture();await normal.open();assert.match(normal.dialog().textContent,/Hold the Reset button on the new Amity for 3 seconds\./);
@@ -78,6 +79,47 @@ function fixture(options={}){
  const lateScan=fixture({holdScanStart:true});await lateScan.open();const lateId=lateScan.posts[0][1].request_id;await lateScan.click(lateScan.button('Cancel'));assert.equal(lateScan.state.scan_id,null);lateScan.releaseScanStart();await flush();assert.equal(lateScan.state.phase,'cancelled');assert.equal(lateScan.posts.filter(([path])=>path.endsWith('/cancel')).length,2);assert.ok(lateScan.posts.filter(([path])=>path.endsWith('/cancel')).every(([,body])=>body.scan_id===lateId));
  const stale=fixture({holdStatus:true});await stale.open();const old=stale.state.scan_id;await stale.click(stale.button('Cancel'));await stale.open();const current=stale.state.scan_id;assert.notEqual(old,current);stale.releaseStatus();await flush();assert.ok(stale.dialog());assert.equal(stale.state.scan_id,current);assert.equal(stale.label('Name').hidden,false);assert.equal(stale.posts.filter(([path])=>path.endsWith('/add')).length,0);
  stale.state.scan_id='f'.repeat(32);await stale.tick();assert.match(stale.messages.at(-1)[0],/search changed/);assert.equal(stale.messages.at(-1)[1],true);assert.equal(stale.button('Add').disabled,true);
+ // The board ends a search that nobody asks about. A page that was away, for example on a locked phone, starts
+ // another one once it is in view, and keeps the name.
+ const scans=f=>f.posts.filter(([path])=>path==='membership/scan').map(([,data])=>data.request_id),stopped={phase:'cancelled',error:'The search stopped.'};
+ for(const refused of ['', 'The search could not start. Close this window and try again.']){
+  const options={},away=fixture(options);await away.open();await away.fill(away.input('Name'),'office');
+  away.document.hidden=true;away.sleep(20000);Object.assign(away.state,stopped);for(let n=0;n<3;n++)await away.tick();
+  assert.equal(scans(away).length,1);assert.deepEqual(away.messages,[]);assert.equal(away.button('Add').disabled,true);
+  away.document.hidden=false;options.failScan=refused;await away.tick();
+  assert.equal(scans(away).length,2);const [first,second]=scans(away);assert.notEqual(first,second);
+  if(refused){
+   assert.deepEqual(away.messages,[[refused,true]]);const reads=away.pollCount();await away.tick();assert.equal(away.pollCount(),reads);assert.equal(scans(away).length,2);assert.equal(away.button('Add').disabled,true);continue;
+  }
+  assert.equal(away.state.scan_id,second);away.state.candidates=[{token:'opaque-two',label:'Amity A1B2'}];await away.tick();
+  assert.equal(away.input('Name').value,'office');await away.click(away.button('Add'));
+  const chosen=away.posts.at(-1);assert.deepEqual([chosen[0],chosen[1].scan_id,chosen[1].candidate_token,chosen[1].name],['membership/add',second,'opaque-two','office']);
+  assert.deepEqual([away.messages,away.errors],[[],[]]);
+ }
+ // The question that was on its way when the phone locked can be lost. It is asked once more.
+ for(const back of [true,false]){
+  let drop;const options={},locked=fixture(options);await locked.open();options.drop=new Promise(resolve=>{drop=resolve;});const asking=locked.tick();await flush();
+  locked.sleep(60000);Object.assign(locked.state,stopped);drop();await asking;assert.deepEqual(locked.messages,[]);
+  if(back)options.drop=null;await locked.tick();
+  if(back){assert.equal(scans(locked).length,2);assert.deepEqual(locked.messages,[]);assert.equal(locked.button('Add').disabled,true);await locked.tick();assert.equal(locked.label('Name').hidden,false);}
+  else{assert.equal(scans(locked).length,1);assert.deepEqual(locked.messages,[['Amity could not be reached.',true]]);}
+ }
+ // Without a pause, a failed question ends the search at once.
+ const broken={},unreachable=fixture(broken);await unreachable.open();broken.drop=Promise.resolve();await unreachable.tick();
+ assert.deepEqual(unreachable.messages,[['Amity could not be reached.',true]]);assert.equal(unreachable.button('Add').disabled,true);
+ // Add was pressed before the page learned that its search had ended.
+ let refuse;const early=fixture({failAdd:new Promise(resolve=>{refuse=resolve;})});await early.open();await early.fill(early.input('Name'),'office');early.sleep(60000);Object.assign(early.state,stopped);
+ const adding=early.click(early.button('Add'));await flush();await early.tick();assert.equal(scans(early).length,1);assert.deepEqual(early.messages,[]);
+ refuse(true);await adding;assert.deepEqual(early.messages,[['Adding this Amity could not start.',true]]);await early.tick();await early.tick();
+ assert.equal(scans(early).length,2);assert.equal(early.button('Add').disabled,false);assert.equal(early.input('Name').value,'office');
+ // A window that was closed meanwhile leaves no search behind.
+ const closing=fixture({holdScanStart:true});await closing.open();closing.releaseScanStart();await flush();closing.sleep(60000);Object.assign(closing.state,stopped);const searching=closing.tick();await flush();
+ assert.equal(scans(closing).length,2);await closing.click(closing.button('Cancel'));closing.releaseScanStart();await searching;
+ assert.equal(closing.state.phase,'cancelled');assert.equal(closing.posts.at(-1)[0],'membership/cancel');assert.equal(closing.posts.at(-1)[1].scan_id,scans(closing)[1]);
+ // A search that something else ended, without a pause between the questions, is not started again.
+ const ended=fixture();await ended.open();Object.assign(ended.state,stopped);await ended.tick();
+ assert.deepEqual(ended.messages,[['The search stopped.',true]]);assert.equal(ended.button('Add').disabled,true);const endedReads=ended.pollCount();ended.sleep(60000);await ended.tick();
+ assert.equal(ended.pollCount(),endedReads);assert.equal(scans(ended).length,1);await ended.click(ended.button('Cancel'));assert.equal(ended.messages.length,1);assert.deepEqual(ended.errors,[]);
  const unknown=fixture();await unknown.open();await unknown.fill(unknown.input('Name'),'office');await unknown.click(unknown.button('Add'));unknown.state.scan_id='e'.repeat(32);unknown.setStage('unknown');await unknown.tick();assert.match(unknown.messages.at(-1)[0],/Check the Amity devices list/);assert.equal(unknown.messages.at(-1)[1],true);assert.equal(unknown.button('Add').disabled,true);assert.equal(unknown.posts.filter(([path])=>path.endsWith('/add')).length,1);
  for(const error of ['The new Amity reported that its setup security check failed. Restart it and try again.','This Amity failed its setup security check. Restart it and try again.'])for(const stage of ['admitted','failed']){
   const security=fixture();await security.open();await security.fill(security.input('Name'),'office');await security.click(security.button('Add'));

@@ -27,7 +27,7 @@ constexpr int pdPASS=1,MALLOC_CAP_SPIRAM=1,MALLOC_CAP_8BIT=2;
 std::mutex lock,persistence_lock;
 Group group;Identity identity;RuntimeStatus status;RuntimeRadioHooks radio;RuntimeNetworkHooks network;HostnameRegistry hostnames;
 struct InviteRequest {model::MessageId scan_id;};
-struct Admission {RuntimeAdmissionStatus view;uint64_t generation=0,deadline=0;std::string selected_token,hostname;bool submitted=false,stored=false;} admission;
+struct Admission {RuntimeAdmissionStatus view;uint64_t generation=0,deadline=0;uint64_t asked_at=0;std::string selected_token,hostname;bool submitted=false,stored=false;} admission;
 std::atomic_bool invitation_running{false},invitation_cancelled{false};
 struct Active {model::OctopusId peer;bool cancelled=false,ready=false,credential_current=true;std::mutex mutex;struct{bool ready=false;std::string hostname;}status;};
 std::vector<std::shared_ptr<Active>> links;

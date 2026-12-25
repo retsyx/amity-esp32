@@ -173,6 +173,11 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/lost_remote.py` (`--test lost_remote`): a paired remote comes
   back without its key and must control nothing until it is unpaired and paired
   again; see [A remote that lost its pairing](#a-remote-that-lost-its-pairing).
+- `functional_tests/abandoned_search.py` (`--test abandoned_search`): presses Add
+  on the main and never asks about the search again, as when its page is closed.
+  Twenty seconds later a sleeping remote must reconnect, a second one must pair, and
+  both must control the source. A new search must start, and must go on while a page
+  asks about it only once a second. No other Amity is needed.
 - `functional_tests/matter.py` (`--test matter`): selects published activity
   inputs, checks keypad, playback, volume, mute and standby commands on local
   and member CEC wires, and verifies unsupported keys and an invalid input
@@ -1739,6 +1744,7 @@ on the new board, or twice on the old one,
 `--test ble_keyboard` for six real BLE keyboard cases (requires an unpaired main),
 `--test held_button` for home app presses of a key that a remote holds (requires an unpaired main),
 `--test lost_remote` for paired remotes that come back without their key (needs both Bluetooth adapters),
+`--test abandoned_search` for remotes and a new Add after a search lost its page (needs both Bluetooth adapters),
 `--test matter` for Matter accessory controls with local and member equipment,
 `--test matter_playback` for the Matter playback state after an activity change and after turning off,
 `--test matter_setup_after_add` for opening Matter pairing again after a cancelled Add (needs a free Bluetooth adapter),

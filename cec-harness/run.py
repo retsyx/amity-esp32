@@ -27,6 +27,7 @@ from functional_tests.ble_keyboard import (test_ble_keyboard_lifecycle, test_ble
 from functional_tests.held_button import test_held_button_local, test_held_button_remote
 from functional_tests.lost_remote import (test_remote_forgot_pairing, test_remote_imitated,
                                           test_two_remotes_one_forgot_pairing)
+from functional_tests.abandoned_search import test_abandoned_search
 from functional_tests.matter import test_matter_accessory_local, test_matter_accessory_remote
 from functional_tests.matter_pairing import (test_matter_pairing_remote_asleep, test_matter_pairing_one_remote_asleep,
                                              test_matter_pairing_unpair_remote, test_matter_pairing_silent_device,
@@ -127,6 +128,7 @@ if __name__ == "__main__":
                            "held_button": (test_held_button_local, test_held_button_remote),
                            "lost_remote": (test_remote_forgot_pairing, test_remote_imitated,
                                            test_two_remotes_one_forgot_pairing),
+                           "abandoned_search": test_abandoned_search,
                            # Last: it replaces the bench's own Matter pairing.
                            "matter_pairing": (test_matter_pairing_remote_asleep, test_matter_pairing_one_remote_asleep,
                                               test_matter_pairing_unpair_remote, test_matter_pairing_silent_device,

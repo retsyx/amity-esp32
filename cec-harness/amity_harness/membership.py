@@ -30,34 +30,58 @@ class MembershipCleanupError(RuntimeError):
     pass
 
 
+def _start_search(main):
+    scan_id = uuid4().hex
+    main.wait_operation(main.request("/api/membership/scan", {"request_id": scan_id}))
+    event("membership.search.started", dut=main.name, scan_id=scan_id)
+    return scan_id
+
+
+def _cancel_search(main, scan_id):
+    main.wait_operation(main.request("/api/membership/cancel",
+                                     {"request_id": uuid4().hex, "scan_id": scan_id}))
+    event("membership.search.cancelled", dut=main.name, scan_id=scan_id)
+
+
+@contextmanager
+def abandoned_search(main):
+    """Press Add on the main and lose the page: nobody asks about the search again, and nobody cancels it.
+
+    Leaving cancels a search that is still running, so that it does not disturb the next test.
+    """
+    scan_id = _start_search(main)
+    try:
+        yield
+    finally:
+        # The main refuses this once another search has taken its place.
+        with suppress(Exception):
+            _cancel_search(main, scan_id)
+
+
 @contextmanager
 def searching_for_amity(main):
-    """Press Add on the main and add nothing; leaving closes the dialog, which cancels the search."""
-    scan_id = uuid4().hex
+    """Press Add on the main and add nothing; leaving closes the dialog, which cancels the search.
+
+    Yields the dialog's own question: whether the main is still searching.
+    """
+    scan_id = _start_search(main)
 
     def assert_searching():
         state = main.request("/api/membership/admission")
         if state.get("scan_id") != scan_id or state.get("phase") not in {"scanning", "found"}:
             raise AssertionError("The main did not keep searching for a new Amity")
 
-    def cancel():
-        main.wait_operation(main.request("/api/membership/cancel",
-                                         {"request_id": uuid4().hex, "scan_id": scan_id}))
-        event("membership.search.cancelled", dut=main.name, scan_id=scan_id)
-
-    main.wait_operation(main.request("/api/membership/scan", {"request_id": scan_id}))
-    event("membership.search.started", dut=main.name, scan_id=scan_id)
     try:
-        yield
+        yield assert_searching
         assert_searching()
     except BaseException as error:
         try:
-            cancel()
+            _cancel_search(main, scan_id)
         except Exception as cleanup_error:
-            # An abandoned search ends by itself after three minutes.
+            # A search that nobody asks about ends by itself.
             error.add_note("The search for a new Amity was not cancelled: " + type(cleanup_error).__name__)
         raise
-    cancel()
+    _cancel_search(main, scan_id)
 
 
 class AddedAmity:

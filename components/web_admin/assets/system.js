@@ -361,13 +361,13 @@ window.amityInterface=(()=>{
  // same Amity can be added again after a factory reset. It keeps its entry.
  function add(options={}){
   const old=options.replacing?boardName(options.replacing):'',known=old&&old!=='Name unavailable';
-  const d=dialog('Add Amity'),scanId=identifier(),name=field('Name'),status=text('Searching for Amity devices…'),progress=text('');
+  const d=dialog('Add Amity'),name=field('Name'),status=text('Searching for Amity devices…'),progress=text('');
   const selection=document.createElement('label'),select=document.createElement('select'),found=text('');selection.textContent='Amity device';selection.append(select);selection.hidden=true;
   name.input.required=true;name.input.maxLength=32;name.input.pattern='[A-Za-z0-9]((?:[A-Za-z0-9]|-){0,30}[A-Za-z0-9])?';name.input.title='Use 1–32 letters, digits or hyphens, beginning and ending with a letter or digit.';name.input.autocomplete='off';name.input.spellcheck=false;
   name.label.hidden=true;found.hidden=true;progress.hidden=true;
   if(options.note)d.append(text(options.note));
   d.append(text(`Hold the Reset button on the ${options.replacing?'Amity you are adding':'new Amity'} for 3 seconds. Keep it powered on and nearby.`),status,progress,found,selection,name.label);
-  let closed=false,timer=null,polling=false,candidates=[],selected='',adding=false,admitted=false,finished=false,ended=false,operationId=null,phase='scanning',updating=false,unfinished='';
+  let scanId='',asked=0,away=false,lost=false,closed=false,timer=null,polling=false,candidates=[],selected='',adding=false,admitted=false,finished=false,ended=false,operationId=null,phase='scanning',updating=false,unfinished='';
   const live=()=>!closed&&openDialog===d&&d.isConnected;
   const again=()=>!!candidates.find(candidate=>candidate.token===selected)?.previous;
   const candidateLabel=candidate=>candidate.previous&&known?`${old} (${candidate.label})`:candidate.label;
@@ -390,15 +390,20 @@ window.amityInterface=(()=>{
    try{await mutation('membership/cancel',{scan_id:scanId});}
    catch(error){try{const state=await request('membership/admission');if(state.scan_id===scanId&&['connecting','finishing'].includes(state.phase))message('Adding Amity is still finishing. Check the Amity devices list shortly.');else if(state.scan_id===scanId&&state.phase==='complete')message('Amity was added. Check the Amity devices list.');}catch(ignored){}}
   };
+  const search=async()=>{
+   scanId=identifier();asked=Date.now();away=false;
+   await request('membership/scan',{request_id:scanId,...(options.replacing?{previous_octopus_id:options.replacing.octopus_id}:{})});
+   if(!live())await cancelSearch();
+  };
   d.addEventListener('close',()=>{
    closed=true;if(timer!==null)clearTimeout(timer);
    if(!finished&&!admitted)void cancelSearch();
    else if(admitted&&!finished&&!ended)message(unfinished||'Adding Amity continues. Check the Amity devices list shortly.');
   });
   async function poll(){
-   if(!live()||polling||ended)return;polling=true;
+   if(!live()||polling||ended)return;polling=true;const previous=asked;asked=Date.now();let answered=false;
    try{
-    const state=await request('membership/admission');if(!live())return;
+    const state=await request('membership/admission');if(!live())return;answered=true;lost=false;
     if(operationId){
      const operation=await request('operations/'+operationId);if(!live())return;
      if(['failed','rejected','cancelled','unknown'].includes(operation.stage)){ended=true;adding=false;fail(operation.message||'The result could not be confirmed. Check the Amity devices list before trying again.');controls();return;}
@@ -410,6 +415,9 @@ window.amityInterface=(()=>{
     if(state.scan_id!==scanId){ended=true;fail('The search changed. Check the Amity devices list before trying again.');controls();return;}
     phase=state.phase;
     showCandidates(state);
+    // The search ends while nobody asks about it, for example while a phone is
+    // locked. Once this page is in view again, it starts another one.
+    if(state.phase==='cancelled'&&!admitted&&(away||=Date.now()-previous>5000)){controls();if(!adding&&!document.hidden)await search();return;}
     if(['failed','cancelled'].includes(state.phase)){ended=true;adding=false;fail(state.error||'The search ended. Close this window and try again.');controls();return;}
     // The device list also shows the update, so this window can be closed.
     const update=state.phase==='finishing'&&state.candidate_id?updateStatus(state.candidate_id):'';if(update)updating=true;
@@ -419,7 +427,11 @@ window.amityInterface=(()=>{
     setText(status,unfinished||(state.phase==='found'?(again()?`This is ${known?old:'the same Amity'}. It keeps its ${known?'name, ':''}equipment and activities.`:candidates.length>1?'Choose the Amity you want to add, then give it a name.':candidates.length===1?'Give this Amity a name.':'No Amity was found. Close this window and try again.'):state.phase==='connecting'?'Connecting to Amity…':state.phase==='finishing'||state.phase==='complete'?'Finishing setup…':'Searching for Amity devices…'));
 
     controls();
-   }catch(error){if(live()){ended=true;fail(error.message||'The search status is unavailable. Close this window and try again.');controls();}}
+   }catch(error){
+    // A phone that locks can drop the question on its way. Ask once more.
+    if(!answered&&!lost&&!admitted&&!error.status&&Date.now()-previous>5000){lost=true;return;}
+    if(live()){ended=true;fail(error.message||'The search status is unavailable. Close this window and try again.');controls();}
+   }
    finally{polling=false;if(live()&&!ended)timer=setTimeout(poll,400);}
   }
   select.addEventListener('change',()=>{selected=select.value;controls();if(selected&&!name.label.hidden)name.input.focus();});
@@ -434,7 +446,7 @@ window.amityInterface=(()=>{
   });
   const closeButton=button('Cancel',()=>d.close()),actions=document.createElement('div');start.className='primary';closeButton.className='quiet';
   actions.className='actions';actions.append(closeButton,start);d.className='add-amity';d.append(actions);controls();
-  void (async()=>{try{await request('membership/scan',{request_id:scanId,...(options.replacing?{previous_octopus_id:options.replacing.octopus_id}:{})});if(live())await poll();else await cancelSearch();}catch(error){if(live()){ended=true;fail(error.message);controls();}}})();
+  void (async()=>{try{await search();await poll();}catch(error){if(live()){ended=true;fail(error.message);controls();}}})();
  }
  const sideName=side=>side==='back'?'Source':'Display';
  const portName=port=>`Adapter ${port.tentacle_id+1} · ${sideName(port.side)}`;

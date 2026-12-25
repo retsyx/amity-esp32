@@ -29,7 +29,7 @@ function fixture(options={}){
  const a={octopus_id:member,tentacle_id:0,side:'front',osd_name:'Display'},b={octopus_id:main,tentacle_id:0,side:'back',osd_name:'Local player'};
  const document={createElement(tag){return new Element(tag,this);}};document.body=new Element('body',document);
  const add=document.createElement('button');add.id='addAmity';const management=document.createElement('div');management.id='managedAmityList';document.body.append(add,management);
- const posts=[],errors=[],reads=[],timers=[],messages=[];let refreshed=0;
+ const posts=[],errors=[],reads=[],timers=[],messages=[];let refreshed=0,slept=0;
  const configuration={consortium_id:'d'.repeat(32),controller_octopus_id:main,config_revision:'7',presentation_revision:'3',
   octopuses:[{octopus_id:main,supported_tentacles:1},{octopus_id:member,supported_tentacles:4}],
   activities:['display','source','audio','switch_device'].map((role,index)=>({activity_id:String(index+4).repeat(32),label:'Uses '+role,[role]:a}))};
@@ -90,6 +90,7 @@ function fixture(options={}){
   throw Error('Unexpected request '+path);
  };
  const context={window:{},document,crypto:crypto.webcrypto,structuredClone,Response,readResponseJSON:response=>response.json(),token:'fixture-session',console,
+  Date:class extends Date{static now(){return super.now()+slept;}},
   $:id=>walk(document.body).find(node=>node.id===id),request,message:(...args)=>messages.push(args),dismissError(){},
   refreshActivityConfiguration:async()=>{refreshed++;if(options.refreshError)throw Error('Connection interrupted');return true;},
   reportError:error=>messages.push([error.message,true]),
@@ -102,7 +103,7 @@ function fixture(options={}){
  const dialog=()=>walk(document.body).find(node=>node.tag==='dialog'&&node.open);
  const button=(title,root=dialog())=>walk(root).find(node=>node.tag==='button'&&node.textContent===title);
  const open=async()=>{context.window.amityInterface.project({version:1,device_choices:[],activities:[]});await context.window.amityInterface.refresh();await click(button('Remove',management.children[1]));return dialog();};
- return {main,member,other,a,b,previous,soundbar,strip,configuration,system,posts,reads,errors,messages,dialog,button,click,open,management,context,get refreshed(){return refreshed;},tick:async()=>{for(const callback of timers.splice(0))callback();await flush();}};
+ return {main,member,other,a,b,previous,soundbar,strip,configuration,system,posts,reads,errors,messages,dialog,button,click,open,management,context,admission,sleep:ms=>{slept+=ms;},get refreshed(){return refreshed;},tick:async()=>{for(const callback of timers.splice(0))callback();await flush();}};
 }
 (async()=>{
  const cancelled=fixture();await cancelled.open();const wording=cancelled.dialog().textContent;
@@ -156,6 +157,11 @@ function fixture(options={}){
   await again.tick();assert.equal(again.dialog(),undefined);assert.deepEqual(again.messages.at(-1),['amity-member was added again. Its equipment and activities are unchanged. If you had set adapter addresses for it, enter them again in its settings.']);
   assert.deepEqual(again.configuration,before);assert.deepEqual(again.errors,[]);
  }
+ // A page that was away starts its search again, for the same Amity.
+ const away=fixture({nearby:[mine]});await away.open();await away.click(away.button('Cancel'));await away.click(away.button('Replace',away.management.children[1]));
+ away.sleep(60000);away.admission.phase='cancelled';await away.tick();await away.tick();
+ const searches=away.posts.filter(([path])=>path==='membership/scan');assert.deepEqual(searches.map(([,data])=>data.previous_octopus_id),[away.member,away.member]);assert.notEqual(searches[0][1].request_id,searches[1][1].request_id);
+ assert.match(away.dialog().textContent,/This is amity-member\. It keeps its name, equipment and activities\./);assert.deepEqual([away.messages,away.errors],[[],[]]);
  // A full system has no room for a new Amity, so Replace does not ask to connect one.
  for(const replacement of [false,true]){
   const crowded=fixture({replacement,nearby:[mine]});crowded.system.capabilities={supported_octopuses:replacement?3:2};

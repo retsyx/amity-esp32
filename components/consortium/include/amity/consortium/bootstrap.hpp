@@ -23,6 +23,9 @@ private:
     bool connected_=false,processing_=false;
 };
 inline constexpr uint64_t enrollment_window_ms=180000;
+// An open page asks about its search every 0.4 s. A browser slows the timers of
+// a page in the background, usually to one per second.
+inline constexpr uint64_t unwatched_search_ms=10000;
 // A new Amity usually joins over the LAN, restarts and connects well within this.
 inline constexpr uint64_t finishing_window_ms=60000;
 } // namespace amity::consortium

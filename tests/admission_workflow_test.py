@@ -270,7 +270,39 @@ void another_amity_does_not_take_the_entry(){
     assert(runtime_admission_status().phase=="failed"&&runtime_admission_status().error.find("choose Replace for bedroom")!=std::string::npos&&untouched());
     std::cout<<"PASS only the Amity that Replace was opened for keeps its entry\n";
 }
+// A closed tab, a crashed browser and a lost session cannot cancel their search.
+// An open page asks about it every 0.4 s, and once a second in the background.
+void unwatched_search_ends(){
+    const auto scan=ident<model::MessageId>(1),next=ident<model::MessageId>(2);
+    const auto page=[](uint64_t every,uint64_t closed){
+        during_wait=[every,closed,asked=clock_ms]()mutable{
+            if(clock_ms<closed&&clock_ms-asked>=every){asked=clock_ms;runtime_admission_status();}
+            end_unwatched_search();
+        };
+    };
+    for(bool found:{true,false}){
+        reset();discover_ok=found;discoveries=found?1:0;
+        assert(runtime_scan_admission(scan)==ESP_OK&&runtime_scan_admission(next)==ESP_ERR_INVALID_STATE);
+        page(400,found?5000:0);run();
+        const auto ended=runtime_admission_status();
+        assert(ended.scan_id==scan&&ended.phase=="cancelled"&&ended.error.find("in the background")!=std::string::npos);
+        assert(clock_ms<21000&&releases==1&&!connections&&!saves&&!wifi_exports);
+        // Both the radio and the next search are free again.
+        assert(runtime_scan_admission(next)==ESP_OK&&runtime_admission_status().phase=="scanning"&&runtime_admission_status().error.empty());
+    }
+    for(uint64_t every:{400,1000,5000}){
+        reset();discoveries=1;assert(runtime_scan_admission(scan)==ESP_OK);page(every,UINT64_MAX);run();
+        assert(clock_ms>=enrollment_window_ms&&admission.view.phase=="failed"&&admission.view.error.find("before setup expired")!=std::string::npos);
+    }
+    // Nobody has to watch an Amity that was chosen.
+    reset();assert(runtime_scan_admission(scan)==ESP_OK);during_wait=select;
+    during_connect=during_wifi=[]{clock_ms+=60000;end_unwatched_search();};run();
+    clock_ms+=60000;end_unwatched_search();
+    assert(!invitation_cancelled&&saves==1&&group.join_id&&admission.view.phase=="finishing");
+    std::cout<<"PASS a search that no page follows returns the radio within seconds; a page in the background keeps its search, and a chosen Amity needs no page\n";
+}
 int run_tests(){
+    unwatched_search_ends();
     listed_amity_is_explained();
     same_amity_keeps_its_entry();
     failed_renewal_can_be_repeated();
@@ -338,7 +370,7 @@ int main(){return amity::consortium::run_tests();}
 
 def main():
     source = (ROOT / 'components/consortium/runtime.cpp').read_text()
-    names = ['std::string proposal_json(', 'bool joins_again(', 'bool join_blocks(', 'std::string unfinished_addition(', 'std::string runtime_unfinished_addition(', 'void admission_failed(', 'void publish_candidates(', 'void invite_worker_work(', 'RuntimeAdmissionStatus runtime_admission_status(',
+    names = ['std::string proposal_json(', 'bool joins_again(', 'bool join_blocks(', 'std::string unfinished_addition(', 'std::string runtime_unfinished_addition(', 'void end_unwatched_search(', 'void admission_failed(', 'void publish_candidates(', 'void invite_worker_work(', 'RuntimeAdmissionStatus runtime_admission_status(',
              'esp_err_t runtime_scan_admission(', 'esp_err_t runtime_cancel_admission(', 'esp_err_t runtime_add_octopus(']
     actual = function((ROOT / 'components/consortium/settings_runtime.inc').read_text(), 'bool settings_hostname_pending(') + ''.join(function(source, name) for name in names)
     with tempfile.TemporaryDirectory(prefix='amity-admission-workflow-') as directory:

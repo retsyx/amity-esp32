@@ -72,7 +72,7 @@ esp_err_t read_record(const char* space,const char* key,std::string& value,size_
 esp_err_t recovery_required(model::OctopusId,esp_err_t result,const char*){++recoveries;status.initialized=true;status.credential_ready=false;status.authority_ready=false;status.coordinator=false;status.member=true;status.phase="recovery_required";return result;}
 int xTaskCreateWithCaps(void(*)(void*),const char*,unsigned,void*,unsigned,void*,unsigned){++created_tasks;return pdPASS;}
 uint64_t clock_ms=0,netif_exists_at=0,netif_up_at=0,ip_ready_at=0,ip_query_success_at=0;
-unsigned early_connects=0,enrollment_closes=0;
+unsigned early_connects=0,enrollment_closes=0,watch_checks=0;
 std::vector<uint64_t> discovery_times;std::function<void()> on_loop_delay;
 struct esp_netif_t{} local_station;
 struct esp_netif_ip_info_t{struct{uint32_t addr=0;}ip;};
@@ -89,6 +89,7 @@ bool gatt_candidate_transport_idle(){return clock_ms>=transport_idle_at;}
 bool gatt_quiescent(){return true;}
 void reap_closed_links(){links.erase(std::remove_if(links.begin(),links.end(),[](const auto& active){return active->cancelled;}),links.end());}
 void runtime_close_enrollment(){++enrollment_closes;candidate_deadline=candidate_generation=0;}
+void end_unwatched_search(){++watch_checks;}
 unsigned discoveries=0,connect_failures=0,setup_failures=0,launch_failures=0,launches=0;bool retain_launched=false;
 std::vector<std::string> attempts;
 std::vector<uint64_t> attempt_times;
@@ -162,7 +163,7 @@ SUITE = r'''
 void reset(){
     initialized=false;status={};identity={};group={};seed={};hostnames={};singleton={};boot={};configuration=0;candidate_passive=false;
     created_tasks=recoveries=group_reads=identity_loads=0;identity_ok=psa_ok=group_ok=true;records.clear();fail_read.clear();platform::recorded_setup_timings.clear();
-    clock_limit=30000;clock_ms=transport_idle_at=netif_exists_at=netif_up_at=ip_ready_at=ip_query_success_at=0;early_connects=enrollment_closes=0;discovery_times.clear();on_loop_delay={};delays.clear();discoveries=connect_failures=setup_failures=launch_failures=launches=0;retain_launched=false;attempts.clear();unreachable.clear();warnings.clear();saved_hosts.clear();registered.clear();heard.clear();mdns_running=false;mdns_starts=0;mdns_start_error=mdns_query_error=ESP_OK;attempt_times.clear();links.clear();candidate_deadline=candidate_generation=pending_radio_release=0;radio={};candidate_network_staged=false;network={};
+    clock_limit=30000;clock_ms=transport_idle_at=netif_exists_at=netif_up_at=ip_ready_at=ip_query_success_at=0;early_connects=enrollment_closes=watch_checks=0;discovery_times.clear();on_loop_delay={};delays.clear();discoveries=connect_failures=setup_failures=launch_failures=launches=0;retain_launched=false;attempts.clear();unreachable.clear();warnings.clear();saved_hosts.clear();registered.clear();heard.clear();mdns_running=false;mdns_starts=0;mdns_start_error=mdns_query_error=ESP_OK;attempt_times.clear();links.clear();candidate_deadline=candidate_generation=pending_radio_release=0;radio={};candidate_network_staged=false;network={};
 }
 void seed_role(Group::Role role){
  seed.role=role;if(role==Group::unclaimed)return;
@@ -266,7 +267,7 @@ void local_ipv4_tests(){
   unsigned released=0;pending_radio_release=7;radio.release=[&](uint64_t generation){check(generation==7,"wrong radio release while no address");++released;};candidate_generation=8;candidate_deadline=150;
   on_loop_delay=[&]{if(clock_ms>=500)throw Stopped{};};
   try{network_loop(nullptr);}catch(const Stopped&){}
-  check(clock_ms==500&&attempts.empty()&&discoveries==0&&released==1&&enrollment_closes==1,"absent IP blocked bookkeeping or generated TCP/mDNS work");
+  check(clock_ms==500&&attempts.empty()&&discoveries==0&&released==1&&enrollment_closes==1&&watch_checks==delays.size(),"absent IP blocked bookkeeping or generated TCP/mDNS work");
   check(links.size()==(connected?1u:0u)&&platform::recorded_setup_timings.empty(),"address wait changed existing connection or produced periodic logs");
  }
 }

@@ -183,6 +183,7 @@ struct InviteRequest {model::MessageId scan_id;};
 struct Admission {
     RuntimeAdmissionStatus view;
     uint64_t generation=0,deadline=0;
+    uint64_t asked_at=0; // When a page last asked about the search.
     std::string selected_token,hostname;
     bool submitted=false,stored=false; // stored: this Add has saved its join.
 } admission;
@@ -1202,6 +1203,15 @@ std::vector<std::string> discover_group_hints(const Group &current,esp_err_t &re
     return hints;
 }
 void defer_radio_release(uint64_t generation){if(!generation)return;std::lock_guard<std::mutex> guard(lock);pending_radio_release=generation;}
+// A closed page or a lost session cannot cancel its search, which would keep the
+// radio from remotes and from the next search until the setup window expired.
+void end_unwatched_search(){
+    {std::lock_guard<std::mutex> guard(lock);
+        if((admission.view.phase!="scanning"&&admission.view.phase!="found")||now_ms()-admission.asked_at<unwatched_search_ms)return;
+        invitation_cancelled=true;admission.view.phase="cancelled";admission.view.error="The search stopped because this page was in the background. Close this window and try again.";
+    }
+    gatt_client_disconnect();
+}
 bool local_ipv4_ready(){
     auto* station=esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");esp_netif_ip_info_t address{};
     return station&&esp_netif_is_netif_up(station)&&esp_netif_get_ip_info(station,&address)==ESP_OK&&address.ip.addr;
@@ -1248,6 +1258,7 @@ void network_loop(void*){
         }
         uint64_t generation=0;{std::lock_guard<std::mutex> guard(lock);if(candidate_deadline&&now_ms()>=candidate_deadline)generation=candidate_generation;}
         if(generation)runtime_close_enrollment();
+        end_unwatched_search();
         // A network that setup joined but did not keep ends with its setup
         // connection. If the driver refuses, the next pass tries again.
         if(gatt_candidate_transport_idle()){RuntimeNetworkHooks hooks;bool abandoned=false;{std::lock_guard<std::mutex> guard(lock);abandoned=candidate_network_staged;hooks=network;}if(abandoned&&hooks.rollback()==ESP_OK){std::lock_guard<std::mutex> guard(lock);candidate_network_staged=false;}}
@@ -1378,7 +1389,8 @@ void invite_worker_work(void *arg){
         {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id!=scan)return;if(admission.submitted){token=admission.selected_token;hostname=admission.hostname;submitted=true;break;}if(invitation_cancelled)break;publish_candidates(std::move(candidates));}
         vTaskDelay(pdMS_TO_TICKS(100));
     }
-    if(!submitted){admission_failed(scan,invitation_cancelled?"Adding this Amity was cancelled.":"No Amity was added before setup expired. Open Add Amity and try again.");return;}
+    // Whoever ended the search has already said why.
+    if(!submitted){if(!invitation_cancelled)admission_failed(scan,"No Amity was added before setup expired. Open Add Amity and try again.");return;}
     const auto selected=timing.begin("worker_selected");timing.finish(selected,true);timing.begin("selected_total");
     if(!current()){
         admission_failed(scan,invitation_cancelled?"Adding this Amity was cancelled.":"No Amity was added before setup expired. Open Add Amity and try again.");return;
@@ -1590,6 +1602,7 @@ bool runtime_cancel_radio_workflows(){
 }
 RuntimeAdmissionStatus runtime_admission_status(){
     std::lock_guard<std::mutex> guard(lock);
+    admission.asked_at=now_ms();
     if(admission.view.phase=="finishing"&&admission.view.candidate_id){
         for(const auto& link:links)if(link->peer==admission.view.candidate_id&&!link->cancelled&&link->ready&&current_peer_credential(*link,group)){
             std::lock_guard<std::mutex> snapshot(link->mutex);
@@ -1622,7 +1635,7 @@ esp_err_t runtime_scan_admission(model::MessageId scan,model::OctopusId previous
     // an Amity that is already in it.
     if(!previous&&group.peers.size()>=maximum_roster_peers)return ESP_ERR_INVALID_SIZE;
     if(invitation_running.exchange(true))return ESP_ERR_INVALID_STATE;
-    admission={};admission.view.scan_id=scan;admission.view.previous_id=previous;admission.view.phase="scanning";
+    admission={};admission.view.scan_id=scan;admission.view.previous_id=previous;admission.view.phase="scanning";admission.asked_at=now_ms();
     invitation_cancelled=false;status.last_error.clear();
     auto* request=new InviteRequest{scan};
     if(xTaskCreateWithCaps(invite_worker,"group_join",16384,request,2,nullptr,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS){delete request;invitation_running=false;admission.view.phase="failed";admission.view.error="Setup could not start.";return ESP_ERR_NO_MEM;}
