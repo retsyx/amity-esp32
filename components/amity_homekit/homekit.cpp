@@ -78,23 +78,37 @@ void update_string(hap_char_t *hc,const std::string &value){
 }
 // A name given in a home app follows the rules of one entered on the web page.
 bool valid_name(const char *name){return name&&*name&&strlen(name)<=63&&config_store::valid_label(name);}
-// Input names and visibility live only in the saved configuration, which Matter
-// and backups share. A Home app edit is saved like any other configuration change.
-esp_err_t save_input(unsigned slot,const char *name,int hidden){
-    const auto configuration=hub->active_configuration();
-    if(!configuration)return ESP_ERR_INVALID_STATE;
-    auto candidate=*configuration;
+esp_err_t edit_input(config_store::Configuration &candidate,unsigned slot,const char *name,int hidden){
     const auto *activity=config_store::activity_for_slot(candidate,slot);
     const auto entry=std::find_if(candidate.external_slots.begin(),candidate.external_slots.end(),[&](const auto &value){return value.slot==slot;});
     if(!activity||entry==candidate.external_slots.end())return ESP_ERR_INVALID_ARG;
     // An alias equal to the activity name is not kept, so a later activity rename still shows.
     if(name)entry->alias=activity->label==name?std::string{}:std::string(name);
     if(hidden>=0)entry->hidden=hidden!=0;
-    const auto &previous=configuration->external_slots[entry-candidate.external_slots.begin()];
-    if(entry->alias==previous.alias&&entry->hidden==previous.hidden)return ESP_OK;
+    return ESP_OK;
+}
+bool edits_input(const hap_char_t *hc){
+    return std::any_of(inputs.begin(),inputs.end(),[&](const Input &in){return hc==in.name||hc==in.target_visible;});
+}
+// Input names and visibility live only in the saved configuration, which Matter
+// and backups share. The Home app edits of one request are saved together, like
+// any other configuration change. Each gets its own refusal or the save's result.
+std::vector<esp_err_t> save_inputs(const hap_write_data_t data[],int count){
+    const auto configuration=hub->active_configuration();
+    if(!configuration)return std::vector<esp_err_t>(count,ESP_ERR_INVALID_STATE);
+    auto candidate=*configuration;
+    std::vector<esp_err_t> results(count,ESP_ERR_INVALID_ARG);
+    for(int i=0;i<count;++i)for(unsigned n=0;n<inputs.size();++n){
+        const auto &d=data[i];
+        if(d.hc==inputs[n].name&&valid_name(d.val.s))results[i]=edit_input(candidate,n,d.val.s,-1);
+        else if(d.hc==inputs[n].target_visible&&(d.val.i==0||d.val.i==1))results[i]=edit_input(candidate,n,nullptr,d.val.i);
+    }
+    if(std::equal(candidate.external_slots.begin(),candidate.external_slots.end(),configuration->external_slots.begin(),
+        [](const auto &a,const auto &b){return a.alias==b.alias&&a.hidden==b.hidden;}))return results;
     const auto request=amity::system::MessageId::generate([](uint8_t *data,size_t size){esp_fill_random(data,size);return true;});
-    if(!request)return ESP_ERR_NO_MEM;
-    return amity::activate_distributed_configuration(std::move(candidate),configuration->revisions(),*request);
+    const esp_err_t saved=request?amity::activate_distributed_configuration(std::move(candidate),configuration->revisions(),*request):ESP_ERR_NO_MEM;
+    if(saved!=ESP_OK)std::replace(results.begin(),results.end(),esp_err_t(ESP_OK),saved);
+    return results;
 }
 void refresh_remote_battery(){
     ble_remote_status_t status{};ble_remote_get_status(&status);
@@ -179,6 +193,7 @@ int write(hap_write_data_t data[],int count,void *,void *){
     // start another activity, so in a request with both the input does it.
     const auto *input=std::find_if(data,data+count,selects_input);
     const auto input_turns_on=[&](const hap_write_data_t &d){return input!=data+count&&d.hc==active&&d.val.i==1;};
+    std::vector<esp_err_t> edits;
     for(int i=0;i<count;++i){
         auto &d=data[i];esp_err_t result=ESP_ERR_INVALID_ARG;
         if(input_turns_on(d))continue;
@@ -192,10 +207,9 @@ int write(hap_write_data_t data[],int count,void *,void *){
         }
         else if(d.hc==tv_name&&valid_name(d.val.s))
             result=config_store::write("hap_name",d.val.s);
-        else for(unsigned n=0;n<inputs.size();++n){
-            const auto &in=inputs[n];
-            if(d.hc==in.name){if(valid_name(d.val.s))result=save_input(n,d.val.s,-1);break;}
-            if(d.hc==in.target_visible){if(d.val.i==0||d.val.i==1)result=save_input(n,nullptr,d.val.i);break;}
+        else if(edits_input(d.hc)){
+            if(edits.empty())edits=save_inputs(data,count);
+            result=edits[i];
         }
         *d.status=result==ESP_OK?HAP_STATUS_SUCCESS:result==ESP_ERR_INVALID_ARG?HAP_STATUS_VAL_INVALID:HAP_STATUS_COMM_ERR;
         failed|=result!=ESP_OK;

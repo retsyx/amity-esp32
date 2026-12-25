@@ -913,8 +913,8 @@ static int hap_http_handle_set_char(jparse_ctx_t *jctx, char *outbuf, int buf_si
 
 	/* The logic here is to loop through all the saved characteristic
 	 * pointers, and invoke a single write callback for all consecutive
-	 * characteristics of the same service.
-	 * The write callback will be invoked if the service changes or
+	 * characteristics of services with the same callback and private data.
+	 * The write callback will be invoked if these change or
 	 * if the last characteristic in the array is reached
 	 */
 	int hs_index = 0;
@@ -937,19 +937,20 @@ static int hap_http_handle_set_char(jparse_ctx_t *jctx, char *outbuf, int buf_si
                 write_response = true;
             }
         }
-		if ((i < char_cnt) && ((hap_serv_t *)hs == hap_char_get_parent(write_arr[i].hc)))
+		__hap_serv_t *next = (i < char_cnt) ? (__hap_serv_t *)hap_char_get_parent(write_arr[i].hc) : NULL;
+		if (next && next->write_cb == hs->write_cb && next->priv == hs->priv)
 			continue;
 		else {
 			/* Passing the pointers to the first elements of the array
-			 * for a given service (indicated by hs_index).
+			 * for this callback (indicated by hs_index).
 			 * Number of elements of the array are indicated by
 			 * i - hs_index
 			 */
 			if (hs->write_cb(&write_arr[hs_index], i - hs_index,
 					hs->priv, hap_platform_httpd_get_sess_ctx(req)) != HAP_SUCCESS)
 				write_err = true;
-			if (i < char_cnt) {
-				hs = (__hap_serv_t *)hap_char_get_parent(write_arr[i].hc);
+			if (next) {
+				hs = next;
 				hs_index = i;
 			}
 		}

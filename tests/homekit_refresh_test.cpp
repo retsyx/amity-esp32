@@ -304,6 +304,58 @@ void escaped_names() {
     }
 }
 
+// One request's edits are one saved change, whichever inputs they are for. The
+// last edit of a value counts, and an edit that is refused stops no other.
+void edits_in_one_request() {
+    setup(two_activities());
+    auto &s = saved();
+    using Statuses = std::vector<hap_status_t>;
+    const auto before = s.configuration.revisions();
+    CHECK(hap::write({{&name(1), text("Couch")}, {&target_visible(1), integer(1)}, {&name(0), text("Den")}}) ==
+          Statuses(3, HAP_STATUS_SUCCESS));
+    CHECK(s.activations == 1 && s.expected == before);
+    const auto &slots = s.configuration.external_slots;
+    CHECK(slots[1].alias == "Couch" && slots[1].hidden && slots[0].alias == "Den" && !slots[0].hidden);
+    CHECK(name(1).text == "Couch" && visible(1).number() == 1 && name(0).text == "Den" && visible(0).number() == 0);
+    CHECK(hap::write({{&name(0), text("")}, {&name(1), text("Sofa")}, {&target_visible(5), integer(0)},
+                      {&target_visible(0), integer(2)}, {&target_visible(1), integer(0)}, {&name(1), text("Chair")}}) ==
+          (Statuses{HAP_STATUS_VAL_INVALID, HAP_STATUS_SUCCESS, HAP_STATUS_VAL_INVALID, HAP_STATUS_VAL_INVALID,
+                    HAP_STATUS_SUCCESS, HAP_STATUS_SUCCESS}));
+    CHECK(s.activations == 2 && slots[1].alias == "Chair" && !slots[1].hidden && slots[0].alias == "Den");
+    CHECK(name(1).text == "Chair" && name(0).text == "Den" && visible(1).number() == 0);
+    // Edits that end at the saved values save nothing.
+    CHECK(hap::write({{&name(1), text("Sofa")}, {&target_visible(1), integer(0)}, {&name(1), text("Chair")}}) ==
+          Statuses(3, HAP_STATUS_SUCCESS));
+    CHECK(s.activations == 2 && name(1).text == "Chair");
+    // The result of the save is every edit's.
+    s.activation = ESP_ERR_INVALID_STATE;
+    CHECK(hap::write({{&name(1), text("Bench")}, {&name(5), text("Unused")}, {&target_visible(0), integer(1)}}) ==
+          (Statuses{HAP_STATUS_COMM_ERR, HAP_STATUS_VAL_INVALID, HAP_STATUS_COMM_ERR}));
+    CHECK(s.activations == 3 && name(1).text == "Chair" && visible(0).number() == 0 && target_visible(0).number() == 0);
+}
+
+// Edits and commands in one request keep their order: the save is where the
+// first edit is, and a command reaches the hub once.
+void edits_beside_commands() {
+    setup(two_activities());
+    auto &s = saved();
+    auto &active = television().characteristic("E7");
+    unsigned selected_at_save = 99;
+    const auto activate = amity_seam::behaviour<&amity::activate_distributed_configuration>();
+    install<&amity::activate_distributed_configuration>([&](Configuration candidate, RevisionPair expected,
+                                                            amity::system::MessageId request,
+                                                            std::function<esp_err_t()> before_commit) {
+        selected_at_save = saved().selected.size();
+        return activate(std::move(candidate), expected, request, std::move(before_commit));
+    });
+    const std::vector<hap_status_t> accepted(3, HAP_STATUS_SUCCESS);
+    CHECK(hap::write({{&name(0), text("Den")}, {&active, integer(1)}, {&target_visible(1), integer(1)}}) == accepted);
+    CHECK(s.activations == 1 && selected_at_save == 0 && (s.selected == std::vector<unsigned>{0}));
+    CHECK(hap::write({{&active, integer(2)}, {&name(0), text("Attic")}, {&target_visible(1), integer(0)}}) == accepted);
+    CHECK(s.activations == 2 && selected_at_save == 2 && (s.selected == std::vector<unsigned>{0, 1}));
+    CHECK(name(0).text == "Attic" && visible(1).number() == 0);
+}
+
 // An unchanged edit saves nothing; an edit of an unused input or an invalid
 // value is refused.
 void edits_refused() {
@@ -449,6 +501,8 @@ int main(int argc, char **argv) {
                             {"display-order", display_order_follows_activities},
                             {"home-app-edits", home_app_edits},
                             {"escaped-names", escaped_names},
+                            {"edits-in-one-request", edits_in_one_request},
+                            {"edits-beside-commands", edits_beside_commands},
                             {"edits-refused", edits_refused},
                             {"rejected-save", rejected_save},
                             {"no-request-id", no_request_id},

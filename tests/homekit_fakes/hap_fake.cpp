@@ -163,9 +163,9 @@ std::vector<hap_status_t> write(const std::vector<std::pair<const Characteristic
         const auto &characteristic = *values[i].first;
         if (!characteristic.service || !characteristic.service->write)
             fail_scenario("characteristic " + characteristic.uuid + " has no service write callback");
-        // The SDK calls each service's callback with that service's values only.
-        if (characteristic.service != service)
-            fail_scenario("characteristic " + characteristic.uuid + " belongs to another service");
+        // The SDK makes one call for services that share a callback.
+        if (characteristic.service->write != service->write)
+            fail_scenario("characteristic " + characteristic.uuid + " belongs to a service with another callback");
         // HomeKit writes only characteristics with write permission.
         if (!(characteristic.permissions & HAP_CHAR_PERM_PW))
             fail_scenario("characteristic " + characteristic.uuid + " is not writable");

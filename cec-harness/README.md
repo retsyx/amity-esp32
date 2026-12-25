@@ -216,7 +216,9 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/homekit_names.py` (`--test homekit_names`): renames an input
   and the TV in HomeKit. The names have quotes, a backslash and an accented letter,
   and one has the full 63 bytes. HomeKit, Matter and the saved configuration must
-  give back exactly the typed name.
+  give back exactly the typed name. A second scenario renames one input, gives
+  another an empty name and hides a third in one request. The empty name must be
+  refused, the other two edits must take effect, and the main must save once.
 - `functional_tests/volume_steps.py` (`--test volume_steps`): counts the volume
   presses that home apps cause at the receiver (`VolumeWatch`). A Matter step is
   in units of the published 0-254 level: one of 1 is one press, one of 25 is ten,
@@ -1766,7 +1768,7 @@ on the new board, or twice on the old one,
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,
 `--test homekit_devices` for eight simultaneous devices of one HomeKit home,
 `--test homekit_power_input` for one HomeKit request that turns on and selects an input,
-`--test homekit_names` for inputs and the TV renamed in a HomeKit app,
+`--test homekit_names` for inputs and the TV renamed in a HomeKit app, and for several input edits in one request,
 `--test volume_steps` for the receiver's volume presses after volume steps from home apps,
 `--test saved_configuration` for home app inputs after sixteen activities have been created
 and for restoring the main's own backup after a factory reset,

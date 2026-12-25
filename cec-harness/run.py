@@ -38,7 +38,7 @@ from functional_tests.lost_playback_press import test_lost_playback_press
 from functional_tests.matter_setup_after_add import test_matter_setup_after_add
 from functional_tests.homekit import test_homekit_accessory_local, test_homekit_accessory_remote
 from functional_tests.homekit_devices import test_homekit_devices
-from functional_tests.homekit_names import test_homekit_names
+from functional_tests.homekit_names import test_homekit_edits_in_one_request, test_homekit_names
 from functional_tests.homekit_power_input import test_homekit_power_and_input
 from functional_tests.volume_steps import (test_homekit_volume_burst, test_homekit_volume_reversal,
                                            test_matter_volume_step_size)
@@ -83,7 +83,7 @@ if __name__ == "__main__":
                            "homekit": (test_homekit_accessory_local, test_homekit_accessory_remote),
                            "homekit_devices": test_homekit_devices,
                            "homekit_power_input": test_homekit_power_and_input,
-                           "homekit_names": test_homekit_names,
+                           "homekit_names": (test_homekit_names, test_homekit_edits_in_one_request),
                            "volume_steps": (test_matter_volume_step_size, test_homekit_volume_burst,
                                             test_homekit_volume_reversal),
                            "saved_configuration": (test_home_inputs_after_sixteen_activities,

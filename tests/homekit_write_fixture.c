@@ -68,7 +68,7 @@ static int esp_mfi_base64_decode(const char *data, int size, char *out, int capa
 /* INSERT PRODUCTION FUNCTIONS */
 
 static int write_callback(hap_write_data_t data[], int count, void *serv_priv, void *session) {
-    assert(session && !serv_priv);
+    assert(session && serv_priv == ((__hap_serv_t *)hap_char_get_parent(data[0].hc))->priv);
     ++calls;
     int result = HAP_SUCCESS;
     for (int i = 0; i < count; ++i) {
@@ -225,10 +225,48 @@ static void data_test(void) {
     assert(put_value(DATA, "\"AB\\/+\"") && calls == 1 && strcmp(written[0].text, "AB/+") == 0);
 }
 
+/* Services with the same callback get one call with all their values, in the
+ * order of the request, so that the application can apply them together. */
+static void one_call_test(void) {
+    reset();
+    assert(put("{\"characteristics\":[{\"aid\":1,\"iid\":3,\"value\":\"Den\"},{\"aid\":1,\"iid\":6,\"value\":1},"
+               "{\"aid\":1,\"iid\":1,\"value\":1},{\"aid\":1,\"iid\":4,\"value\":0}]}") && !response_size);
+    assert(calls == 1 && writes == 4);
+    assert(written[0].iid == NAME && !strcmp(written[0].text, "Den") && written[1].iid == NEXT_VISIBLE);
+    assert(written[2].iid == POWER && written[3].iid == VISIBLE && written[1].number == 1 && written[3].number == 0);
+    /* A service with a callback or private data of its own gets its own call. */
+    for (int own_data = 0; own_data < 2; ++own_data) {
+        reset();
+        if (own_data) {
+            services[OTHER].write_cb = write_callback;
+            services[OTHER].priv = &accessory;
+        }
+        assert(put("{\"characteristics\":[{\"aid\":1,\"iid\":3,\"value\":\"Den\"},{\"aid\":1,\"iid\":9,\"value\":\"Mine\"},"
+                   "{\"aid\":1,\"iid\":5,\"value\":\"Attic\"}]}"));
+        assert(calls == 3 && writes == 3 && written[1].iid == OTHER_NAME && written[2].iid == NEXT_NAME);
+    }
+}
+
+/* A request with refused and failed writes makes the others and answers for each. */
+static void mixed_statuses_test(void) {
+    reset();
+    failing_iid = VISIBLE;
+    assert(!put("{\"characteristics\":[{\"aid\":1,\"iid\":3,\"value\":\"\\ud83d\"},{\"aid\":1,\"iid\":5,\"value\":\"Den\"},"
+                "{\"aid\":1,\"iid\":8,\"value\":\"No\"},{\"aid\":1,\"iid\":4,\"value\":1},"
+                "{\"aid\":1,\"iid\":99,\"value\":1}]}"));
+    assert(calls == 1 && writes == 2 && written[0].iid == NEXT_NAME && written[1].iid == VISIBLE);
+    /* Writes refused before the callback come first in the answer. */
+    check_statuses((const int[][2]){{NAME, HAP_STATUS_VAL_INVALID}, {READ_ONLY, HAP_STATUS_WR_ON_RDONLY},
+                                    {99, HAP_STATUS_RES_ABSENT}, {NEXT_NAME, HAP_STATUS_SUCCESS},
+                                    {VISIBLE, HAP_STATUS_COMM_ERR}}, 5);
+}
+
 int main(void) {
     string_values_test();
     refused_strings_test();
     data_test();
-    puts("HomeKit writes: escaped, Unicode and refused strings, reading them back and data passed");
+    one_call_test();
+    mixed_statuses_test();
+    puts("HomeKit writes: escaped, Unicode and refused strings, reading them back, data, one call and statuses passed");
     return 0;
 }

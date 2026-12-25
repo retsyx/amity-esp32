@@ -823,6 +823,10 @@ void write_power_and_input() {
     CHECK(hap::write({{&active, integer(1)}, {&key, integer(8)}, {&selected, integer(2)}}) ==
           Statuses(3, HAP_STATUS_SUCCESS));
     CHECK((calls() == Calls{"key 0", "activity 1"}));
+    // The speaker's values come in the same call as the television's.
+    CHECK(hap::write({{&active, integer(1)}, {&speaker().characteristic("11A"), flag(true)}, {&selected, integer(2)}}) ==
+          Statuses(3, HAP_STATUS_SUCCESS));
+    CHECK((calls() == Calls{"mute", "activity 1"}));
     for (const auto &[result, status] : {std::pair{ESP_ERR_TIMEOUT, HAP_STATUS_COMM_ERR},
                                          std::pair{ESP_ERR_INVALID_ARG, HAP_STATUS_VAL_INVALID}}) {
         handlers.result = result;

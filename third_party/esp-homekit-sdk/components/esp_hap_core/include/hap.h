@@ -1080,6 +1080,8 @@ typedef struct {
  * with blue color. If 3 writes are issued for this, the light could first turn on to
  * 100% with white color, then dim down to 50% and then change color. A single write will
  * ensure that the hardware control takes care of all these at the same time.
+ * Consecutive writes to services with the same function and private data are also sent
+ * in one array.
  *
  * @param[in] write_data Array of characteristic write objects of type \ref hap_write_data_t
  * which has relevant information like the characteristic object handle, new value received, etc.

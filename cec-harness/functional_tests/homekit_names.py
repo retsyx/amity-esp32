@@ -1,8 +1,9 @@
-"""Names that a HomeKit app gives to inputs and to the TV."""
+"""Names and visibility that a HomeKit app gives to inputs, and the TV's name."""
 
 from amity_harness import DUT, PlaybackComponent, TestBed, TvComponent
 from amity_harness.home_inputs import HomeInputs
 from amity_harness.homekit import HomeKitAccessory
+from amity_harness.homekit_input import INVALID_VALUE
 from amity_harness.matter import MatterAccessory
 
 # A request spells the quotes and backslashes of these names with escapes. A
@@ -21,6 +22,11 @@ def _saved_name(main, activity):
     name, = [slot["alias"] for slot in main.request("/api/config")["external_slots"]
              if slot["activity_id"] == activity.activity_id and not slot["tombstone"]]
     return name
+
+
+def _presentation_revision(main):
+    """Goes up by one with every save that changes a name or what home apps show."""
+    return int(main.request("/api/config")["presentation_revision"])
 
 
 def test_homekit_names():
@@ -54,3 +60,37 @@ def test_homekit_names():
                 _accepted(homekit.set_name(before))
             if reported != TV_NAME:
                 raise AssertionError(f"HomeKit reports the TV name {TV_NAME!r} as {reported!r}")
+
+
+def test_homekit_edits_in_one_request():
+    """Several input edits of one request are one save, and each gets its own result."""
+    main = DUT("amity-dut")
+    tentacle = main.tentacle(0)
+    tv = TvComponent(tentacle.front, "Edits TV")
+    player = PlaybackComponent(tentacle.back, "Edits Player")
+    with TestBed(main, tv, player):
+        scan = main.scan_hdmi()
+        scan.assert_contains_only(tv, player)
+        for component in (tv, player):
+            scan.assert_on(component, component.endpoint)
+        with (main.create_activity("Edits first", display=tv, source=player) as first,
+              main.create_activity("Edits second", display=tv, source=player) as second,
+              main.create_activity("Edits third", display=tv, source=player) as third,
+              MatterAccessory(main) as matter, HomeKitAccessory(main) as homekit):
+            home = HomeInputs(main, matter, homekit)
+            numbers = home.assert_listed(first.name, second.name, third.name)
+            before = _presentation_revision(main)
+            # An empty name is not valid. The edits before and after it are.
+            statuses = homekit.edit_inputs([(numbers[first.name] + 1, "name", "Edits renamed"),
+                                            (numbers[second.name] + 1, "name", ""),
+                                            (numbers[third.name] + 1, "hidden", True)])
+            if statuses != [0, INVALID_VALUE, 0]:
+                raise AssertionError(f"HomeKit gave the edits of one request the results {statuses}")
+            listed = home.assert_listed("Edits renamed", second.name)
+            if listed != {"Edits renamed": numbers[first.name], second.name: numbers[second.name]}:
+                raise AssertionError("Another input got the edits")
+            saves = _presentation_revision(main) - before
+            if saves != 1:
+                raise AssertionError(f"The main saved the edits of one HomeKit request {saves} times")
+            _accepted(*homekit.edit_inputs([(numbers[third.name] + 1, "hidden", False)]))
+            home.assert_listed("Edits renamed", second.name, third.name)

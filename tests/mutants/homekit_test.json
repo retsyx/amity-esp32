@@ -893,8 +893,8 @@
       "id": "save-without-configuration",
       "check": "an input edit without a saved configuration is a communication error",
       "file": "components/amity_homekit/homekit.cpp",
-      "find": "if(!configuration)return ESP_ERR_INVALID_STATE;\n    auto candidate=*configuration;",
-      "replace": "if(!configuration)return ESP_ERR_INVALID_ARG;\n    auto candidate=*configuration;"
+      "find": "return std::vector<esp_err_t>(count,ESP_ERR_INVALID_STATE);",
+      "replace": "return std::vector<esp_err_t>(count,ESP_ERR_INVALID_ARG);"
     },
     {
       "id": "values-mute-while-unknown",
