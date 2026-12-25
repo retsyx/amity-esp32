@@ -12,6 +12,7 @@ The fixture qualifies browser requests and presentation, not physical HDMI addre
 from copy import deepcopy
 import json
 import os
+import re
 import tempfile
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -135,7 +136,7 @@ def main():
             def manage():
                 page.locator('[data-tab=amityDevices]').click();expect(page.locator('#managedAmityList > article')).to_have_count(2)
             def open_settings(index=1):
-                manage();page.locator('#managedAmityList > article').nth(index).get_by_role('button',name='Settings',exact=True).click()
+                manage();page.locator('#managedAmityList > article').nth(index).get_by_role('button',name=re.compile('^Settings for ')).click()
                 d=page.locator('dialog.adapter-settings:visible');expect(d.get_by_role('table')).to_have_count(1);expect(d.locator('tbody tr')).to_have_count(4);return d
             def close(d):d.get_by_role('button',name='Cancel',exact=True).click();expect(d).to_have_count(0)
             def input_for(d,slot):return d.get_by_role('textbox',name=f'Default address for adapter {slot+1}',exact=True)
@@ -181,7 +182,7 @@ def main():
             expect(d.get_by_role('rowheader')).to_have_text(['1','2','3','4']);expect(d.locator('tbody td').nth(1)).to_have_text('—');expect(d.locator('tbody td').nth(2)).to_have_text('1.0.0.0');assert fixture['calls']==before
             expect(d).not_to_contain_text('front');expect(d).not_to_contain_text('Configured HDMI adapters can be edited.');expect(d).not_to_contain_text('restart')
             passed('every adapter of the main is editable; opening named device settings sends no mutation or scan');close(d)
-            d=open_settings();expect(d.locator('h3')).to_have_text('amity-bedroom settings');expect(d.get_by_role('rowheader').last).to_have_text('4')
+            d=open_settings();expect(d.locator('h3')).to_have_text('amity-bedroom settings');expect(page.get_by_role('dialog',name='amity-bedroom settings',exact=True)).to_be_visible();expect(d.get_by_role('rowheader').last).to_have_text('4')
             for slot in (0,1,3):expect(input_for(d,slot)).to_be_enabled()
             expect(input_for(d,2)).to_be_disabled()
             expect(d.locator('[data-adapter-id="2"]')).to_contain_text('Not configured')
@@ -249,7 +250,7 @@ def main():
             for slot in range(4):expect(input_for(d,slot)).to_be_disabled()
             passed('offline cached settings remain visible read only');close(d)
             fixture['remote_status']='ready';fixture['named']=False;d=open_settings();expect(d.locator('h3')).to_have_text('amity-bedroom settings');expect(d.get_by_role('textbox',name='Hostname',exact=True)).to_have_value('amity-bedroom');expect(d.get_by_role('button',name='Save',exact=True)).to_be_enabled();passed('fresh settings supply the actual hostname when cached name metadata is unavailable');close(d)
-            fixture['named']=True;fixture['remote_status']='unsupported';manage();page.locator('#managedAmityList > article').nth(1).get_by_role('button',name='Settings',exact=True).click();d=page.locator('dialog.adapter-settings:visible');expect(d.locator('p[role=status]')).to_contain_text('Update this Amity');expect(d.get_by_role('button',name='Save',exact=True)).to_be_disabled();passed('older peer without settings support asks for update without a write');close(d)
+            fixture['named']=True;fixture['remote_status']='unsupported';manage();page.locator('#managedAmityList > article').nth(1).get_by_role('button',name=re.compile('^Settings for ')).click();d=page.locator('dialog.adapter-settings:visible');expect(d.locator('p[role=status]')).to_contain_text('Update this Amity');expect(d.get_by_role('button',name='Save',exact=True)).to_be_disabled();passed('older peer without settings support asks for update without a write');close(d)
             fixture['remote_status']='ready';d=open_settings();assert d.evaluate('(e)=>e.scrollWidth<=e.clientWidth+1')
             for width in (320,430,816):
                 page.set_viewport_size(dict(width=width,height=900));assert d.evaluate('(e)=>e.scrollWidth<=e.clientWidth+1')
@@ -303,7 +304,7 @@ def main():
             assert len(settings_posts())==start+1 and 'hostname' not in settings_posts()[-1][1] and settings[MEMBER]['hostname']=='amity-uncertain'
             passed('failed first save leaves hostname unattempted and both edits available');close(d);fixture['settings_fail']=False
             adapters=deepcopy(settings[MEMBER]['adapters']);settings[MEMBER]['adapters']=[]
-            manage();page.locator('#managedAmityList > article').nth(1).get_by_role('button',name='Settings',exact=True).click();d=page.locator('dialog.adapter-settings:visible');hostname=d.get_by_role('textbox',name='Hostname',exact=True);expect(hostname).to_be_enabled();hostname.fill('amity-empty');d.get_by_role('button',name='Save',exact=True).click();expect(d.locator('p[role=status]')).to_have_text('Settings saved.')
+            manage();page.locator('#managedAmityList > article').nth(1).get_by_role('button',name=re.compile('^Settings for ')).click();d=page.locator('dialog.adapter-settings:visible');hostname=d.get_by_role('textbox',name='Hostname',exact=True);expect(hostname).to_be_enabled();hostname.fill('amity-empty');d.get_by_role('button',name='Save',exact=True).click();expect(d.locator('p[role=status]')).to_have_text('Settings saved.')
             assert settings_posts()[-1][1]['hostname']=='amity-empty' and settings_posts()[-1][1]['changes']==[]
             passed('Amity with no configured adapters can still be renamed');close(d);settings[MEMBER]['adapters']=adapters
             page.locator('[data-tab=advanced]').click();fixture['calls'].clear()

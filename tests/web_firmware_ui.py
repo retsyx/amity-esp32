@@ -171,6 +171,38 @@ def main():
             page.set_viewport_size({'width': 1280, 'height': 720})
             checks.append('errors stay visible below the top of a scrolled window until closed')
 
+            # What a screen reader is given to read aloud while the upload runs.
+            fixture.update(current='0.1.40', fail=False, auto_restart=False)
+            enter()
+            page.evaluate('''() => {
+                const send = XMLHttpRequest.prototype.send;
+                XMLHttpRequest.prototype.send = function(body) { window.upload = this.upload; window.releaseUpload = () => send.call(this, body); };
+                const spoken = window.spoken = [], last = new Map();
+                new MutationObserver(changes => { for (const {target} of changes) {
+                    const region = (target.closest ? target : target.parentElement)?.closest('#firmwareUpdate [aria-live=polite]');
+                    if (!region) continue;
+                    const read = region.cloneNode(true);
+                    read.querySelectorAll('[aria-hidden=true]').forEach(hidden => hidden.remove());
+                    if (last.get(region) === read.textContent) continue;
+                    last.set(region, read.textContent);
+                    if (read.textContent) spoken.push(read.textContent);
+                } }).observe(document.body, {subtree: true, childList: true, characterData: true});
+            }''')
+            page.once('dialog', lambda d: d.accept())
+            page.locator('#firmware').set_input_files({'name': 'amity.bin', 'mimeType': 'application/octet-stream', 'buffer': image('0.1.41')})
+            page.wait_for_function('() => window.upload')
+            for percent in range(100):
+                page.evaluate('loaded => upload.onprogress({lengthComputable: true, loaded, total: 100})', percent)
+                assert page.locator('#firmwareUpdateStatus').inner_text() == f'Uploading firmware… {percent}%.'
+            expect(page.locator('#uploadProgress')).to_have_js_property('value', 99)
+            assert page.evaluate('spoken') == ['Uploading firmware…', '25% uploaded.', '50% uploaded.', '75% uploaded.'], page.evaluate('spoken')
+            page.evaluate('releaseUpload()')
+            page.wait_for_function("() => firmwareUpdateRecord.phase === 'waiting'")
+            assert 'uploaded.' not in page.locator('#firmwareUpdate').inner_text().replace('Firmware uploaded.', '')
+            fixture.update(current='0.1.41', boot=fixture['boot'] + '-new', auto_restart=True)
+            expect(page.locator('#message')).to_contain_text('Firmware update complete')
+            checks.append('upload progress shows every percent and is read aloud in quarters')
+
             fixture.update(current='0.1.41', fail=False, auto_restart=False)
             enter()
             select('0.1.41', True, 'Install firmware', wait=False)

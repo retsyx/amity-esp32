@@ -240,12 +240,12 @@ def main(argv=None):
                 return
             first_activity = page.locator('#activityList article').first
             for action in ('Edit', 'Delete'):
-                expect(first_activity.get_by_role('button', name=action, exact=True)).to_be_disabled()
-                expect(first_activity.get_by_role('button', name=action, exact=True)).to_have_attribute(
+                expect(first_activity.get_by_role('button', name=f'{action} Watch TV', exact=True)).to_be_disabled()
+                expect(first_activity.get_by_role('button', name=f'{action} Watch TV', exact=True)).to_have_attribute(
                     'title', 'Stop this activity before editing or deleting it.')
             page.locator('#standby').click()
             expect(page.locator('#activityList .active')).to_have_count(0)
-            expect(first_activity.get_by_role('button', name='Edit', exact=True)).to_be_enabled()
+            expect(first_activity.get_by_role('button', name='Edit Watch TV', exact=True)).to_be_enabled()
             assert [b for p, b in fixture['posts'] if p.endswith('/activity')][-1]['activity_id'] is None
             passed('active activity blocks editing and deletion until Standby stops it')
             page.locator('#discover').click()
@@ -259,7 +259,7 @@ def main(argv=None):
             assert not re.search(r'\b(octopus|tentacle|consortium)\b', page.locator('body').inner_text(), re.I)
             page.screenshot(path=str(ROOT/'test-results/controller-locations-ui-0.1.73.png'), full_page=True)
             passed('equipment labels keep owning hostnames and show adapter numbers only for owners with equipment on several adapters')
-            page.locator('#activityList article').first.get_by_role('button', name='Edit', exact=True).click()
+            page.locator('#activityList article').first.locator('[data-edit]').click()
             labels = page.locator('#activityFields label').all_text_contents()
             assert [x.split('\n')[0] for x in labels] == ['Name', 'Display', 'Source', 'Audio', 'Switch Device', 'Input']
             source = page.locator('#activityFields input').nth(2)
@@ -272,7 +272,7 @@ def main(argv=None):
             assert len([1 for p, _ in fixture['posts'] if p.endswith('/activity')]) == count
             assert fixture['config']['external_slots'] == [dict(slot=5, activity_id=aid)]
             passed('original editor fields save exact scoped equipment without playing or changing selectors')
-            page.locator('#activityList article').first.get_by_role('button', name='Edit', exact=True).click()
+            page.locator('#activityList article').first.locator('[data-edit]').click()
             page.locator('#activityFields input').nth(0).fill('Renamed TV')
             page.locator('#editorStart').click()
             expect(page.locator('#editorStart')).to_have_text('Repair')
@@ -289,7 +289,7 @@ def main(argv=None):
             page.locator('#saveActivities').click()
             expect(page.locator('#saveActivities')).to_be_hidden()
             created = editor['activities'][-1]['activity_id']
-            page.locator('#activityList article').last.get_by_role('button', name='Edit', exact=True).click()
+            page.get_by_role('button', name='Edit New source', exact=True).click()
             page.locator('#activityFields input').nth(0).fill('Renamed new source')
             page.locator('#activityForm button[type=submit]').click()
             page.locator('#saveActivities').click()
@@ -331,8 +331,8 @@ def main(argv=None):
             expect(rows.nth(1).locator('h3')).to_have_text('amity-bedroom')
             expect(rows.nth(1).locator('.amity-device-status')).to_have_text('Connected')
             for action in ('Remove', 'Replace', 'Update firmware'):
-                expect(rows.nth(0).get_by_role('button', name=action, exact=True)).to_have_count(0)
-            expect(rows.nth(1).get_by_role('button', name='Remove', exact=True)).to_be_visible()
+                expect(rows.nth(0).get_by_role('button', name=action)).to_have_count(0)
+            expect(rows.nth(1).get_by_role('button', name='Remove amity-bedroom', exact=True)).to_be_visible()
             for width in (320, 430, 1280):
                 page.set_viewport_size(dict(width=width, height=1000))
                 for index, names in ((0, ('Settings',)), (1, ('Remove', 'Replace', 'Settings'))):
@@ -390,6 +390,17 @@ def main(argv=None):
                 system['named_devices'] = saved_names
                 page.evaluate('amityInterface.refresh()')
             passed('management uses canonical live/cached hostnames with this main first and no member controls')
+            expect(rows.nth(1).locator('h3')).to_have_text('amity-bedroom')
+            named = lambda role, name: page.get_by_role(role, name=name, exact=True)
+            for control, title in (('Settings for amity-living-room', None), ('Settings for amity-bedroom', None),
+                                   ('Remove amity-bedroom', 'Remove amity-bedroom?'), ('Replace amity-bedroom', 'Add Amity')):
+                expect(named('button', control)).to_have_text(control.split()[0])
+                if title:
+                    named('button', control).click()
+                    expect(named('dialog', title)).to_be_visible()
+                    named('dialog', title).get_by_role('button', name='Cancel', exact=True).click()
+                    expect(page.locator('dialog:visible')).to_have_count(0)
+            passed('each device control names its Amity, and each dialog is named by its title')
             saved_boards = fixture['config']['octopuses']
             saved_peers = system['membership']['peers']
             fixture['config']['octopuses'] = [b for b in saved_boards if b['octopus_id'] == controller]
@@ -401,7 +412,7 @@ def main(argv=None):
                 expect(rows.first).to_contain_text('amity-living-room')
                 expect(rows.first.locator('h3')).to_have_text('amity-living-room')
                 for action in ('Remove', 'Replace', 'Update firmware'):
-                    expect(rows.first.get_by_role('button', name=action, exact=True)).to_have_count(0)
+                    expect(rows.first.get_by_role('button', name=action)).to_have_count(0)
                 passed('a system with no added devices still lists this main by its actual hostname')
             finally:
                 fixture['config']['octopuses'] = saved_boards
@@ -445,7 +456,7 @@ def main(argv=None):
             fixture['config'] = deepcopy(saved_remove_config)
             before_remove = len(fixture['posts'])
             before_scans = fixture['scans']
-            rows.nth(1).get_by_role('button', name='Remove', exact=True).click()
+            rows.nth(1).get_by_role('button', name='Remove amity-bedroom', exact=True).click()
             dialog = page.locator('dialog:visible')
             expect(dialog).to_contain_text('Removing this Amity deletes its saved equipment and settings.')
             expect(dialog).to_contain_text('If it responds, it will also factory reset.')
@@ -471,7 +482,7 @@ def main(argv=None):
                 page.evaluate('amityInterface.refresh()')
                 expect(rows).to_have_count(2)
                 before = len([p for p, _ in fixture['posts'] if p == '/api/membership/remove'])
-                rows.nth(1).get_by_role('button', name='Remove', exact=True).click()
+                rows.nth(1).get_by_role('button', name='Remove amity-bedroom', exact=True).click()
                 dialog = page.locator('dialog:visible')
                 expect(dialog.get_by_role('button', name='Remove Amity', exact=True)).to_be_enabled()
                 if mode == 'stale_revision':
@@ -677,7 +688,7 @@ def main(argv=None):
             system['membership']['membership_revision'] = '1'
             page.evaluate('amityInterface.refresh()')
             expect(rows.first.locator('h3')).to_have_text('amity-living-room')
-            expect(rows.first.get_by_role('button', name='Remove', exact=True)).to_have_count(0)
+            expect(rows.first.get_by_role('button', name='Remove')).to_have_count(0)
             # Successful device changes reload the saved activity projection.
             # A concurrent server deletion cannot silently erase a local draft.
             projection_baseline = deepcopy(editor)
@@ -686,7 +697,7 @@ def main(argv=None):
             page.locator('[data-tab=activities]').click()
             expect(page.locator('#activityList article')).to_have_count(1)
             passed('completed device changes can immediately reload the saved activity projection')
-            page.locator('#activityList article').first.get_by_role('button', name='Edit', exact=True).click()
+            page.locator('#activityList article').first.locator('[data-edit]').click()
             page.locator('#activityFields input').first.fill('Unrelated unsaved draft')
             page.locator('#activityForm button[type=submit]').click()
             editor['activities'] = []
@@ -791,7 +802,7 @@ def main(argv=None):
                     expect(lone.locator('#deviceList')).not_to_contain_text('amity-living-room')
                     assert not re.search(r'HDMI adapter|screen connection|source connection', lone.locator('#deviceList').inner_text(), re.I)
                     lone.screenshot(path=str(ROOT/'test-results'/screenshot), full_page=True)
-                    lone.locator('#activityList article').first.get_by_role('button', name='Edit', exact=True).click()
+                    lone.get_by_role('button', name='Edit Watch TV', exact=True).click()
                     suffix = f' · {location}' if location else ''
                     expect(lone.locator('#activityFields input').nth(1)).to_have_value('Display' + suffix)
                     expect(lone.locator('#activityFields input').nth(2)).to_have_value('Apple TV' + suffix)
@@ -799,7 +810,7 @@ def main(argv=None):
                     lone.locator('#cancelActivity').click()
                     passed('a lone main with equipment on its first adapter only uses plain equipment names without location labels' if not location
                            else 'a lone main with equipment on several adapters keeps Adapter 1 in equipment rows, editor fields and device choices')
-                    lone.locator('#activityList article').first.get_by_role('button', name='Edit', exact=True).click()
+                    lone.get_by_role('button', name='Edit Watch TV', exact=True).click()
                     for index, value in enumerate(['Typed names', 'Display', 'Apple TV']):
                         lone.locator('#activityFields input').nth(index).fill(value)
                     lone.locator('#activityForm button[type=submit]').click()
@@ -842,7 +853,7 @@ def main(argv=None):
                 retained_row = page.locator('#managedAmityList article').filter(
                     has=page.get_by_role('heading', name='amity-retained', exact=True))
                 expect(retained_row).to_have_count(1)
-                retained_row.get_by_role('button', name='Replace', exact=True).click()
+                retained_row.get_by_role('button', name='Replace amity-retained', exact=True).click()
                 replacement_dialog = page.locator('dialog:visible')
                 expect(replacement_dialog).not_to_contain_text('The remote stays on the original Amity.')
                 expect(replacement_dialog.get_by_role('combobox', name='Added Amity', exact=True)).to_have_value(replacement)

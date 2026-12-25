@@ -7,6 +7,7 @@
 
 """Exercise activity editing races and discovery visibility with a local API fixture."""
 import json
+import re
 from copy import deepcopy
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -346,7 +347,7 @@ def main():
                 page.wait_for_function('() => !polling && !activityActionPending')
                 passed('another current activity, a later start or a failed request re-enables Standby')
                 def edit(index=0):
-                    page.locator('#activityList article').nth(index).get_by_role('button',name='Edit',exact=True).click()
+                    page.locator('#activityList article').nth(index).locator('[data-edit]').click()
                     expect(page.locator('#activityEditor')).to_be_visible()
                     expect(page.locator('#activityForm button[type=submit]')).to_have_text('OK')
                 def rename(value,index=0):
@@ -372,9 +373,9 @@ def main():
                 current_row=deepcopy(fixture['config']['activities'][0])
                 active_row=page.locator('#activityList article').first
                 for control in ('Edit','Delete'):
-                    expect(active_row.get_by_role('button',name=control,exact=True)).to_be_disabled()
-                    expect(active_row.get_by_role('button',name=control,exact=True)).to_have_attribute('title','Stop this activity before editing or deleting it.')
-                expect(page.locator('#activityList article').nth(1).get_by_role('button',name='Edit',exact=True)).to_be_enabled()
+                    expect(active_row.get_by_role('button',name=f'{control} TV',exact=True)).to_be_disabled()
+                    expect(active_row.get_by_role('button',name=f'{control} TV',exact=True)).to_have_attribute('title','Stop this activity before editing or deleting it.')
+                expect(page.locator('#activityList article').nth(1).locator('[data-edit]')).to_be_enabled()
                 page.evaluate('() => openActivityEditor(config.activities[0])')
                 expect(page.locator('#activityEditor')).to_be_hidden()
                 expect(page.locator('#message')).to_have_text('Stop this activity before editing or deleting it.')
@@ -386,7 +387,7 @@ def main():
                 drag(0,1);save.click();expect(save).to_be_hidden()
                 assert fixture['status']['current_activity']==1 and fixture['config']['activities'][1]['activity_id']==current_id
                 expect(starts.nth(1)).to_have_text('Repair')
-                expect(page.locator('#activityList article').nth(1).get_by_role('button',name='Delete',exact=True)).to_be_disabled()
+                expect(page.locator('#activityList article').nth(1).locator('[data-delete]')).to_be_disabled()
                 drag(1,0);save.click();expect(save).to_be_hidden();standby()
                 passed('current activity cannot be edited or deleted; editing another activity and reordering preserve its identity and playback')
 
@@ -417,7 +418,7 @@ def main():
                 expect(page.locator('#message')).to_have_text('Stop this activity before editing or deleting it.')
                 assert fixture['config_calls']==writes_before
                 discard.click();standby()
-                page.locator('#activityList article').nth(1).get_by_role('button',name='Delete',exact=True).click()
+                page.locator('#activityList article').nth(1).locator('[data-delete]').click()
                 fixture['status']['current_activity']=1;page.evaluate('() => refresh()');expect(save).to_be_disabled()
                 discard.click();standby()
                 passed('activity changes arriving during an open dialog or after staged edits or deletion block saving the now current activity')
@@ -425,7 +426,7 @@ def main():
                 expect(page.locator('#activityList article').first.locator('button')).to_have_text(['Edit','Delete','Start'])
                 passed('main list contains only names, reorder handles, and Edit/Delete/Start controls')
                 saved_before=deepcopy(fixture['config']);writes_before=fixture['config_calls'];activity_before=fixture['status']['current_activity']
-                rename('Unwanted edit');page.locator('#activityList article').nth(1).get_by_role('button',name='Delete',exact=True).click()
+                rename('Unwanted edit');page.locator('#activityList article').nth(1).locator('[data-delete]').click()
                 page.locator('#addActivity').click();page.locator('#activityForm').get_by_role('button',name='Add',exact=True).click();drag(0,1)
                 expect(discard).to_be_visible();discard.click()
                 expect(page.locator('#activityList .activity-name')).to_have_text(['TV','Music']);expect(save).to_be_hidden();expect(discard).to_be_hidden()
@@ -434,6 +435,21 @@ def main():
                 expect(starts.first).to_be_enabled();edit();expect(page.locator('#activityFields input').first).to_have_value('TV');page.locator('#cancelActivity').click()
                 rename('Unwanted again');discard.click();expect(page.locator('#activityList .activity-name')).to_have_text(['TV','Music'])
                 passed('Discard restores edits, deletions, additions and order without writing or changing the active activity')
+                # Keyboard and screen reader users keep their place, and every control names its activity.
+                named=lambda name: page.get_by_role('button',name=name,exact=True)
+                for control in ('Reorder','Edit','Delete','Start'):
+                    for activity in ('TV','Music'):expect(named(f'{control} {activity}')).to_have_count(1)
+                named('Edit Music').press('Enter');expect(page.locator('#activityFields input').first).to_be_focused()
+                page.locator('#activityFields input').first.fill('Radio');page.keyboard.press('Enter');expect(page.locator('#activityEditor')).to_be_hidden()
+                expect(named('Edit Radio')).to_be_focused();expect(named('Edit Music')).to_have_count(0)
+                named('Delete TV').press('Enter');expect(named('Reorder Radio')).to_be_focused()
+                named('Delete Radio').press('Enter');expect(page.locator('#addActivity')).to_be_focused()
+                discard.click();named('Delete Music').press('Enter');expect(named('Reorder TV')).to_be_focused();discard.click()
+                named('Edit TV').press('Enter');page.locator('#activityFields input').first.fill('Cinema');page.locator('#editorStart').press('Enter')
+                expect(page.locator('#editorStart')).to_have_text('Repair');page.wait_for_function('() => !polling && !activityActionPending')
+                page.locator('#cancelActivity').press('Enter');expect(named('Repair Cinema')).to_be_focused();expect(named('Repair Cinema')).to_have_text('Repair')
+                standby();rename('TV');save.click();expect(save).to_be_hidden();expect(named('Start TV')).to_have_text('Start');saved_before=deepcopy(fixture['config'])
+                passed('activity controls name their activity, and focus stays there after OK, after Delete and after starting from the editor')
                 rename('Failed staged save');fixture['fail_save']=True;save.click();expect(page.locator('#message')).to_have_text('Could not save configuration')
                 expect(save).to_have_text('Save activities');expect(save).to_be_enabled()
                 expect(discard).to_be_enabled();discard.click();expect(save).to_be_hidden();expect(discard).to_be_hidden();expect(page.locator('#message')).to_have_text('')
@@ -483,7 +499,7 @@ def main():
                 page.evaluate('() => { window.shownWarnings=0; }');page.locator('#editorStart').click();started_quietly()
                 assert fixture['config']['activities'][2]['name']=='Added and started' and fixture['status']['current_activity']==2
                 started_elsewhere(2);page.locator('#cancelActivity').click();standby()
-                page.locator('#activityList article').last.get_by_role('button',name='Delete',exact=True).click();save.click();expect(save).to_be_hidden()
+                page.locator('#activityList article').last.locator('[data-delete]').click();save.click();expect(save).to_be_hidden()
                 expect(page.locator('#activityList .activity-name')).to_have_text(['TV','Music'])
                 passed('Save and start shows no error for an edited or added activity')
                 edit();fixture['fail_start']=True;page.locator('#editorStart').click()
@@ -522,7 +538,7 @@ def main():
                 expect(page.locator('#activityEditor')).to_be_hidden();expect(page.locator('#activityList article')).to_have_count(2);expect(save).to_be_hidden()
                 assert fixture['config_calls']==writes_before
                 page.locator('#addActivity').click();page.locator('#activityForm').get_by_role('button',name='Add',exact=True).click();expect(save).to_be_visible()
-                page.locator('#activityList article').last.get_by_role('button',name='Delete',exact=True).click();expect(save).to_be_hidden()
+                page.locator('#activityList article').last.locator('[data-delete]').click();expect(save).to_be_hidden()
                 passed('Add opens draft modal; cancel adds nothing; adding then deleting restores baseline')
                 drag(0,1);expect(save).to_be_visible();expect(page.locator('#activityList .activity-name')).to_have_text(['Music','TV'])
                 starts.first.click();expect(starts.first).to_have_text('Repair');page.wait_for_function('() => !activityActionPending');assert fixture['activity_calls'][-1]==1
@@ -531,7 +547,7 @@ def main():
                 page.locator('[data-drag]').nth(1).press('ArrowUp');expect(save).to_be_hidden()
                 expect(page.locator('#activityList .activity-name')).to_have_text(['TV','Music'])
                 passed('keyboard reorder and reversing a drag restore the persisted order')
-                standby();page.locator('#activityList article').first.get_by_role('button',name='Delete',exact=True).click();starts.first.click();expect(starts.first).to_have_text('Repair');page.wait_for_function('() => !activityActionPending');assert fixture['activity_calls'][-1]==1
+                standby();page.locator('#activityList article').first.locator('[data-delete]').click();starts.first.click();expect(starts.first).to_have_text('Repair');page.wait_for_function('() => !activityActionPending');assert fixture['activity_calls'][-1]==1
                 page.reload();expect(page.locator('#admin')).to_be_visible();page.wait_for_function('() => !polling && !activityActionPending')
                 passed('deleting an earlier draft row never shifts the index sent to the device')
                 fixture['fail_save']=True;edit();page.locator('#activityFields input').first.fill('Changed');before_calls=len(fixture['activity_calls']);page.locator('#editorStart').click()
@@ -584,7 +600,7 @@ def main():
                 def running(index):
                     page.wait_for_function('() => !polling');expect(page.locator('#standby')).to_be_visible()
                     for n in range(2):
-                        mine=n==index;edit_button=rows.nth(n).get_by_role('button',name='Edit',exact=True)
+                        mine=n==index;edit_button=rows.nth(n).locator('[data-edit]')
                         expect(starts.nth(n)).to_have_text('Repair' if mine else 'Start')
                         expect(badges.nth(n)).to_be_visible(visible=mine);expect(edit_button).to_be_enabled(enabled=not mine)
                 running(0)
@@ -686,7 +702,7 @@ def main():
                 for step in range(1,11):client.send('Input.dispatchTouchEvent',{'type':'touchMove','touchPoints':[{'x':x,'y':y+(end-y)*step/10}]})
                 client.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]})
                 expect(touch.locator('#activityList .activity-name')).to_have_text(['Music','Submitted'])
-                touch.locator('#activityList article').first.get_by_role('button',name='Edit',exact=True).click();expect(touch.locator('#activityEditor')).to_be_visible()
+                touch.locator('#activityList article').first.locator('[data-edit]').click();expect(touch.locator('#activityEditor')).to_be_visible()
                 assert touch.evaluate('document.documentElement.scrollWidth<=innerWidth')
                 touch.screenshot(path=str(ROOT/'test-results/activity-modal-mobile.png'))
                 touch.locator('#cancelActivity').click();mobile.close()
@@ -752,7 +768,7 @@ def main():
                 assert page.locator('#discover').bounding_box()['y'] < page.locator('#activityList').bounding_box()['y']
                 passed('Scan HDMI is at the top and Standby is hidden while inactive')
                 before = page.locator('#activityList article').count()
-                page.locator('[data-recommendation]:visible').first.get_by_role('button', name='Edit', exact=True).click()
+                page.locator('[data-recommendation]:visible').first.get_by_role('button', name=re.compile('^Edit ')).click()
                 expect(page.locator('#activityEditor')).to_be_visible()
                 expect(page.locator('#activityEditorTitle')).to_have_text('Edit activity')
                 expect(page.locator('#editorStart')).to_have_text('Save and start')
@@ -770,19 +786,21 @@ def main():
                 passed('an edited recommendation is checked like an activity when OK is pressed')
                 name_field.fill(letter * 31);submit.click();expect(page.locator('#activityEditor')).to_be_hidden()
                 rename(letter * 31)
-                page.locator('[data-recommendation]:visible').first.get_by_role('button', name='Add', exact=True).click()
+                page.locator('[data-recommendation]:visible').first.locator('[data-add-recommendation]').click()
                 expect(page.locator('#activityList .activity-name').last).to_have_text(letter * 29 + ' (2)')
                 save.click();expect(save).to_be_hidden()
                 assert fixture['config']['activities'][-1]['name'] == letter * 29 + ' (2)'
-                page.locator('#activityList article').last.get_by_role('button', name='Delete', exact=True).click()
+                page.locator('#activityList article').last.locator('[data-delete]').click()
                 rename('Submitted');save.click();expect(save).to_be_hidden();expect(page.locator('#activityList article')).to_have_count(before)
                 passed('a recommendation added under a name in use stays within the longest name that can be saved')
-                page.locator('[data-recommendation]:visible').first.get_by_role('button', name='Edit', exact=True).click()
+                page.locator('[data-recommendation]:visible').first.get_by_role('button', name='Edit').click()
                 name_field.fill('My player')
                 page.locator('#activityForm').get_by_role('button', name='OK', exact=True).click()
                 expect(page.locator('[data-recommendation]:visible').first).to_contain_text('My player')
+                expect(page.get_by_role('button', name='Edit My player', exact=True)).to_be_focused()
+                expect(page.get_by_role('button', name='Add My player', exact=True)).to_have_text('Add')
                 expect(save).to_be_hidden()
-                page.locator('[data-recommendation]:visible').first.get_by_role('button', name='Add', exact=True).click()
+                page.get_by_role('button', name='Add My player', exact=True).click()
                 expect(save).to_be_visible()
                 expect(page.locator('#activityList article')).to_have_count(before + 1)
                 expect(page.locator('#recommendations')).to_be_hidden()
@@ -793,7 +811,7 @@ def main():
                 page.locator('#activityForm').get_by_role('button',name='OK',exact=True).click()
                 expect(page.locator('#recommendations')).to_be_hidden()
                 passed('recommendation equivalence ignores name and manual switch settings')
-                added.get_by_role('button', name='Delete', exact=True).click()
+                added.get_by_role('button', name='Delete Renamed activity', exact=True).click()
                 expect(page.locator('#recommendations')).to_be_visible()
                 expect(save).to_be_hidden()
                 passed('removing an activity restores its recommendation')
@@ -807,7 +825,7 @@ def main():
                 expect(page.locator('#recommendationList')).to_contain_text('Play Nintendo Switch')
                 passed('console recommendations use Play like hdmi_tool.py')
                 nintendo = fixture['status']['devices'].pop();poll()
-                page.locator('[data-recommendation]').filter(has_text='Nintendo').get_by_role('button', name='Add', exact=True).click()
+                page.locator('[data-recommendation]').filter(has_text='Nintendo').locator('[data-add-recommendation]').click()
                 expect(page.locator('#message')).to_have_text('Choose source from the device list, including its location.')
                 expect(save).to_be_hidden();expect(page.locator('#activityList')).not_to_contain_text('Nintendo')
                 fixture['status']['devices'].append(nintendo);poll();page.evaluate("() => message('')")
@@ -857,7 +875,7 @@ def main():
                 assert page.locator('.recommendation-name').evaluate('(el) => getComputedStyle(el).fontWeight') == '400'
                 passed('different audio remains recommended and recommendation names are not bold')
                 previous_activity, calls = fixture['status']['current_activity'], len(fixture['activity_calls'])
-                page.locator('[data-recommendation]:visible').first.get_by_role('button', name='Edit', exact=True).click()
+                page.locator('[data-recommendation]:visible').first.get_by_role('button', name=re.compile('^Edit ')).click()
                 page.locator('#activityFields input').first.fill('Suggested player')
                 page.locator('#editorStart').click()
                 expect(page.locator('#activityList article')).to_have_count(2)
@@ -1410,7 +1428,7 @@ def main():
                 page.evaluate('() => refresh()')
                 assert device_names() == offline_names
                 passed('saved device suggestions survive repeated refreshes with no scanned devices')
-                page.locator('#activityList article').first.get_by_role('button', name='Delete', exact=True).click()
+                page.locator('#activityList article').first.locator('[data-delete]').click()
                 assert device_names() == offline_names
                 fixture['fail_save'] = True
                 save.click()

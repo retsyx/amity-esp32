@@ -105,7 +105,7 @@ window.amityInterface=(()=>{
  // Unsaved activities that outlive the session still need the equipment that they name.
  function close(keepChoices=false){enabled=false;configuration=null;system=null;if(!keepChoices){offered=[];entered=[];choices=[];}componentOwners=[];originalSelections.clear();openDialog?.close();openDialog?.remove();openDialog=null;componentDialogUpdate=null;replaceUpdate=null;componentPending=false;}
  function dialog(title){
-  openDialog?.close();openDialog?.remove();const d=document.createElement('dialog');openDialog=d;const heading=document.createElement('h3');heading.textContent=title;d.append(heading);document.body.append(d);d.showModal();d.addEventListener('close',()=>{if(openDialog===d)openDialog=null;d.remove();});return d;
+  openDialog?.close();openDialog?.remove();const d=document.createElement('dialog');openDialog=d;const heading=document.createElement('h3');heading.id='dialogTitle';heading.textContent=title;d.setAttribute('aria-labelledby',heading.id);d.append(heading);document.body.append(d);d.showModal();d.addEventListener('close',()=>{if(openDialog===d)openDialog=null;d.remove();});return d;
  }
  function text(value){const p=document.createElement('p');p.textContent=value;return p;}
  function field(title,value=''){const l=document.createElement('label');l.textContent=title;const input=document.createElement('input');input.value=value;l.append(input);return {label:l,input};}
@@ -116,7 +116,7 @@ window.amityInterface=(()=>{
   if(!enabled||!roles.includes(role)||componentPending)return;
   const matching=choices.filter(c=>(c.roles||[]).includes(role)&&(attachment(c)===osdName||c.value===osdName));
   if(matching.length===1)osdName=matching[0].qualified_name?.osd_name||matching[0].title;
-  const d=dialog('Add component');d.id='componentEditor';d.setAttribute('aria-labelledby','componentEditorTitle');d.querySelector('h3').id='componentEditorTitle';
+  const d=dialog('Add component');d.id='componentEditor';
   cancelOnBackdrop(d,()=>{if(!componentPending)d.close();});
   const form=document.createElement('form'),fields=document.createElement('div'),actions=document.createElement('div');fields.className='fields';actions.className='actions';
   const selectField=(title,id)=>{const label=document.createElement('label'),input=document.createElement('select');label.textContent=title;input.id=id;label.append(input);fields.append(label);return {label,input};};
@@ -183,17 +183,17 @@ window.amityInterface=(()=>{
   updates=(system.membership?.peers||[]).some(peer=>peer.management_ready)?await request('updates/cohort').catch(()=>null):null;
   const rows=[];
   const original=configuration.controller_octopus_id||system.octopus_id;
-  const localRow=document.createElement('article'),localActions=deviceHeader(localRow,system.hostname||'Name unavailable','This device');
-  localRow.dataset.octopusId=system.octopus_id;localActions.append(button('Settings',()=>deviceSettings({octopus_id:system.octopus_id})));
+  const localName=system.hostname||'Name unavailable',localRow=document.createElement('article'),localActions=deviceHeader(localRow,localName,'This device');
+  localRow.dataset.octopusId=system.octopus_id;localActions.append(button('Settings',()=>deviceSettings({octopus_id:system.octopus_id}),'Settings for '+localName));
   rows.push(localRow);
   const boards=[...(configuration.octopuses||[])];
   for(const peer of system.membership?.peers||[])if((peer.enrolled||peer.provisional)&&!boards.some(board=>board.octopus_id===peer.octopus_id))boards.push({octopus_id:peer.octopus_id});
   for(const known of system.named_devices||[])if(!boards.some(board=>board.octopus_id===known.octopus_id))boards.push({octopus_id:known.octopus_id});
   for(const board of boards){
    if(board.octopus_id===original)continue;
-   const peer=system.membership?.peers?.find(p=>p.octopus_id===board.octopus_id),row=document.createElement('article');
-   const actions=deviceHeader(row,boardName(board),peer?.ready?'Connected':updateStatus(board.octopus_id)||(peer?.enrolled?'Not responding':'Not added'));
-   row.dataset.octopusId=board.octopus_id;actions.append(Object.assign(button('Remove',()=>remove(board)),{className:'primary danger'}),button('Replace',()=>replace(board)),button('Settings',()=>deviceSettings(board)));
+   const peer=system.membership?.peers?.find(p=>p.octopus_id===board.octopus_id),name=boardName(board),row=document.createElement('article');
+   const actions=deviceHeader(row,name,peer?.ready?'Connected':updateStatus(board.octopus_id)||(peer?.enrolled?'Not responding':'Not added'));
+   row.dataset.octopusId=board.octopus_id;actions.append(Object.assign(button('Remove',()=>remove(board),'Remove '+name),{className:'primary danger'}),button('Replace',()=>replace(board),'Replace '+name),button('Settings',()=>deviceSettings(board),'Settings for '+name));
    rows.push(row);
   }
   replaceChanged($('managedAmityList'),...rows);

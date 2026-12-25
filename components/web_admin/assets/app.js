@@ -95,7 +95,8 @@ async function readStatus(){return window.amityInterface.projectStatus(await req
 async function selectActivity(activityId,configRevision){
  return window.amityInterface.wait(await request('activity-editor/activity',{request_id:requestId(),activity_id:activityId,expected_config_revision:configRevision,expected_state_revision:String(state.state_revision||'0'),expected_boot_id:state.boot_id}));
 }
-function button(text,handler){const b=document.createElement('button');b.textContent=text;b.addEventListener('click',run(handler));return b;}
+// A button that every row repeats has a name that includes its row, for screen readers.
+function button(text,handler,name){const b=document.createElement('button');b.textContent=text;if(name)b.setAttribute('aria-label',name);b.addEventListener('click',run(handler));return b;}
 function cancelOnBackdrop(dialog,cancel){
  let pressedOutside=false;
  const outside=event=>{const box=dialog.getBoundingClientRect();return event.clientX<box.left||event.clientX>=box.right||event.clientY<box.top||event.clientY>=box.bottom;};
@@ -206,7 +207,7 @@ function activitiesScanning(){return !!(scanPending||state.discovering||(scanAft
 function updateActivityState(){
  document.querySelectorAll('#activityList article').forEach((row,index)=>{
   const a=config.activities[index],start=row.querySelector('[data-start]');
-  setText(start,activityActive(a)?'Repair':'Start');
+  setText(start,activityActive(a)?'Repair':'Start');start.setAttribute('aria-label',`${start.textContent} ${row.querySelector('.activity-name').textContent}`);
   start.disabled=activityLocked()||!matchesSaved(a);
   start.title=matchesSaved(a)?'':'Save activity changes before starting.';
   row.querySelectorAll('[data-edit], [data-delete]').forEach(b=>{b.disabled=activityLocked()||activityActive(a);b.title=activityActive(a)?activeActivityMessage:'';});
@@ -229,7 +230,7 @@ function openActivityEditor(target=null,recommendation=null){
  if(activityActive(target))return message(activeActivityMessage,true);
  const suggested=recommendation!==null;
  if(!target&&!suggested&&config.activities.length>=16)return message('Up to 16 activities are supported.',true);
- editingActivity={target,recommendation,activity:structuredClone(target||(suggested?recommendations[recommendation]:{name:'New activity',display:'',source:'',audio:''}))};
+ editingActivity={target,recommendation,activity:structuredClone(target||(suggested?recommendations[recommendation]:{name:'New activity',display:'',source:'',audio:''})),opener:document.activeElement};
  $('activityEditorTitle').textContent=target||suggested?'Edit activity':'Add activity';
  $('activityForm').querySelector('button[type=submit]').textContent=target||suggested?'OK':'Add';
  $('activityFields').replaceChildren(activityFields(editingActivity.activity,()=>{dismissError($('activityEditor'));updateActivityEditor();}));
@@ -322,7 +323,12 @@ $('activityForm').addEventListener('submit',modalAction(()=>{applyActivityDraft(
 $('cancelActivity').addEventListener('click',()=>{if(!activityLocked())$('activityEditor').close();});
 cancelOnBackdrop($('activityEditor'),()=>{if(!activityLocked())$('activityEditor').close();});
 $('activityEditor').addEventListener('cancel',e=>{if(activityLocked())e.preventDefault();});
-$('activityEditor').addEventListener('close',()=>{editingActivity=null;});
+$('activityEditor').addEventListener('close',()=>{
+ const editor=editingActivity;editingActivity=null;if(!editor||editor.opener.isConnected)return;
+ // Its row was built again. The first button is Edit, or Repair while the activity is active.
+ const row=editor.recommendation===null?$('activityList').children[config.activities.indexOf(editor.target)]:$('recommendationList').querySelector(`[data-recommendation="${editor.recommendation}"]`);
+ (row?.querySelector('button:enabled')||$('addActivity')).focus();
+});
 $('editorStart').addEventListener('click',modalAction(async()=>{
  let activity=editingActivity.target;
  if(!matchesSaved(editingActivity.activity,activity)){
@@ -380,8 +386,10 @@ function renderActivities(){
   const badge=document.createElement('span');badge.className='activity-badge';badge.textContent='Active';badge.hidden=true;
   heading.append(title,badge);
   const controls=document.createElement('div');controls.className='activity-controls';
-  const edit=button('Edit',()=>openActivityEditor(a));edit.dataset.edit='';edit.className='quiet';
-  const remove=button('Delete',()=>{if(activityLocked())return;if(activityActive(a))return message(activeActivityMessage,true);config.activities.splice(index,1);renderActivities();});remove.dataset.delete='';remove.className='danger quiet';
+  const edit=button('Edit',()=>openActivityEditor(a),`Edit ${a.name}`);edit.dataset.edit='';edit.className='quiet';
+  const remove=button('Delete',()=>{if(activityLocked())return;if(activityActive(a))return message(activeActivityMessage,true);config.activities.splice(index,1);renderActivities();
+   // The next row takes this place. Its handle, unlike its Delete, is safe with a key still held.
+   ($('activityList').children[Math.min(index,config.activities.length-1)]?.querySelector('[data-drag]')||$('addActivity')).focus();},`Delete ${a.name}`);remove.dataset.delete='';remove.className='danger quiet';
   const start=button('Start',()=>startActivity(a));start.dataset.start=index;start.className='primary';
   controls.append(edit,remove,start);
   row.append(dragHandle(index,a),heading,controls);list.append(row);
@@ -401,8 +409,8 @@ function addRecommendation(a){
 function renderRecommendations(){
  $('recommendationList').replaceChildren();
  recommendations.forEach((a,index)=>{if(config.activities.some(existing=>is_equivalent(a,existing)))return;const row=document.createElement('div');row.className='recommendation actions';row.dataset.recommendation=index;const name=document.createElement('span');name.className='recommendation-name';name.textContent=a.name;
- const edit=button('Edit',()=>openActivityEditor(null,index));
- const add=button('Add',()=>addRecommendation(a));add.dataset.addRecommendation='';add.disabled=config.activities.length>=16;row.append(name,edit,add);$('recommendationList').append(row);});$('recommendations').hidden=!$('recommendationList').childElementCount;updateActivityButtons();
+ const edit=button('Edit',()=>openActivityEditor(null,index),`Edit ${a.name}`);
+ const add=button('Add',()=>addRecommendation(a),`Add ${a.name}`);add.dataset.addRecommendation='';add.disabled=config.activities.length>=16;row.append(name,edit,add);$('recommendationList').append(row);});$('recommendations').hidden=!$('recommendationList').childElementCount;updateActivityButtons();
 }
 // Equipment on several adapters is listed once for each.
 function sameAmity(a,b){return a.port?.octopus_id===b.port?.octopus_id;}
@@ -813,6 +821,12 @@ function renderFirmwareDistribution(job,record){
  }
  saveFirmwareUpdate();return false;
 }
+// The visible percentage changes too often to be read aloud, so quarters are announced.
+function showUploadProgress(percent){
+ const status=$('firmwareUpdateStatus');let shown=status.querySelector('span');
+ if(!shown){shown=document.createElement('span');shown.setAttribute('aria-hidden','true');status.append(shown);}
+ setText(shown,` ${percent}%.`);setText($('uploadAnnouncement'),percent<25?'':`${Math.floor(percent/25)*25}% uploaded.`);
+}
 function firmwareWaitMessage(text){setText($('firmwareUpdateStatus'),text);$('uploadProgress').removeAttribute('value');}
 function firmwareFailed(text){firmwareWaitMessage('');message(text,true);}
 function requireFirmwareLogin(record){
@@ -894,10 +908,10 @@ $('firmware').addEventListener('change',run(async e=>{
   const result=await new Promise((resolve,reject)=>{
    const xhr=new XMLHttpRequest();xhr.open('POST','/api/firmware');xhr.setRequestHeader('Authorization','Bearer '+token);xhr.setRequestHeader('Content-Type','application/octet-stream');
    if(comparison===null||comparison<0)xhr.setRequestHeader('X-Amity-Confirm-Version',current);
-   xhr.upload.onprogress=p=>{if(p.lengthComputable){progress.value=p.loaded/p.total*100;$('firmwareUpdateStatus').textContent=`Uploading firmware… ${Math.round(progress.value)}%.`;}};
+   xhr.upload.onprogress=p=>{if(p.lengthComputable){progress.value=p.loaded/p.total*100;showUploadProgress(Math.round(progress.value));}};
    xhr.onload=()=>{if(xhr.status===200)return resolve({});let error=xhr.responseText;try{error=JSON.parse(error).error||error;}catch{}reject(Object.assign(Error(error||'Firmware upload failed.'),{status:xhr.status}));};
    xhr.onerror=xhr.ontimeout=()=>resolve({uncertain:true});xhr.timeout=120000;xhr.send(file);
-  });
+  }).finally(()=>setText($('uploadAnnouncement'),''));
   record.uncertain=!!result.uncertain;record.startedAt=Date.now();await waitForFirmware();
  }catch(error){
   if(firmwareUpdating){firmwareUpdating=false;sessionStorage.removeItem(firmwareUpdateKey);$('firmwareUpdate').hidden=true;$('admin').hidden=false;$('logout').hidden=false;}

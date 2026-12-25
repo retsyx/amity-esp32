@@ -115,7 +115,7 @@ def main():
             def edit(name):
                 row = page.locator('[data-recommendation]').filter(has=page.get_by_text(name, exact=True))
                 expect(row).to_have_count(1)
-                row.get_by_role('button', name='Edit', exact=True).click()
+                row.get_by_role('button', name=f'Edit {name}', exact=True).click()
                 return tuple(fields.nth(i).input_value() for i in (1, 2, 3))
 
             scan(FOUND)
