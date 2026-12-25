@@ -44,6 +44,9 @@ public:
     // ordering before reusing it, and keep it alive until that publication.
     bool send_async_guarded(const Frame &frame, ExecutionFence fence, TxCompletion &completion,
                             unsigned attempts = 1);
+    // Logs a frame that the caller cannot submit because all of its trackers
+    // are with frames in the FIFOs, like one that a full FIFO rejects.
+    void log_fifo_full(const Frame &frame) const;
     bool receive(Frame &frame, uint32_t timeout_ms = 0);
     Statistics statistics() const;
     bool idle() const;

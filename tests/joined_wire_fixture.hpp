@@ -77,6 +77,7 @@ bool Bus::install_receive_policy(ReceivePolicy policy){impl_->address=policy.ack
 bool Bus::send_guarded(const Frame& frame,ExecutionFence fence,unsigned attempts){return joined::submit(*impl_,frame,fence,nullptr,attempts);}
 bool Bus::send_async_guarded(const Frame& frame,ExecutionFence fence,TxCompletion& completion,unsigned attempts){return joined::submit(*impl_,frame,fence,&completion,attempts);}
 bool Bus::receive(Frame& frame,uint32_t){if(impl_->received.empty())return false;frame=impl_->received.front();impl_->received.pop_front();return true;}
+void Bus::log_fifo_full(const Frame&)const{}
 Statistics Bus::statistics()const{return {};}
 bool Bus::idle()const{return !impl_->engine.busy()&&!impl_->active&&impl_->queue.empty();}
 }

@@ -114,7 +114,7 @@ static std::vector<SentFrame> fixture_sent;
 static std::vector<SentFrame> fixture_transmitted;
 struct SubmittedFrame { int gpio; cec::Frame frame; unsigned attempts; };
 [[maybe_unused]] static std::vector<SubmittedFrame> fixture_submitted;
-[[maybe_unused]] static std::vector<SubmittedFrame> fixture_fifo_dropped;
+static std::vector<SubmittedFrame> fixture_fifo_dropped;
 struct GuardedFrame { int gpio; cec::Frame frame; cec::ExecutionFence fence; unsigned attempts = 0; };
 static std::vector<GuardedFrame> fixture_guarded;
 static std::deque<SentFrame> fixture_incoming;
@@ -263,6 +263,7 @@ bool Bus::receive(Frame &frame, uint32_t) {
     if (impl_->received.empty()) return false;
     frame = impl_->received.front(); impl_->received.pop_front(); return true;
 }
+void Bus::log_fifo_full(const Frame& frame) const { fixture_fifo_dropped.push_back({impl_->gpio, frame, 0}); }
 Statistics Bus::statistics() const { return {}; }
 bool Bus::idle() const {
     return std::none_of(fixture_pending.begin(), fixture_pending.end(),

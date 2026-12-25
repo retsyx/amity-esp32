@@ -139,6 +139,46 @@ static void dropped_step_frame_is_not_retried(){
     std::puts("A recipe step whose frame the full CEC FIFO drops completes once and the recipe goes on");
 }
 
+// Both wires hold as many frames as they can when a button and an answer have
+// one more to send. As with any frame that finds the FIFO full, each drop is
+// logged once, with its bytes, and counted, and nothing sends it later.
+static void frame_dropped_behind_full_wires_is_logged(){
+    fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;
+    LocalHubService hub;assert(fixture_start(hub,1,2)==ESP_OK);
+    assert(fixture_configure(hub,{{"Watch","TV","Source","Source","",0}}));run_one_command();fixture_finish_discovery(hub);
+    fixture_tick=0;assert(hub.request_activity(0)==ESP_OK);run_one_command();finish_recipe(hub,0);run_idle(4);
+    fixture_admission=[](int gpio,const cec::Frame& frame){
+        const auto queued=std::count_if(fixture_pending.begin(),fixture_pending.end(),[&](const auto& tx){return tx.gpio==gpio;});
+        if(queued<16)return true;
+        fixture_fifo_dropped.push_back({gpio,frame,0});return false;
+    };
+    fixture_async_autocomplete=false;
+    const auto ask=[](int gpio){fixture_incoming.push_back({gpio,gpio==1?cec::Frame{{0x04,0x46},2}:cec::Frame{{0x40,0x46},2},1,0});};
+    for(unsigned n=0;n<16;++n){ask(1);ask(2);}
+    run_idle(4);
+    std::printf("queued=%zu\n",fixture_pending.size());
+    assert(fixture_pending.size()==32&&fixture_fifo_dropped.empty());
+    const auto dropped=[&](const char* what,int gpio,uint8_t opcode,auto action){
+        const auto errors=hub.snapshot().tx_errors;fixture_fifo_dropped.clear();
+        action();run_idle(4);
+        const auto logged=std::count_if(fixture_fifo_dropped.begin(),fixture_fifo_dropped.end(),[&](const auto& tx){return tx.gpio==gpio&&tx.frame.size>1&&tx.frame.data[1]==opcode;});
+        const auto counted=hub.snapshot().tx_errors-errors;
+        std::printf("%s: logged=%zu matching=%zd counted=%u\n",what,fixture_fifo_dropped.size(),ssize_t(logged),counted);
+        return fixture_fifo_dropped.size()==1&&logged==1&&counted==1;
+    };
+    const bool answer=dropped("answer",2,0x47,[&]{ask(2);});
+    const bool tapped=dropped("tapped button",2,0x44,[&]{assert(hub.press_key(0x01));run_one_command();});
+    const bool held=dropped("held button",2,0x44,[&]{assert(hub.press_key(0x02,true));run_one_command();run_idle(40);assert(hub.release_key(0x02));run_one_command();});
+    assert(answer&&tapped&&held);
+    fixture_fifo_dropped.clear();fixture_sent.clear();
+    fixture_complete_all();fixture_async_autocomplete=true;run_idle(8);
+    assert(count(2,{0x44,0x01})==0&&count(2,{0x44,0x02})==0); // Nothing kept them for later.
+    assert(hub.press_key(0x03));run_one_command();run_idle(4);
+    assert(count(2,{0x44,0x03})==1&&fixture_fifo_dropped.empty());
+    fixture_admission={};fixture_tick=100000;
+    std::puts("A frame dropped because both wires are backed up is logged and counted once");
+}
+
 // A main recipe with its display on adapter 1: the next step, on adapter 0,
 // waits for adapter 1's TX, which the planner's own predicate cannot see.
 static void display_tx_on_other_adapter_holds_next_step(){
@@ -613,6 +653,7 @@ int main(int argc,char** argv){
     else if(scenario=="ipc-full")steps_with_full_ipc();
     else if(scenario=="ipc-slots")step_holds_no_ipc_slot();
     else if(scenario=="fifo-full-drop")dropped_step_frame_is_not_retried();
+    else if(scenario=="wires-full-drop")frame_dropped_behind_full_wires_is_logged();
     else if(scenario=="display-other-adapter")display_tx_on_other_adapter_holds_next_step();
     else if(scenario=="source-other-adapter")source_frames_on_other_adapter_hold_next_step();
     else if(scenario=="reaction-frame")reaction_frame_holds_first_step();

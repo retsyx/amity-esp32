@@ -453,6 +453,7 @@ bool Bus::receive(Frame &frame, uint32_t timeout_ms) {
     if (!impl_) return false;
     return impl_->started && xQueueReceive(impl_->rx, &frame, pdMS_TO_TICKS(timeout_ms)) == pdTRUE;
 }
+void Bus::log_fifo_full(const Frame& frame) const { if (impl_) impl_->log_fifo_full(frame); }
 Statistics Bus::statistics() const {
     if (!impl_) return {};
     auto &r = Impl::runtime();

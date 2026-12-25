@@ -605,6 +605,11 @@ static void full_fifo_tests() {
         assert(!bus.send_guarded(longest,{}));
         assert(warning_logs.back() == "TX dropped: FIFO full (GPIO 34, 16 bytes: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f)");
         drain();
+
+        // A caller that has no tracker left for a frame reports the same drop.
+        const auto untracked = warning_logs.size();
+        bus.log_fifo_full(release);
+        assert(warning_logs.size() == untracked + 1 && warning_logs.back() == "TX dropped: FIFO full (GPIO 34, 2 bytes: 4f 45)");
     }
     assert(!timer && tasks.empty() && !output_low);
     // Total capacity includes a live first attempt on a stuck wire.

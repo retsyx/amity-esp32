@@ -70,7 +70,7 @@ struct HubService::Adapter : Transport {
     uint8_t front_address=15,back_address=15;uint16_t fallback_physical=0x1000;
     uint8_t requested_scan_sides=3;bool scan_running=false;
     std::array<int64_t,2> last_scan{{-120000000,-120000000}};int64_t last_claim=-5000000;
-    uint32_t dropped_tx=0,discovery_generation=0,thefts=0;Flight* sending_key=nullptr;
+    uint32_t dropped_tx=0,discovery_generation=0,thefts=0;Flight** sending_key=nullptr; // Where send() leaves the record of a button press.
     bool setting_activity=false,pacing_receive=false,emitting_key_cleanup=false;
     enum class DiscoveryPhase {Idle,Claim,ScanBack,BackReplies,ScanFront,FinalReplies};
     struct DiscoveryState {DiscoveryPhase phase=DiscoveryPhase::Idle;uint8_t address=0,sides=0;int64_t deadline=0,quiet_since=0;}discovery;
@@ -611,14 +611,12 @@ struct HubService::Impl : Adapter {
         auto recipient=resolve_key_role(Hub::audio_key(raw),command);if(command.discovery_sides)return false;
         if(!recipient){state.phase=KeyPhase::failed;state.waiting=false;if(state.emitted)key_cleanup_roles|=key_role(raw);return true;}
         if(!state.emitted)state.mapped=recipient->engine->hub.translated_key(raw);
-        auto* flight=recipient->engine->reserve_flight();
-        if(!flight){state.phase=KeyPhase::failed;state.waiting=false;if(state.emitted)key_cleanup_roles|=key_role(raw);return true;}
-        flight->key=raw;flight->instance=state.instance;
-        auto& engine=*recipient->engine;engine.sending_key=flight;
+        Flight* flight=nullptr;
+        auto& engine=*recipient->engine;engine.sending_key=&flight;
         const auto* previous=engine.executing_auth;engine.executing_auth=nullptr;
         const bool sent=engine.hub.transmit_key(recipient->device,state.mapped,Hub::audio_key(raw));
         engine.executing_auth=previous;engine.sending_key=nullptr;
-        if(sent){state.waiting=true;state.emitted=true;flight->mapped=state.mapped;flight->press=engine.hub.last_playback_press();}else{flight->used=false;state.phase=KeyPhase::failed;state.waiting=false;if(state.emitted)key_cleanup_roles|=key_role(raw);}
+        if(sent){state.waiting=true;state.emitted=true;flight->key=raw;flight->instance=state.instance;flight->mapped=state.mapped;flight->press=engine.hub.last_playback_press();}else{state.phase=KeyPhase::failed;state.waiting=false;if(state.emitted)key_cleanup_roles|=key_role(raw);}
         return true;
     }
 
@@ -1755,9 +1753,13 @@ bool HubService::Adapter::send(BusSide side, uint8_t destination, const uint8_t 
         }
         const unsigned attempts = data[0] == 0x44 ? 1 : 3;
         const bool paced=setting_activity||pacing_receive||emitting_key_cleanup;
-        auto *flight = sending_key && data[0] == 0x44 ? sending_key : paced ? reserve_flight() : nullptr;
+        const bool pressed=sending_key&&data[0]==0x44,recorded=pressed||paced;
+        auto *flight = recorded ? reserve_flight() : nullptr;
+        if (pressed) *sending_key = flight;
+        // The records cover every slot of both FIFOs: without one, those are full.
+        if (recorded && !flight) bus.log_fifo_full(frame);
         const bool sent = flight ? bus.send_async_guarded(frame, fence, flight->completion, attempts) :
-            !paced && bus.send_guarded(frame, fence, attempts);
+            !recorded && bus.send_guarded(frame, fence, attempts);
         if(pacing_receive&&(data[0]==0x36||data[0]==0x86))ESP_LOGI(TAG,
             "Source policy TX adapter=%u side=%s destination=%u opcode=%02x admitted=%d",
             adapter_id,side==BusSide::Front?"front":"back",destination,data[0],sent);
