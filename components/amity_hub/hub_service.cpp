@@ -77,6 +77,8 @@ struct HubService::Adapter : Transport {
     // One side's polls. The last one reached its wire, or is sent again because an earlier one did.
     struct Polls {cec::TxCompletion completion;bool waiting=false,reached=false,claiming=false;uint8_t candidate=0,nacks=0,repeats=0;};
     std::array<Polls,2> polls;
+    // By side: what devices told about themselves while Amity was being updated.
+    std::array<std::vector<cec::Frame>,2> told;
     const system::OwnedAuthorization* executing_auth=nullptr;
     bool executing_activity_step=false;uint32_t executing_activity_instance=0;
     uint64_t received_generation=0;
@@ -102,6 +104,7 @@ struct HubService::Adapter : Transport {
     bool knows_source_at(uint16_t physical) const override;
     uint16_t reported_at(const system::QualifiedDeviceName& equipment) const override;
     uint8_t receive();
+    void listen();
     bool discovery_pending() const;
     void begin_claims();
     bool first_claims() const;
@@ -1606,6 +1609,8 @@ struct HubService::Impl : Adapter {
             p.splice_staged_step();
             if(p.pending_settings)p.complete_settings(uint64_t(esp_timer_get_time())/1000);
             if(p.maintenance_started)p.maintenance_applied.store(p.wires_idle());
+            // Saving settings is over at once, so what comes in then can wait.
+            if(p.maintenance_started&&!p.settings_paused)for(uint8_t id=0;id<amity::max_tentacles;++id)if(auto* engine=p.adapter(id))engine->listen();
             bool changed=p.receive_reports(),pending=false;
             changed=p.purge_canceled_activity()||changed;
             if(p.execution_enabled&&!p.maintenance_started&&!p.retiring.load()){
@@ -1816,9 +1821,12 @@ uint8_t HubService::Adapter::receive() {
         cec::Frame frame;
         for (const auto side : {BusSide::Front, BusSide::Back}) {
             auto &bus = side == BusSide::Front ? front : back;
+            auto &earlier = told[side == BusSide::Front ? 0 : 1];
             // Bounded draining prevents a noisy bus starving user commands.
             for (unsigned n = 0; n < 32; ++n) {
-                const bool heard = bus.receive(frame);
+                const bool kept = !earlier.empty();
+                if (kept) { frame = earlier.front(); earlier.erase(earlier.begin()); }
+                const bool heard = kept || bus.receive(frame);
                 if (!heard && !hub.unanswered(side, frame)) break;
                 if (heard) ESP_LOGD(TAG, "%s RX %02x:%02x (%u)", side == BusSide::Front ? "front" : "back",
                          frame.data[0], frame.size > 1 ? frame.data[1] : 0, frame.size);
@@ -1848,6 +1856,24 @@ uint8_t HubService::Adapter::receive() {
             }
         }
         return received;
+    }
+// Nothing may be sent during an update, so nothing is handled then. Afterwards
+// nobody waits for an answer any more, and what was put on the display is over.
+// What a device told about itself still holds. The last of each is left for
+// receive(), which can then ask for what is missing.
+void HubService::Adapter::listen() {
+        cec::Frame frame;
+        for (const auto side : {BusSide::Front, BusSide::Back}) {
+            auto &bus = side == BusSide::Front ? front : back;
+            auto &kept = told[side == BusSide::Front ? 0 : 1];
+            while (bus.receive(frame)) {
+                // Its HDMI address, vendor ID or the lack of one, name and volume.
+                const auto op = frame.size > 1 ? frame.data[1] : uint8_t{0xff};
+                if (op != 0x84 && op != 0x87 && op != 0x47 && op != 0x7a && !(op == 0 && frame.size > 2 && frame.data[2] == 0x8c)) continue;
+                kept.erase(std::remove_if(kept.begin(), kept.end(), [&](const auto &last) { return last.source() == frame.source() && last.data[1] == op; }), kept.end());
+                kept.push_back(frame);
+            }
+        }
     }
 bool HubService::Adapter::discovery_pending() const {
         return requested_scan_sides || discovery.phase != DiscoveryPhase::Idle;

@@ -5,6 +5,7 @@ ownership remain independent of boot identities; only this intentional reboot
 may refresh those identities, after fresh authenticated evidence.
 """
 
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 import hashlib
@@ -12,9 +13,11 @@ import http.client
 import json
 from pathlib import Path
 import re
+import socket
 import struct
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request
 
 from .discovery import _identifier
@@ -27,6 +30,10 @@ _IDENTIFIER = re.compile(r"[0-9A-Za-z-]+")
 _MAX_IMAGE = 0x3cd000
 _TRANSIENT = (OSError, URLError, http.client.HTTPException)
 _READ_ERRORS = (*_TRANSIENT, AmityHTTPError)
+# More than the socket buffers on both sides hold, so once all of it is sent
+# the main is storing the update.
+_ABANDONED_BYTES = 256 * 1024
+_SEND_BUFFER_BYTES = 16 * 1024
 
 
 def _retryable(error):
@@ -160,6 +167,63 @@ def _peers(system):
     return peers
 
 
+def _upload_headers(main, bundle, running):
+    """The page's headers for this file, with the comparison of its version to the running one."""
+    headers = {"Accept": "application/json", "Content-Type": "application/octet-stream",
+               "Authorization": "Bearer " + main._token}
+    # Like the UI, confirm only an older or incomparable version. A
+    # firmware that misjudges an upgrade as a downgrade must reject it.
+    comparison = compare_firmware_versions(bundle.version, running)
+    if comparison is None or comparison < 0:
+        headers["X-Amity-Confirm-Version"] = running
+    return headers, comparison
+
+
+@contextmanager
+def abandoned_upload(main, bundle, *, timeout=120):
+    """Send the first part of an update as the page does; close the connection after the body.
+
+    The main waits 15 seconds for more of the file, so the body must be
+    shorter. It answers no other request meanwhile. An incomplete image is
+    never started: the main must keep running the firmware that it has.
+    """
+    _positive_seconds(timeout, "Upload timeout")
+    if len(bundle.data) < 2 * _ABANDONED_BYTES:
+        raise ValueError("This update file is too short to abandon its upload")
+    main.authenticate()
+    before = main.request("/api/setup")
+    headers, _ = _upload_headers(main, bundle, before["version"])
+    origin = urlsplit(main.url)
+    connection = http.client.HTTPSConnection(origin.hostname, origin.port or 443, timeout=timeout,
+                                             context=main._ssl_context)
+    try:
+        connection.connect()
+        connection.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, _SEND_BUFFER_BYTES)
+        connection.putrequest("POST", "/api/firmware")
+        for name, value in {**headers, "Content-Length": str(len(bundle.data))}.items():
+            connection.putheader(name, value)
+        connection.endheaders()
+        connection.send(bundle.data[:_ABANDONED_BYTES])
+        event("firmware.upload_paused", dut=main.name, sent_bytes=_ABANDONED_BYTES)
+        yield
+    finally:
+        connection.close()
+    deadline = time.monotonic() + timeout
+    while (job := main.request("/api/updates/cohort")).get("phase") == "uploading":
+        if time.monotonic() >= deadline:
+            raise AssertionError("The main still waits for a firmware upload whose connection is closed")
+        time.sleep(.1)
+    stored = [int(row.get("offset", 0)) for row in job.get("targets", ())
+              if row.get("octopus_id") == main.identity.device_id]
+    if (job.get("phase") != "failed" or job.get("image_elf_sha256") != bundle.image_elf_sha256
+            or len(stored) != 1 or not 0 < stored[0] < bundle.image_bytes):
+        raise AssertionError("The main did not store a part of the firmware before its upload was abandoned")
+    after = main.request("/api/setup")
+    if any(after.get(key) != before.get(key) for key in ("boot_id", "image_elf_sha256")):
+        raise AssertionError("The main restarted after an abandoned firmware upload")
+    event("firmware.upload_abandoned", dut=main.name, stored_bytes=stored[0])
+
+
 class FirmwareUpgrade:
     """Observe all targets, then refresh only this fixture's reboot fences."""
 
@@ -247,13 +311,7 @@ class FirmwareUpgrade:
 
     def _upload(self, running, deadline):
         self.main.authenticate()
-        headers = {"Accept": "application/json", "Content-Type": "application/octet-stream",
-                   "Authorization": "Bearer " + self.main._token}
-        # Like the UI, confirm only an older or incomparable version. A
-        # firmware that misjudges an upgrade as a downgrade must reject it.
-        comparison = compare_firmware_versions(self.bundle.version, running)
-        if comparison is None or comparison < 0:
-            headers["X-Amity-Confirm-Version"] = running
+        headers, comparison = _upload_headers(self.main, self.bundle, running)
         request = Request(self.main.url + "/api/firmware", data=self.bundle.data, headers=headers)
         self._attempted = True
         self._note("upload_once", image_elf_sha256=self.bundle.image_elf_sha256,

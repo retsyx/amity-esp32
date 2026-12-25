@@ -1674,6 +1674,14 @@ scenario then reboots the main during the second secondary's transfer and
 requires, like the first part of the upgrade scenario, that every board still
 runs its original firmware and that the saved activity and settings remain.
 
+`--test firmware_abandoned --firmware PATH` also runs alone and is a stage of
+the full suite. With no activity on, it uploads the first part of the file to
+the main, turns a simulated player on, which announces itself, and closes the
+connection as a closed page would. The main must not send that player to
+Standby afterwards for what it announced during the update, and must do so again
+at once for a new announcement. The main has to report the abandoned upload and
+to keep running its firmware without a restart; the file may be of any version.
+
 ## Run functional tests
 
 `activity.py` exercises remote key routing twice: once with the TV/AVR/player
@@ -1975,7 +1983,7 @@ from one source. The suite holds the bench lock
 `test-results/functional/amity-bench.lock`, flashes A onto every DUT, then runs
 in order: CEC responder clearing, factory reset of every DUT, `enrollment`,
 `ble_keyboard`, `all` with the upgrade to B, `consortium_four_duts_main4` with
-the upgrade to C, `firmware_save`, the soak browser test and, only if every
+the upgrade to C, `firmware_save`, `firmware_abandoned`, the soak browser test and, only if every
 earlier stage passed, the soak. A failed stage factory-resets the bench and later stages still
 run. Standard output carries only stage results. RESULTS, under `test-results/`,
 keeps each stage's log and JSON report, the image checksums, `suite.log` (whose

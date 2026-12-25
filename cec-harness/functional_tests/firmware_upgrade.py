@@ -1,11 +1,18 @@
 """Optional all-board firmware prelude with real activities on every owner."""
 
 from copy import deepcopy
+import time
 
 from amity_harness import DUT, TestBed, TvComponent, AvrComponent, PlaybackComponent, PowerState, Key
 from amity_harness.config import current_config
-from amity_harness.firmware import FirmwareBundle, FirmwareUpgrade, saved_configuration, saved_device_settings
+from amity_harness.firmware import (
+    FirmwareBundle, FirmwareUpgrade, abandoned_upload, saved_configuration, saved_device_settings,
+)
 from amity_harness.trace import event
+from functional_tests.hdmi_scan import scanned_devices
+
+# Enough for the main to act on what it received during an update.
+LATE_SECONDS = 3
 
 
 def _equipment(dut):
@@ -194,3 +201,24 @@ def test_firmware_save():
         update = FirmwareUpgrade(main, members, bundle, timeout=runtime.firmware_timeout)
         update.save_during_transfer(
             lambda: main.create_activity("Saved in update", display=tv, audio=avr, source=player))
+
+
+def test_firmware_abandoned():
+    """A player that is turned on while an update is uploaded stays on after the upload is abandoned."""
+    bundle = FirmwareBundle.load(current_config().firmware)
+    with scanned_devices() as (dut, tv, avr, player):
+        for component in (tv, avr, player):
+            component.assert_power(PowerState.STANDBY)
+        with abandoned_upload(dut, bundle):
+            announcement = player.activate()
+            if not announcement.ok:
+                raise AssertionError("The player could not announce itself during the firmware upload")
+        time.sleep(LATE_SECONDS)
+        if player.power != PowerState.ON:
+            raise AssertionError("After an abandoned update, the main turned off a player "
+                                 "for what it had announced during the update")
+        # With no activity on, the same announcement now has its usual effect.
+        now = player.checkpoint()
+        if not player.activate().ok:
+            raise AssertionError("The player could not announce itself after the firmware upload")
+        player.wait_for_power(PowerState.STANDBY, since=now, command="standby", broadcast=True)

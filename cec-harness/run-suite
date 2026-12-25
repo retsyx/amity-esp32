@@ -146,6 +146,9 @@ run_test consortium-main4 --test consortium_four_duts_main4 --firmware "$results
     || recover consortium-main4
 # It abandons the update that it starts, so every DUT keeps image C.
 run_test firmware-save --test firmware_save --firmware "$results/amity-update-B.bin" || recover firmware-save
+# The upload stops part way, so the main keeps image C as well.
+run_test firmware-abandoned --test firmware_abandoned --firmware "$results/amity-update-B.bin" \
+    || recover firmware-abandoned
 run_stage browser env PYTHONPATH=cec-harness "$python" -B cec-harness/browser_tests/soak_browser.py \
     || failed+=(browser)
 if [[ $soak -eq 0 ]]; then

@@ -134,6 +134,78 @@ static void foreign_activity_still_caches_local_player(){
         return d.side==m::Side::back&&d.logical_address==8&&d.osd_name=="Player"&&d.physical_address==0x2000&&d.vendor_id==0x123456;
     }));
 }
+// While Amity is being updated nothing may be sent, so nothing is answered or
+// acted on. That does not come later either: the player that was switched on
+// then, with its own remote, stays on. Only what devices told about themselves
+// is learned, and whatever is missing is asked for once the update is over.
+static void what_is_heard_during_an_update(){
+    // The receive queue of a wire has room for 32 messages. Newer ones are lost.
+    const auto hear=[](cec::Frame frame,int gpio=2){
+        if(std::count_if(fixture_incoming.begin(),fixture_incoming.end(),[&](const auto& f){return f.gpio==gpio;})<32)fixture_incoming.push_back({gpio,frame});
+        run_idle(1);
+    };
+    const auto update=[&](HubService& hub,const std::function<void()>& meanwhile){
+        assert(hub.begin_maintenance()==ESP_OK);run_idle(1);assert(hub.maintenance_ready());fixture_sent.clear();
+        meanwhile();fixture_time+=600000000;run_idle(4);
+        if(!fixture_sent.empty())std::fprintf(stderr,"%zu messages were sent during the update\n",fixture_sent.size());
+        assert(fixture_sent.empty());hub.end_maintenance();run_idle(12);
+    };
+    const auto sent=[](uint8_t op){return std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& f){return f.frame.size>1&&f.frame.data[1]==op;});};
+    bool late=false;
+    const auto nothing_late=[&](const char* when){
+        for(const auto& f:fixture_sent)std::fprintf(stderr,"%s, after the update: gpio %d %02x:%02x\n",when,f.gpio,f.frame.data[0],f.frame.data[1]);
+        late=late||!fixture_sent.empty();
+    };
+    {   // Nothing is on.
+        reset_fixture(true);LocalHubService hub;start(hub);const auto own=back_address(hub);
+        receive({{0x8f,0x84,0x20,0,4},5});metadata(hub);
+        update(hub,[&]{
+            hear({{0x8f,0x82,0x20,0},4});
+            for(const uint8_t question:{0x83,0x8c,0x46,0x8f,0x9f})hear({{static_cast<uint8_t>(0x80|own),question},2});
+        });
+        nothing_late("Nothing on");
+        // The next one is judged at once, as always.
+        fixture_sent.clear();receive({{0x8f,0x82,0x20,0},4});assert(sent(0x36)==2);
+    }
+    {   // An activity is current, and it stays that.
+        reset_fixture(true);LocalHubService hub;start(hub);
+        assert(fixture_configure(hub,{{"Watch","TV","Source","Source","",0}}));run_one_command();
+        assert(hub.request_activity(0)==ESP_OK);run_one_command();run_idle(16);assert(hub.snapshot().current_activity==0);
+        receive({{0x8f,0x84,0x20,0,4},5});metadata(hub);
+        update(hub,[&]{hear({{0x8f,0x82,0x20,0},4});});
+        assert(hub.snapshot().current_activity==0);nothing_late("Activity on");
+        fixture_sent.clear();receive({{0x8f,0x82,0x20,0},4});assert(first(0x36,8)<fixture_sent.size()&&first(0x86)<fixture_sent.size());
+    }
+    {   // A player that Amity does not know introduces itself, after much else.
+        reset_fixture(true);LocalHubService hub;start(hub);const auto own=back_address(hub);const auto generation=hub.snapshot().discovery_generation;
+        assert(!peer(hub));
+        update(hub,[&]{
+            for(unsigned n=0;n<50;++n)hear({{static_cast<uint8_t>(0x40|own),0x8f},2});
+            hear({{0x8f,0x84,0x30,0,4},5});hear({{0x8f,0x87,0x12,0x34,0x56},5});hear({{0x8f,0x84,0x20,0,4},5});
+        });
+        const auto d=peer(hub);
+        if(!d)std::fprintf(stderr,"The player that introduced itself during the update is unknown\n");
+        late=late||!d||sent(0x90);
+        if(d){
+            assert(d->physical_address==0x2000&&d->type==4&&d->vendor_id==0x123456);
+            assert(first(0x46,8)<fixture_sent.size());only_targeted_identity_and_standby();assert(!sent(0x36));
+            metadata(hub);no_enumeration(hub,generation);
+        }
+    }
+    {   // The name and the volume that a device told are those it has now.
+        reset_fixture(true);LocalHubService hub;start(hub);const auto own=back_address(hub);
+        assert(fixture_configure(hub,{{"Watch","TV","Source","Source","",0}}));run_one_command();
+        assert(hub.request_activity(0)==ESP_OK);run_one_command();run_idle(16);
+        receive({{0x8f,0x84,0x20,0,4},5});
+        update(hub,[&]{
+            hear({{static_cast<uint8_t>(0x80|own),0x47,'P','l','a','y','e','r'},8});
+            for(const uint8_t volume:{20,30})hear({{static_cast<uint8_t>(0x40|own),0x7a,volume},3});
+        });
+        const auto state=hub.snapshot();assert(peer(hub)&&peer(hub)->name=="Player"&&state.audio_status_known&&state.volume==30);
+    }
+    assert(!late&&"Messages from during an update were handled as current when it ended");
+    fixture_present=false;
+}
 static void malformed_announcements_are_not_cached(){
     reset_fixture();LocalHubService hub;start(hub);const auto generation=hub.snapshot().discovery_generation;
     const auto destination=back_address(hub);
@@ -305,5 +377,6 @@ int main(){
     unselected_player_retains_its_observation();foreign_activity_still_caches_local_player();malformed_announcements_are_not_cached();
     known_peer_is_asked_again_for_a_missing_name();known_peer_is_asked_again_for_a_missing_vendor_id();refused_name_request_is_asked_again();known_peer_is_asked_again_for_a_missing_type();
     identity_queries_are_not_activity_work();activity_settles_only_after_its_own_work();
+    what_is_heard_during_an_update();
     std::puts("Actual worker caches valid player announcements independently of activities/Standby, accepts targeted metadata, preserves observations for later starts, rejects malformed sources, avoids enumeration and never counts identity queries as activity work");
 }
