@@ -48,7 +48,8 @@ bool Engine::begin(const Frame &frame, uint64_t now, FreeTime free_time, Executi
 void Engine::fail(TxResult result) {
     transmitting_ = pending_ = false;
     result_ = result;
-    if (result == TxResult::ArbitrationLost) self_rx_ = false;
+    // Another device may go on with a frame of its own.
+    if (result == TxResult::ArbitrationLost || result == TxResult::LineError) self_rx_ = false;
 }
 
 void Engine::line_error(LineErrorReason reason, uint64_t now, uint64_t gap, bool high) {
@@ -204,7 +205,14 @@ bool Engine::tick(uint64_t now, bool high) {
     }
     // Every bit must return high by 1.75 ms, including ACK. Detect a stuck
     // line before proceeding to the next slot.
-    if (within >= 1800 && !high) { line_error(LineErrorReason::LowLine, now, gap, high); return false; }
+    if (within >= 1800 && !high) {
+        // In the header a line that did go high and fell again is the next bit
+        // of a device with a faster clock that started together with this one.
+        // It goes on, and this frame was not sent.
+        if (byte == 0 && now - falling_ < 1050) fail(TxResult::ArbitrationLost);
+        else line_error(LineErrorReason::LowLine, now, gap, high);
+        return false;
+    }
     return within < (one ? 600u : 1500u);
 }
 
