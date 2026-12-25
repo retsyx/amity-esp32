@@ -108,6 +108,7 @@ static std::function<void(int, const cec::Frame&)> fixture_before_start;
 static bool fixture_late_reply = false;
 static std::function<void()> fixture_delay;
 static unsigned fixture_reply_passes = 128; // Of the owner's task, while a caller waits for its reply.
+static bool fixture_no_memory_for_replies = false;
 static std::vector<cec::Frame> fixture_completed;
 struct SentFrame { int gpio; cec::Frame frame; unsigned attempts = 3; uint32_t timeout_ms = 0; };
 static std::vector<SentFrame> fixture_sent;
@@ -156,7 +157,7 @@ int xQueueReceive(QueueHandle_t q, void *item, unsigned wait) {
 }
 void vQueueDelete(QueueHandle_t q) { assert(q->items.empty()); delete q; }
 SemaphoreHandle_t xSemaphoreCreateMutex() { return new FakeSemaphore{1, 1}; }
-SemaphoreHandle_t xSemaphoreCreateCounting(unsigned capacity, unsigned initial) { return new FakeSemaphore{capacity, initial, true}; }
+SemaphoreHandle_t xSemaphoreCreateCounting(unsigned capacity, unsigned initial) { return fixture_no_memory_for_replies ? nullptr : new FakeSemaphore{capacity, initial, true}; }
 int xSemaphoreTake(SemaphoreHandle_t s, unsigned wait) {
     if(fixture_require_available_mutex&&!s->pump_owner&&wait==portMAX_DELAY)
         assert(s->count&&"Owner snapshot mutex would deadlock this synchronous callback");

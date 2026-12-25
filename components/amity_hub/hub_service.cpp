@@ -126,7 +126,7 @@ struct HubService::Impl : Adapter {
     static void *operator new(size_t size) { auto *p=heap_caps_malloc(size,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT); if(!p)std::abort(); return p; }
     static void operator delete(void *p) { heap_caps_free(p); }
 #endif
-    enum class Kind:uint8_t { Select, Key, Release, Standby, Discover, AuthorityTransition, Retire, MaintenanceBegin, MaintenanceEnd, SettingsCommit,
+    enum class Kind:uint8_t { Select, Key, Release, Standby, Discover, AuthorityTransition, Retire, MaintenanceBegin, SettingsCommit,
         ScopedConfigure, Owned, OwnerActivity, OwnedBind, OwnedFence, OwnedDiscover, OwnedContext, Received, KeyCleanup, KeyRepeat, KeyEdges };
     struct Reply {
         SemaphoreHandle_t done=xSemaphoreCreateCounting(1,0);
@@ -423,7 +423,7 @@ struct HubService::Impl : Adapter {
         if (!commands || !command_slots || !task) return ESP_ERR_INVALID_STATE;
         if (settings_gate.load() && command->kind != Kind::SettingsCommit && command->kind != Kind::Retire &&
             command->kind != Kind::AuthorityTransition && !cleanup(*command)) return ESP_ERR_INVALID_STATE;
-        if (maintenance.load() && command->kind != Kind::MaintenanceBegin && command->kind != Kind::MaintenanceEnd && command->kind != Kind::Retire && !cleanup(*command))
+        if (maintenance.load() && command->kind != Kind::MaintenanceBegin && command->kind != Kind::Retire && !cleanup(*command))
             return ESP_ERR_INVALID_STATE;
         if (authority_transition.load() && command->kind != Kind::AuthorityTransition && !cleanup(*command)) return ESP_ERR_INVALID_STATE;
         const bool configuration = command->kind == Kind::ScopedConfigure;
@@ -1582,9 +1582,10 @@ struct HubService::Impl : Adapter {
             finish(command.reply,{system::AdmissionCode::accepted,{}});return true;
         case K::MaintenanceBegin:
             cancel_owner_activity();accepted_selection.reset();
-            maintenance_started=true;maintenance_applied.store(wires_idle());
+            maintenance_applied.store(wires_idle());
+            // The caller may have given up, or ended it, just now.
+            xSemaphoreTake(lock,portMAX_DELAY);maintenance_started=maintenance.load();xSemaphoreGive(lock);
             finish(command.reply,{system::AdmissionCode::accepted,{}});return true;
-        case K::MaintenanceEnd:maintenance_started=false;maintenance.store(false);maintenance_applied.store(false);finish(command.reply,{system::AdmissionCode::accepted,{}});return true;
         case K::SettingsCommit:
             if(pending_settings||maintenance_started||activity_setup_in_progress()||activity_hub.activity_pending()||step_pending||
                activity_hub.current_activity()>=0||any_keys_active()){command.reply->settings_result=ESP_ERR_INVALID_STATE;settings_gate.store(false);finish(command.reply,{system::AdmissionCode::overloaded,"Stop the activity before changing settings"});return true;}
@@ -2337,15 +2338,21 @@ esp_err_t HubService::begin_maintenance() {
     if (impl_->settings_gate.load()) { xSemaphoreGive(impl_->configuration_gate); return ESP_ERR_INVALID_STATE; }
     impl_->maintenance.store(true);++impl_->activity_instance;
     xSemaphoreGive(impl_->configuration_gate);
-    if (impl_->maintenance_applied.load()) return ESP_OK;
+    if (maintenance_ready()) return ESP_OK;
     const auto result = impl_->request(new (std::nothrow) Impl::ManagementCommand{Impl::Kind::MaintenanceBegin}, 5000);
-    if(!result&&!impl_->maintenance_started.load())impl_->maintenance.store(false);
+    if(!result){xSemaphoreTake(impl_->lock,portMAX_DELAY);if(!impl_->maintenance_started.load())impl_->maintenance.store(false);xSemaphoreGive(impl_->lock);}
     return result ? ESP_OK : result.code == system::AdmissionCode::expired ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_STATE;
 }
+// Takes effect at once. A command to the owner task would need memory, a place
+// in its queue and an answer in time, and without one of them Amity would stay
+// in maintenance until it restarts.
 void HubService::end_maintenance() {
-    impl_->request(new (std::nothrow) Impl::ManagementCommand{Impl::Kind::MaintenanceEnd});
+    xSemaphoreTake(impl_->lock,portMAX_DELAY);
+    // A command that is admitted again must not find the owner still stopped.
+    if(impl_->maintenance.load()){impl_->maintenance_started=false;impl_->maintenance.store(false);}
+    xSemaphoreGive(impl_->lock);
 }
-bool HubService::maintenance_ready() const { return impl_->maintenance_applied.load(); }
+bool HubService::maintenance_ready() const { return impl_->maintenance_started.load() && impl_->maintenance_applied.load(); }
 
 esp_err_t HubService::configure_scoped(std::vector<Activity> activities,std::vector<system::ScopedSelector> selectors,
         OwnedSender sender,system::OctopusId controller,uint64_t revision,std::function<esp_err_t()> commit,uint64_t presentation_revision,std::vector<system::OctopusId> owners,std::function<bool(const Snapshot&)> can_commit){
