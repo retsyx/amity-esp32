@@ -81,6 +81,8 @@ def main(argv=None):
                 value = deepcopy(values[self.path])
                 if value is not None and self.path == '/api/activity-editor/status':
                     value.update({key: editor[key] for key in ('expected_config_revision', 'expected_presentation_revision')})
+                    current = value['current_activity']
+                    value['current_activity_id'] = editor['activities'][current]['activity_id'] if current >= 0 else ''
                 return self.reply(value)
             if self.path.startswith('/api/operations/'):
                 operation = fixture['operations'][self.path.rsplit('/', 1)[-1]]

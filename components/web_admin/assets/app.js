@@ -189,10 +189,11 @@ function rememberSaved(activities=config.activities){
  savedActivities=structuredClone(activities);persistedActivities=activitySnapshot(activities);
  renderDeviceNames();
 }
-function activityActive(activity){const saved=savedEntry(activity);return !!saved&&saved.index===state.current_activity;}
+// By ID: another session can have changed the order since this page read it.
+function activityActive(activity){const saved=savedEntry(activity);return !!saved&&!!state.current_activity_id&&savedActivities[saved.index].activity_id===state.current_activity_id;}
 const activeActivityMessage='Stop this activity before editing or deleting it.';
 function currentActivityUnchanged(activities,currentState=state){
- const current=savedActivities[currentState.current_activity];
+ const current=savedActivities.find(a=>a.activity_id===currentState.current_activity_id);
  if(!current)return true;
  const selected=activities.find(a=>a.activity_id===current.activity_id);
  return !!selected&&activitySnapshot([selected])===activitySnapshot([current]);

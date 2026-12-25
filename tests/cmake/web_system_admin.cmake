@@ -51,5 +51,6 @@ if(AMITY_TEST_TIER STREQUAL sdk)
             admission-failure admission-status scan-refusals replacement-search removal-review removal-reservation-failure
             removal-running-activity removal-marker-failure removal-success removal-forget-failure removal-saved-only
             removal-metadata-only replacement replacement-review request-fields administrative-paths unknown-change
-            update-cohort system-snapshot system-equipment system-peers editor-status-scan-order amity-entered-by-hand sanity)
+            update-cohort system-snapshot system-equipment system-peers editor-status-scan-order
+            editor-status-current-activity amity-entered-by-hand sanity)
 endif()

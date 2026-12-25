@@ -98,6 +98,8 @@ def main():
                       expected_presentation_revision=str(fixture['presentation_revision']),
                       expected_state_revision=str(fixture['state_revision']), expected_boot_id=boot,
                       device_choices=choices(), activity_settling=False)
+        rows, current = fixture['config']['activities'], result['current_activity']
+        result['current_activity_id'] = rows[current]['activity_id'] if 0 <= current < len(rows) else ''
         for device in result['devices']:
             device.update(title=device['name'], location='', name=component(device['name']))
         return result
@@ -564,6 +566,25 @@ def main():
                 assert fixture['config']['activities'][0]['name']=='Music'
                 fixture['config']=baseline;page.reload();expect(page.locator('#admin')).to_be_visible();page.wait_for_function('() => !polling && !activityActionPending')
                 passed('changes saved by another session block stale starts and overwrites')
+                starts.first.click();expect(starts.first).to_have_text('Repair');page.wait_for_function('() => !activityActionPending')
+                rows,badges=page.locator('#activityList article'),page.locator('.activity-badge')
+                def saved_elsewhere(activities,current):
+                    fixture['config']={'activities':activities};fixture['config_revision']+=1;fixture['status']['current_activity']=current;poll()
+                def running(index):
+                    page.wait_for_function('() => !polling');expect(page.locator('#standby')).to_be_visible()
+                    for n in range(2):
+                        mine=n==index;edit_button=rows.nth(n).get_by_role('button',name='Edit',exact=True)
+                        expect(starts.nth(n)).to_have_text('Repair' if mine else 'Start')
+                        expect(badges.nth(n)).to_be_visible(visible=mine);expect(edit_button).to_be_enabled(enabled=not mine)
+                running(0)
+                started,other=deepcopy(fixture['config']['activities'])
+                saved_elsewhere([other,started],1);running(0)
+                rename('Unsaved local',1);poll();running(0);discard.click();running(0)
+                added={**deepcopy(other),'activity_id':'f'*32,'name':'Added elsewhere'}
+                saved_elsewhere([added,other,started],2);running(0)
+                fixture['status']['current_activity']=0;poll();running(None)
+                standby();fixture['config']=baseline;page.reload();expect(rows).to_have_count(2);page.wait_for_function('() => !polling && !activityActionPending')
+                passed('activities reordered or added in another session keep Active and its locks on the running activity')
                 edit();page.locator('#activityFields input').first.fill('Draft survives polling')
                 fixture['status']['discovering']=True;page.evaluate('() => refresh()')
                 assert page.locator('#activityEditor button:enabled').count()==0

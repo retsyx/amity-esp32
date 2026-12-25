@@ -78,7 +78,9 @@ class LocalInterface:
             "/api/activity-editor/status": dict(
                 version="browser-fixture", hostname=self.names[0], hardware="Amity",
                 ready=True, activity_settling=False, discovering=False, discovery_generation=1,
-                current_activity=self.current_activity, expected_config_revision="7",
+                current_activity=self.current_activity,
+                current_activity_id="" if self.current_activity < 0 else ACTIVITY_IDS[self.current_activity],
+                expected_config_revision="7",
                 expected_presentation_revision="3", expected_state_revision=str(self.state_revision),
                 expected_boot_id=BOOT_ID, devices=[], device_choices=[],
                 wifi_connected=True, wifi_rssi=-40, wifi_channel=6, front_physical_address="1.0.0.0",

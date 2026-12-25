@@ -1476,6 +1476,43 @@ void editor_status_scan_order() {
     CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(body.get(), "discovering")) || !listed("Gone Player"));
 }
 
+// The status names the running activity by its ID, which another session's
+// reordering does not change, and by its place in the order saved now.
+void editor_status_current_activity() {
+    System system;
+    auto configuration = direct_configuration();
+    configuration.activities.resize(1);
+    configuration.activities.push_back(configuration.activities[0]);
+    configuration.activities[1].activity_id = id<m::ActivityId>(77);
+    configuration.activities[1].label = "Second";
+    configuration.activity_order = {configuration.activities[1].activity_id, configuration.activities[0].activity_id};
+    configuration.external_slots.clear();
+    system.save(configuration);
+    system.boot();
+    install<&esp_get_free_heap_size>([] { return uint32_t(200000); });
+    install<&heap_caps_get_free_size>([](uint32_t) { return size_t(100000); });
+    install<&esp_wifi_sta_get_ap_info>([](wifi_ap_record_t *) { return ESP_ERR_WIFI_NOT_CONNECT; });
+    for (const auto &activity : configuration.activities) {
+        system.hub.activities.emplace_back();
+        system.hub.activities.back().activity_id = activity.activity_id;
+    }
+    const auto reports = [&system](int running, const std::string &expected, int place) {
+        system.hub.current_activity = running;
+        HttpRequest req(HTTP_GET, "/api/activity-editor/status");
+        esp_err_t result = ESP_FAIL;
+        CHECK(web_admin::activity_editor_request(system.control, &req, "/api/activity-editor/status", result));
+        CHECK(result == ESP_OK && req.response->status == "200 OK");
+        Json body(cJSON_Parse(req.response->body.c_str()), cJSON_Delete);
+        const auto *current = cJSON_GetObjectItemCaseSensitive(body.get(), "current_activity_id");
+        const auto *index = cJSON_GetObjectItemCaseSensitive(body.get(), "current_activity");
+        CHECK(cJSON_IsNumber(index) && index->valueint == place);
+        CHECK(cJSON_IsString(current) && current->valuestring == expected);
+    };
+    reports(-1, "", -1);
+    reports(0, configuration.activities[0].activity_id.str(), 1);
+    reports(1, configuration.activities[1].activity_id.str(), 0);
+}
+
 // Equipment entered by hand is compared with what the adapters heard. Nobody
 // can enter an Amity by its name.
 void amity_entered_by_hand() {
@@ -1581,6 +1618,7 @@ int main(int argc, char **argv) {
                                {"system-equipment", system_equipment},
                                {"system-peers", system_peers},
                                {"editor-status-scan-order", editor_status_scan_order},
+                               {"editor-status-current-activity", editor_status_current_activity},
                                {"amity-entered-by-hand", amity_entered_by_hand},
                                {"sanity", sanity},
                            });
