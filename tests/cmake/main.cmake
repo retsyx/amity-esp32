@@ -58,7 +58,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         matter-boot-open-invalid matter-boot-fabric-appears matter-boot-role-changes matter-boot-authority-lost
         matter-button-reopens
         wifi-policy-unclaimed wifi-policy-member wifi-policy-already-off wifi-policy-max-modem wifi-policy-matter-fails
-        wifi-policy-read-fails wifi-policy-set-fails wifi-policy-verify-fails wifi-policy-stays-on
+        wifi-policy-read-fails wifi-policy-set-fails wifi-policy-verify-fails wifi-policy-stays-on wifi-outage
         release-timing
         remote-input-two-remotes remote-input-disconnect remote-input-swipe-other-lost remote-input-swipe-own-lost
         remote-input-unknown-remote remote-input-steps-during-setup

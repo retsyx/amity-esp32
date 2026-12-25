@@ -272,6 +272,7 @@ struct LogState {
     std::vector<amity_fake::LogLine> lines;
     std::function<void(const amity_fake::LogLine &)> hook;
     vprintf_like_t sink = nullptr;
+    std::map<std::string, esp_log_level_t, std::less<>> levels;
 };
 LogState &logs() {
     static LogState instance;
@@ -537,10 +538,18 @@ vprintf_like_t esp_log_set_vprintf(vprintf_like_t func) {
     logs().sink = func;
     return previous;
 }
-void esp_log_level_set(const char *, esp_log_level_t) {}
-esp_log_level_t esp_log_level_get(const char *) { return ESP_LOG_INFO; }
+void esp_log_level_set(const char *tag, esp_log_level_t level) {
+    std::lock_guard<std::mutex> lock(logs().mutex);
+    logs().levels[tag] = level;
+}
+esp_log_level_t esp_log_level_get(const char *tag) {
+    std::lock_guard<std::mutex> lock(logs().mutex);
+    const auto found = logs().levels.find(std::string_view(tag ? tag : ""));
+    return found == logs().levels.end() ? ESP_LOG_INFO : found->second;
+}
 uint32_t esp_log_timestamp(void) { return uint32_t(clock_us.load() / 1000); }
 void esp_log_writev(esp_log_level_t level, const char *tag, const char *format, va_list arguments) {
+    if (level > esp_log_level_get(tag)) return;
     va_list measure;
     va_copy(measure, arguments);
     const int size = std::vsnprintf(nullptr, 0, format, measure);

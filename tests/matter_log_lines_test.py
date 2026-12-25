@@ -34,6 +34,9 @@ def logged(text, data):
     return any(start + text.encode() in data for start in (b'\0', b') %s: '))
 
 
+# In an outage Amity leaves this error of the SDK out of its log by its text.
+skipped = '"Failed to get configured network when updating network status'
+assert skipped in (CHIP / 'NetworkCommissioningDriver.cpp').read_text(), f'The Matter SDK no longer logs {skipped}"'
 image = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'build/amity.bin'
 if not image.is_file():
     raise SystemExit(f'{image} is missing; build the firmware first')

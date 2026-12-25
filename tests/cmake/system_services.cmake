@@ -37,7 +37,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             console-without-sink console-clock-wrap console-clock-anomaly console-contention bundle-upload raw-image
             bundle-corruptions bundle-length receive-failures signed-bundle image-digest header-bounds metadata-trickle
             image-stall reader-unavailable downgrade upload-rejections python-bundle confirm-pending-image
-            confirm-confirmed-image rollback-pending-image rollback-confirmed-image reboot-later log-ring)
+            confirm-confirmed-image rollback-pending-image rollback-confirmed-image reboot-later log-ring
+            log-ring-outage)
     set_tests_properties(system_services_test.python-bundle PROPERTIES FIXTURES_REQUIRED python_update_bundle)
     amity_test(log_download_test PTHREAD RACE
         SOURCES "${T}/log_download_test.cpp"

@@ -45,6 +45,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include <bitset>
 #include <cstdio>
 #include <cstring>
 namespace {
@@ -704,11 +705,21 @@ extern "C" void app_main() {
     }
     startup_memory("Matter and consortium");
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT,ESP_EVENT_ANY_ID,[](void *,esp_event_base_t,int32_t id,void *data){
+        // A failed attempt to reconnect ends in the same event as a lost
+        // connection. In an outage that is one every few seconds, so each reason
+        // is logged once, or the log would soon hold nothing else. The driver
+        // warns whenever HomeKit or Matter asks for the access point meanwhile.
+        static std::bitset<256> logged;
         if(id==WIFI_EVENT_STA_DISCONNECTED) {
             auto *event=static_cast<wifi_event_sta_disconnected_t *>(data);
-            ESP_LOGW("amity","Wi-Fi disconnected: reason=%u RSSI=%d dBm",event->reason,event->rssi);
+            if(!logged.test(event->reason)){
+                logged.set(event->reason);
+                ESP_LOGW("amity","Wi-Fi disconnected: reason=%u RSSI=%d dBm",event->reason,event->rssi);
+            }
+            esp_log_level_set("wifi",ESP_LOG_ERROR);
         } else if(id==WIFI_EVENT_STA_CONNECTED) {
             auto *event=static_cast<wifi_event_sta_connected_t *>(data);
+            logged.reset();esp_log_level_set("wifi",ESP_LOG_INFO);
             ESP_LOGI("amity","Wi-Fi associated: channel=%u",event->channel);
         }
     },nullptr));

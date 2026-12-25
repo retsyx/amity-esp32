@@ -1771,6 +1771,44 @@ void wifi_policy_unclaimed() {
     CHECK(wifi_policy_calls() == wifi_policy_order && board.power_save == WIFI_PS_NONE);
     CHECK(wifi_policy_lines() == std::vector<std::string>{"Wi-Fi power save: previous=1 current=0"});
 }
+// In an outage every attempt to reconnect ends in a disconnect event, and the
+// driver warns whenever HomeKit or Matter asks for the access point. The log
+// keeps each reason once and none of the warnings, until Wi-Fi is back.
+void wifi_outage() {
+    install_boot();
+    app_main();
+    const auto lines = [] {
+        std::vector<std::string> out;
+        for (const auto &line : amity_fake::log_lines())
+            if (line.tag == "wifi" || line.message.rfind("Wi-Fi ", 0) == 0) out.push_back(line.message);
+        return out;
+    };
+    const auto driver = [] {
+        esp_log_write(ESP_LOG_WARN, "wifi", "no access point");
+        esp_log_write(ESP_LOG_ERROR, "wifi", "driver error");
+    };
+    const auto disconnected = [](uint8_t reason, int8_t rssi) {
+        wifi_event_sta_disconnected_t event{};
+        event.reason = reason;
+        event.rssi = rssi;
+        registered.wifi_events(nullptr, WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, &event);
+    };
+    auto expected = lines();
+    for (unsigned outage = 0; outage < 2; ++outage) {
+        driver();
+        disconnected(200, -80);
+        for (unsigned attempt = 0; attempt < 50; ++attempt) disconnected(attempt % 7 ? 201 : 205, -128);
+        driver();
+        wifi_event_sta_connected_t event{};
+        event.channel = 6;
+        registered.wifi_events(nullptr, WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, &event);
+        for (const char *line : {"no access point", "driver error", "Wi-Fi disconnected: reason=200 RSSI=-80 dBm",
+                                 "Wi-Fi disconnected: reason=205 RSSI=-128 dBm", "Wi-Fi disconnected: reason=201 RSSI=-128 dBm",
+                                 "driver error", "Wi-Fi associated: channel=6"})
+            expected.push_back(line);
+        CHECK(lines() == expected);
+    }
+}
 // A member applies the same policy; without a saved configuration the
 // transport starts at revision 1.
 void wifi_policy_member() {
@@ -2422,6 +2460,7 @@ int main(int argc, char **argv) {
         {"wifi-policy-set-fails", wifi_policy_set_fails},
         {"wifi-policy-verify-fails", wifi_policy_verify_fails},
         {"wifi-policy-stays-on", wifi_policy_stays_on},
+        {"wifi-outage", wifi_outage},
         {"release-timing", release_timing},
         {"remote-input-two-remotes", remote_input_two_remotes},
         {"remote-input-disconnect", remote_input_disconnect},

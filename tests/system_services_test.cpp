@@ -1134,6 +1134,19 @@ void log_ring() {
     CHECK(system_services::logs() == written.substr(written.size() - amity::consortium::log_capacity));
 }
 
+// The Matter SDK's line about each attempt to reconnect reaches the console only.
+void log_ring_outage() {
+    unsigned printed = 0;
+    static unsigned *console = &printed;
+    start_capture([](const char *, va_list) { return int(++*console); });
+    emit("%s", "Wi-Fi disconnected\n");
+    for (unsigned n = 0; n < 1000; ++n)
+        emit("Failed to get configured network when updating network status: %s", "Error ESP32:0x0500300F");
+    emit("Failed to get %s", "something else\n");
+    CHECK(system_services::logs() == "Wi-Fi disconnected\nFailed to get something else\n");
+    CHECK(printed == 1002);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -1171,5 +1184,6 @@ int main(int argc, char **argv) {
                             {"rollback-confirmed-image", rollback_confirmed_image},
                             {"confirm-confirmed-image", confirm_confirmed_image},
                             {"reboot-later", reboot_later},
-                            {"log-ring", log_ring}});
+                            {"log-ring", log_ring},
+                            {"log-ring-outage", log_ring_outage}});
 }

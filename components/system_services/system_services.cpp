@@ -95,13 +95,19 @@ void log_allocation_failures(){
     const auto suppressed=allocation_failure_suppressed.exchange(0,std::memory_order_relaxed);
     if(suppressed)ESP_LOGE("memory","allocation_failed suppressed=%" PRIu32 " reason=concurrent_or_full",suppressed);
 }
+// The Matter SDK logs this several times with every attempt to reconnect to
+// Wi-Fi. In an outage that would soon replace everything else in the log.
+bool repeated_in_outage(const char *fmt) {
+    constexpr char text[]="Failed to get configured network when updating network status";
+    return !strncmp(fmt,text,sizeof(text)-1);
+}
 int capture(const char *fmt, va_list args) {
     char line[384];
     va_list copy;
     va_copy(copy, args);
     int length = vsnprintf(line, sizeof(line), fmt, copy);
     va_end(copy);
-    if (length > 0) {
+    if (length > 0 && !repeated_in_outage(fmt)) {
         size_t n = std::min(static_cast<size_t>(length), sizeof(line)-1);
         xSemaphoreTake(lock,portMAX_DELAY);
         for (size_t i=0; i<n; ++i) { ring[cursor] = line[i]; cursor=(cursor+1)%ring.size(); }
