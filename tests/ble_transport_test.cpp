@@ -903,14 +903,16 @@ int main(int argc, char **argv) {
         scenario.rfind("pairing-retry", 0) == 0 || scenario.rfind("stop-pairing", 0) == 0 ||
         scenario.rfind("pairing-remote-asks-first", 0) == 0 || scenario.rfind("pairing-key-refused", 0) == 0 ||
         scenario == "pairing-stale-result-late" || scenario == "pairing-failure-late-keys" || scenario == "pairing-mid-turn" ||
-        scenario == "pairing-while-paused" ||
+        scenario == "pairing-while-paused" || scenario == "unsaved-bond-alone" ||
         scenario == "earlier-firmware-bond";
     const bool two = scenario == "two-remotes" || scenario == "unpair-one-keeps-other" ||
         scenario == "unpair-first-order" || scenario == "unpair-beside-sleeping" || scenario == "pairing-full" ||
         scenario.rfind("unpair-during-setup", 0) == 0 ||
         scenario == "remote-backoff" || scenario.rfind("key-refused-beside-other", 0) == 0 ||
-        scenario == "key-gone" || scenario == "remote-renews-key" || scenario == "key-store-full-pair-again";
+        scenario == "key-gone" || scenario == "remote-renews-key" || scenario == "key-store-full-pair-again" ||
+        scenario == "saved-bonds-at-start";
     if (scenario == "pairing-resolved-random-error") fake::peer.type = 1;
+    if (scenario == "saved-bonds-at-start") fake::devices[1].address.type = 1;
     if (two) fake::save({{0, "First remote"}, {1, "Second remote"}});
     else if (scenario == "restart-order") fake::save({{1, "Second remote"}, {0, "First remote"}});
     else if (!unpaired) fake::save({{0, ""}});
@@ -920,6 +922,13 @@ int main(int argc, char **argv) {
         fake::nvs["peer"] = std::vector<uint8_t>(sizeof(ble_addr_t), 1);
         fake::nvs["layout"] = {1};
         fake::host_bond = fake::controller_irk = fake::devices[0].forgot_bond = true;
+    }
+    if (scenario.rfind("unsaved-bond", 0) == 0) {
+        // Amity restarted after a remote had stored its keys and before it was
+        // saved. A second one left only its own half of a key.
+        fake::devices[1].host_bond = fake::devices[1].controller_irk = true;
+        fake::leftovers = {{{1, {1, 9, 9, 9, 9, 0xc9}}, false}};
+        fake::advertising = scenario == "unsaved-bond-advertising";
     }
     if (scenario == "saved-list-open-error") fake::nvs_open_error = ESP_ERR_TIMEOUT;
     if (scenario == "saved-list-read-error") fake::remotes_read_error = ESP_FAIL;
@@ -973,9 +982,11 @@ int main(int argc, char **argv) {
         assert(fake::unpair()==ESP_OK);fake::run_steps(1);
         assert(fake::controller_irk && fake::host_bond && !fake::removed_bonds);
         assert(fake::status().last_error==77 && !fake::status().count && !fake::saved_device(0));
+        // The first turn looks for bonds of no saved remote too, and tried it again.
+        assert(fake::privacy_removals.size()==2);
         fake::privacy_remove_error=0;
         assert(ble_remote_start_pairing(20)==ESP_OK);fake::run_steps(1);
-        assert(fake::privacy_removals.size()==2 && fake::removed_bonds==1);
+        assert(fake::privacy_removals.size()==3 && fake::removed_bonds==1);
         assert(!fake::controller_irk && !fake::host_bond && !fake::status().last_error);
         assert(fake::status().pairing && fake::status().scanning && fake::scans==1);
     }else if(scenario=="unpair-privacy-connected") {
@@ -1373,6 +1384,34 @@ int main(int argc, char **argv) {
         fake::advertise();
         fake::run_steps(1);
         assert(fake::remote().connected && fake::saved().size() == 1 && fake::saved_device(0) && fake::stored_keys == 1);
+    } else if (scenario == "unsaved-bond" || scenario == "unsaved-bond-alone" || scenario == "unsaved-bond-advertising") {
+        // Such bonds go before Amity listens for its remotes, once nothing
+        // advertises. A saved remote keeps its own.
+        const bool alone = scenario == "unsaved-bond-alone";
+        if (fake::advertising) {
+            fake::run_steps(60);
+            assert(fake::devices[1].host_bond && !fake::leftovers.empty() && fake::privacy_removals.empty());
+            fake::advertising = false;
+        }
+        fake::run_steps(1);
+        assert(!fake::devices[1].host_bond && !fake::devices[1].controller_irk && fake::leftovers.empty());
+        assert(fake::removed_bonds == 2 && !fake::persisted && !fake::status().last_error);
+        assert(fake::host_bond == !alone && fake::controller_irk == !alone && fake::connects.size() == !alone);
+        fake::run_steps(60);
+        assert(fake::removed_bonds == 2 && fake::status().count == !alone);
+        if (!alone) {
+            fake::complete_connect();
+            fake::run_steps(1);
+            assert(fake::remote().connected && !fake::remote().last_error && !fake::stored_keys);
+        }
+    } else if (scenario == "saved-bonds-at-start") {
+        // Saved remotes keep their bonds, whatever kind of address they have.
+        fake::run_steps(60);
+        assert(!fake::removed_bonds && fake::privacy_removals.empty() && fake::devices[0].host_bond && fake::devices[1].host_bond);
+        assert(fake::connects.size() == 1 && fake::connects[0].listed.size() == 2);
+        fake::complete_connect(0, 1);
+        fake::run_steps(1);
+        assert(fake::remote(1).connected && !fake::remote(1).last_error && !fake::stored_keys);
     } else if (scenario == "saved-layout") {
         fake::database_hash = true;
         fake::record_keys();
@@ -1906,9 +1945,9 @@ int main(int argc, char **argv) {
         assert(fake::connects.empty());
         fake::immediate_connect = true;
         fake::start_search();
-        fake::advertise(0, BLE_ADDR_PUBLIC + 2); // The old bond's key still resolves its address.
+        fake::advertise();
         fake::run_steps(1);
-        // The bond goes before security, so the remote pairs afresh.
+        // The bond went before the search, so the remote pairs afresh.
         assert(fake::privacy_removals.size() == 1 && fake::bond_removals.size() == 1 && fake::security_calls == 1);
         assert(fake::remote().connected && fake::saved_device(0) && fake::host_bond && !fake::status().pairing);
     } else if (scenario == "remote-backoff") {
@@ -2428,8 +2467,8 @@ int main(int argc, char **argv) {
         // Another remote is paired while the key store is full. The keys that no
         // saved remote needs are removed, and the saved remote keeps its own.
         const bool ours = scenario == "key-store-full";
-        for (uint8_t i = 1; i <= 3; ++i) fake::leftovers.push_back({{1, {i, 9, 9, 9, 9, 0xc9}}, ours});
         fake::run_steps(1);
+        for (uint8_t i = 1; i <= 3; ++i) fake::leftovers.push_back({{1, {i, 9, 9, 9, 9, 0xc9}}, ours});
         fake::immediate_connect = true;
         assert(ble_remote_start_pairing(20) == ESP_OK);
         fake::run_steps(1);
@@ -2449,8 +2488,8 @@ int main(int argc, char **argv) {
         // One of two saved remotes lost its key. Unpair and Pair bring it back,
         // even if other keys fill the store.
         fake::devices[1].host_bond = fake::devices[1].controller_irk = false;
-        for (uint8_t i = 1; i <= 3; ++i) fake::leftovers.push_back({{1, {i, 9, 9, 9, 9, 0xc9}}, true});
         fake::run_steps(1);
+        for (uint8_t i = 1; i <= 3; ++i) fake::leftovers.push_back({{1, {i, 9, 9, 9, 9, 0xc9}}, true});
         assert(fake::remote(1).last_error == BLE_REMOTE_KEY_MISSING && fake::store_full());
         assert(fake::unpair(1) == ESP_OK);
         fake::run_steps(1);

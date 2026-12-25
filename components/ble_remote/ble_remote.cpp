@@ -374,10 +374,12 @@ void load_remotes() {
         nvs_close(handle);
     }
     remotes_read = err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND;
-    if (!remotes_read) ESP_LOGW(kTag, "Reading the saved remotes failed: %s", esp_err_to_name(err));
-    if (err != ESP_OK) return;
+    if (!remotes_read) {
+        ESP_LOGW(kTag, "Reading the saved remotes failed: %s", esp_err_to_name(err));
+        return;
+    }
     std::vector<ble::SavedRemote> list;
-    if (!ble::decode_saved_remotes(data.data(), data.size(), kMaxRemotes, list)) {
+    if (err == ESP_OK && !ble::decode_saved_remotes(data.data(), data.size(), kMaxRemotes, list)) {
         // Reading it again cannot help. The next remote that is paired replaces it.
         ESP_LOGW(kTag, "The saved remotes have an unknown format; pair them again");
         return;
@@ -389,6 +391,9 @@ void load_remotes() {
         copy_name(remote.name, saved.name.c_str());
         remotes.push_back(remote);
     }
+    // A restart after a remote stored its keys and before it was saved leaves
+    // its bond behind. Only a list that was read can tell which ones those are.
+    bonds_unchecked = true;
 }
 
 // Each remote's GATT layout is saved under "l", its identity type and address.
@@ -1485,6 +1490,7 @@ int on_scan_event(ble_gap_event *event, void *) {
 // changes are illegal while scanning or initiating. A stale bond would make
 // security reuse a key its remote discarded.
 int retry_bond_cleanup() {
+    bonds_unchecked = false;
     int err = find_stale_bonds();
     while (!err && !stale_bonds.empty()) {
         // An unpaired remote is listed until its link is down.
@@ -1712,10 +1718,8 @@ void clean_up_remotes() {
     remotes.erase(std::remove_if(remotes.begin(), remotes.end(), [](const Remote &remote) {
         return remote.unpair == Unpair::Cleaned && remote.link < 0;
     }), remotes.end());
-    if ((bonds_unchecked || revocation_refused) && gap_idle && !ble_gap_adv_active()) {
-        bonds_unchecked = false;
+    if ((bonds_unchecked || revocation_refused) && gap_idle && !ble_gap_adv_active())
         revocation_refused = retry_bond_cleanup() == kRevocationRefused;
-    }
 }
 
 void worker(void *) {
