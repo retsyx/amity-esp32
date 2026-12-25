@@ -36,6 +36,7 @@ from functional_tests.matter_setup_after_add import test_matter_setup_after_add
 from functional_tests.homekit import test_homekit_accessory_local, test_homekit_accessory_remote
 from functional_tests.homekit_devices import test_homekit_devices
 from functional_tests.homekit_power_input import test_homekit_power_and_input
+from functional_tests.volume_steps import test_matter_volume_step_size
 from functional_tests.home_inputs import test_home_inputs_after_sixteen_activities
 from functional_tests.backup_restore import test_backup_restore_after_factory_reset
 from functional_tests.add_amity import (test_add_amity, test_add_amity_after_factory_reset,
@@ -76,6 +77,7 @@ if __name__ == "__main__":
                            "homekit": (test_homekit_accessory_local, test_homekit_accessory_remote),
                            "homekit_devices": test_homekit_devices,
                            "homekit_power_input": test_homekit_power_and_input,
+                           "volume_steps": test_matter_volume_step_size,
                            "saved_configuration": (test_home_inputs_after_sixteen_activities,
                                                    test_backup_restore_after_factory_reset),
                            "activity_member_reboot": test_activity_member_reboot,

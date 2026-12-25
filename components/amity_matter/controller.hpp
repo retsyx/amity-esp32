@@ -39,6 +39,8 @@ extern std::mutex lifecycle_mutex;
 // Reports a changed attribute while the controller runs.
 void report(Attribute attribute);
 esp_err_t dispatch_key(uint8_t key);
+// Steps the volume by a size in the units of the published volume level.
+esp_err_t step_volume(bool up, uint8_t step_size);
 // Inputs are read from the saved configuration when used, never retained.
 size_t current_inputs();
 // A home app has proven the setup code and can now configure this board. Runs

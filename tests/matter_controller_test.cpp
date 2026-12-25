@@ -487,6 +487,36 @@ void fenced_entry_points() {
     CHECK(dns_starts == 1);
 }
 
+// A home app gives a volume step in the units of the published level, 0-254
+// for a volume of 0-100. Every size is accepted, asks for that many units of
+// volume, and is at least one press.
+void volume_steps() {
+    CHECK(step_volume(true, 1) == ESP_ERR_INVALID_STATE);
+    static std::vector<std::pair<int, void *>> steps;
+    callbacks.volume_step = [](int16_t presses, void *context) {
+        steps.emplace_back(presses, context);
+        return ESP_OK;
+    };
+    callbacks.context = reinterpret_cast<void *>(0x2b);
+    const auto presses = [](bool up, unsigned size) {
+        steps.clear();
+        CHECK(step_volume(up, static_cast<uint8_t>(size)) == ESP_OK);
+        CHECK(steps.size() == 1 && steps[0].second == callbacks.context);
+        return steps[0].first;
+    };
+    // The level as main.cpp publishes it.
+    for (int volume = 1; volume <= 100; ++volume) CHECK(presses(true, unsigned(volume * 254 + 50) / 100) == volume);
+    for (unsigned size = 1; size < 256; ++size) {
+        const int up = presses(true, size);
+        CHECK(up >= 1 && up <= 100 && presses(false, size) == -up);
+    }
+    CHECK(presses(true, 1) == 1 && presses(true, 2) == 1 && presses(true, 25) == 10 && presses(false, 127) == -50);
+    callbacks.volume_step = [](int16_t, void *) { return ESP_FAIL; };
+    CHECK(step_volume(true, 1) == ESP_FAIL);
+    controller_enabled.store(false);
+    CHECK(step_volume(true, 1) == ESP_ERR_INVALID_STATE);
+}
+
 // Enrollment completes only when the controller runs, the fail-safe is
 // disarmed, a fabric exists, the station is provisioned and connected, and
 // the Wi-Fi commit succeeds. One check is queued at a time, and its result is
@@ -717,6 +747,7 @@ int main(int argc, char **argv) {
                             {"revoked-retry", revoked_retry},
                             {"input-list", input_list},
                             {"fenced-entry-points", fenced_entry_points},
+                            {"volume-steps", volume_steps},
                             {"enrollment", enrollment},
                             {"enrollment-fenced", enrollment_fenced},
                             {"replaceable-network", replaceable_network},

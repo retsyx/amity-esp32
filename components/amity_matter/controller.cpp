@@ -10,6 +10,7 @@
 #include "apple_fabrics.h"
 #include "esp_log.h"
 #include "radio_control.hpp"
+#include <algorithm>
 
 namespace amity_matter {
 
@@ -90,6 +91,16 @@ void report(Attribute attribute)
 esp_err_t dispatch_key(uint8_t key)
 {
     return controller_enabled.load() && callbacks.key ? callbacks.key(key, callbacks.context) : ESP_ERR_INVALID_STATE;
+}
+
+esp_err_t step_volume(bool up, uint8_t step_size)
+{
+    // Levels 0-254 stand for volumes 0-100, and one press for one unit of
+    // volume. The smallest step is still a press.
+    const int presses = std::max(1, (step_size * 100 + 127) / 254);
+    return controller_enabled.load() && callbacks.volume_step
+               ? callbacks.volume_step(static_cast<int16_t>(up ? presses : -presses), callbacks.context)
+               : ESP_ERR_INVALID_STATE;
 }
 
 size_t current_inputs()

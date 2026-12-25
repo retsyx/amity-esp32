@@ -241,8 +241,8 @@ Status step_command(chip::TLV::TLVReader &reader)
     if (command.stepMode != LevelControl::StepModeEnum::kUp && command.stepMode != LevelControl::StepModeEnum::kDown)
         return Status::ConstraintError;
     if (!command.stepSize) return Status::Success;
-    const int16_t steps = command.stepMode == LevelControl::StepModeEnum::kUp ? command.stepSize : -int16_t(command.stepSize);
-    return callbacks.volume_step && callbacks.volume_step(steps, callbacks.context) == ESP_OK ? Status::Success : Status::Failure;
+    return step_volume(command.stepMode == LevelControl::StepModeEnum::kUp, command.stepSize) == ESP_OK ? Status::Success
+                                                                                                     : Status::Failure;
 }
 
 esp_err_t level_command(const chip::app::ConcreteCommandPath &path, chip::TLV::TLVReader &reader, void *opaque)

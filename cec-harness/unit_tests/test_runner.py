@@ -370,7 +370,7 @@ class RunnerTests(unittest.TestCase):
                     "test_matter_accessory_local", "test_matter_accessory_remote", "test_matter_playback_state",
                     "test_matter_setup_after_add",
                     "test_homekit_accessory_local", "test_homekit_accessory_remote", "test_homekit_devices",
-                    "test_homekit_power_and_input",
+                    "test_homekit_power_and_input", "test_matter_volume_step_size",
                     "test_home_inputs_after_sixteen_activities", "test_backup_restore_after_factory_reset",
                     "test_activity_member_reboot", "test_activity_main_reboot",
                     "test_main_absence",

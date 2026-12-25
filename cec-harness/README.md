@@ -200,6 +200,10 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   the TV on and selects the second activity's input in one HomeKit request, with
   either value first. The first activity has its own TV and player, as in another
   room, and neither may be turned on.
+- `functional_tests/volume_steps.py` (`--test volume_steps`): counts the volume
+  presses that home apps cause at the receiver (`VolumeWatch`). A Matter step is
+  in units of the published 0-254 level: one of 1 is one press, one of 25 is ten,
+  and one of 127, half the range, is fifty.
 - `functional_tests/home_inputs.py` (`--test saved_configuration`): saves sixteen
   activities, deletes all but one and creates another. The new activity must have
   its own input in Matter and HomeKit and start its own player from both; the
@@ -1739,6 +1743,7 @@ on the new board, or twice on the old one,
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,
 `--test homekit_devices` for eight simultaneous devices of one HomeKit home,
 `--test homekit_power_input` for one HomeKit request that turns on and selects an input,
+`--test volume_steps` for the receiver's volume presses after volume steps from home apps,
 `--test saved_configuration` for home app inputs after sixteen activities have been created
 and for restoring the main's own backup after a factory reset,
 or `--test all` for all ordinary scenarios. The same credentials, TLS and output

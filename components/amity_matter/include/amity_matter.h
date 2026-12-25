@@ -33,6 +33,7 @@ typedef struct {
     esp_err_t (*activity)(uint8_t index, void *context);
     esp_err_t (*key)(uint8_t cec_key, void *context);
     esp_err_t (*mute)(bool muted, void *context);
+    /* Volume presses: up, or down when negative. */
     esp_err_t (*volume_step)(int16_t steps, void *context);
     /* Fills at most capacity visible inputs of the saved configuration and
      * returns their count. It is the only source of input names. */

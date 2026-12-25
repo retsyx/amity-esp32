@@ -613,6 +613,20 @@
       "file": "components/amity_matter/controller.cpp",
       "find": "if ((old.power != state.power || old.current_input != state.current_input) &&",
       "replace": "if (old.power != state.power &&"
+    },
+    {
+      "id": "volume-step-raw",
+      "check": "a volume step is given in the units of the published level",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "(step_size * 100 + 127) / 254",
+      "replace": "int(step_size)"
+    },
+    {
+      "id": "volume-step-none",
+      "check": "the smallest volume step is still a press",
+      "file": "components/amity_matter/controller.cpp",
+      "find": "std::max(1, (step_size * 100 + 127) / 254)",
+      "replace": "std::max(0, (step_size * 100 + 127) / 254)"
     }
   ]
 }
