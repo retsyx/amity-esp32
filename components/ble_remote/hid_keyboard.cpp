@@ -9,6 +9,7 @@
 #include "hid_keyboard.hpp"
 
 #include <algorithm>
+#include <utility>
 
 namespace ble {
 namespace {
@@ -20,9 +21,13 @@ struct Global {
     int32_t logical_min = 0;
     uint8_t id = 0;
 };
-uint32_t usage_value(uint32_t value, size_t bytes, uint16_t page) {
-    return bytes == 4 ? value : (static_cast<uint32_t>(page) << 16) | value;
-}
+// A usage as its item gives it. Only a 4-byte one names its page; a short one
+// belongs to the page in force at the Main item, which can follow it.
+struct Usage {
+    uint32_t value = 0;
+    bool given = false, has_page = false;
+    uint32_t on(uint16_t page) const { return has_page ? value : (static_cast<uint32_t>(page) << 16) | value; }
+};
 uint32_t bits(const uint8_t *data, size_t offset, size_t size) {
     uint32_t result = 0;
     for (size_t i = 0; i < size; ++i)
@@ -43,8 +48,8 @@ bool HidKeyboard::add_map(uint8_t map_index, const uint8_t *data, size_t length)
     std::vector<Report> parsed;
     Global global;
     std::vector<Global> stack;
-    std::vector<uint32_t> usages;
-    uint32_t usage_min = 0, usage_max = 0;
+    std::vector<std::pair<Usage, Usage>> usages; // First and last of each range; the same for a single usage.
+    Usage minimum, maximum;
     unsigned collections = 0;
     for (size_t pos = 0; pos < length;) {
         const uint8_t prefix = data[pos++];
@@ -77,11 +82,15 @@ bool HidKeyboard::add_map(uint8_t map_index, const uint8_t *data, size_t length)
             default: break;
             }
         } else if (type == 2) {
-            if (tag == 0) {
-                if (usages.size() == kMaxUsages) return false;
-                usages.push_back(usage_value(value, count, global.page));
-            } else if (tag == 1) usage_min = usage_value(value, count, global.page);
-            else if (tag == 2) usage_max = usage_value(value, count, global.page);
+            const Usage usage{value, true, count == 4};
+            if (tag == 0) usages.push_back({usage, usage});
+            else if (tag == 1) minimum = usage;
+            else if (tag == 2) maximum = usage;
+            if (minimum.given && maximum.given) {
+                usages.push_back({minimum, maximum});
+                minimum = maximum = {};
+            }
+            if (usages.size() > kMaxUsages) return false;
         } else if (type == 0) {
             if (tag == 8) { // Input fields alone advance input report offsets.
                 if (!global.size || global.size > 32 || global.count > kMaxBits ||
@@ -95,20 +104,35 @@ bool HidKeyboard::add_map(uint8_t map_index, const uint8_t *data, size_t length)
                 if (it->bits + global.size * global.count > kMaxBits) return false;
                 if (!(value & 1)) { // Ignore constant padding, but preserve its bit offset.
                     if (it->fields.size() == kMaxFields) return false;
-                    if (usage_max && usage_max < usage_min) return false;
+                    std::vector<UsageRange> ranges;
+                    for (const auto &[first, last] : usages) {
+                        ranges.push_back({first.on(global.page), last.on(global.page)});
+                        if (ranges.back().last < ranges.back().first) return false;
+                    }
                     it->fields.push_back(Field{it->bits, static_cast<uint16_t>(global.size),
-                        static_cast<uint16_t>(global.count), usage_min, usage_max,
-                        global.logical_min, static_cast<bool>(value & 2), usages});
+                        static_cast<uint16_t>(global.count), global.logical_min,
+                        static_cast<bool>(value & 2), std::move(ranges)});
                 }
                 it->bits += global.size * global.count;
             } else if (tag == 10) ++collections;
             else if (tag == 12) { if (!collections) return false; --collections; }
-            usages.clear(); usage_min = usage_max = 0;
+            usages.clear(); minimum = maximum = {};
         }
     }
     if (collections || !stack.empty() || parsed.empty()) return false;
     reports_.insert(reports_.end(), parsed.begin(), parsed.end());
     return true;
+}
+
+// The usage that an array field's value or a variable field's position selects.
+uint32_t HidKeyboard::Field::usage(uint64_t index) const {
+    for (const auto &range : usages) {
+        const uint64_t count = uint64_t{range.last} - range.first + 1;
+        if (index < count) return range.first + static_cast<uint32_t>(index);
+        index -= count;
+    }
+    // A single usage at the end is also that of every further position.
+    return variable && !usages.empty() && usages.back().first == usages.back().last ? usages.back().last : 0;
 }
 
 std::vector<uint32_t> HidKeyboard::pressed() const {
@@ -134,13 +158,7 @@ bool HidKeyboard::input(uint8_t map, uint8_t id, const uint8_t *data, size_t len
             const int64_t index = field.variable ? static_cast<int64_t>(i)
                                                 : static_cast<int64_t>(value) - field.logical_min;
             if (index < 0) continue;
-            uint32_t key = 0;
-            if (!field.usages.empty()) {
-                if (static_cast<size_t>(index) < field.usages.size()) key = field.usages[index];
-                else if (field.variable) key = field.usages.back();
-            } else if (field.usage_min && field.usage_min + index <= field.usage_max) {
-                key = field.usage_min + index;
-            }
+            const uint32_t key = field.usage(static_cast<uint64_t>(index));
             // Keyboard ErrorRollOver/PostFail/ErrorUndefined invalidate the whole
             // report. Keep held keys until a valid report or disconnection.
             if ((key >> 16) == 7 && (key & 0xffff) >= 1 && (key & 0xffff) <= 3) return false;

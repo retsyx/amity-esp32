@@ -26,12 +26,13 @@ public:
     // cancels held input when it loses the remote.
     void clear() { reports_.clear(); }
 private:
+    struct UsageRange { uint32_t first, last; }; // Inclusive.
     struct Field {
         uint16_t offset, size, count;
-        uint32_t usage_min, usage_max;
         int32_t logical_min;
         bool variable;
-        std::vector<uint32_t> usages;
+        std::vector<UsageRange> usages; // In the order of the report map.
+        uint32_t usage(uint64_t index) const;
     };
     struct Report {
         uint8_t map, id;
