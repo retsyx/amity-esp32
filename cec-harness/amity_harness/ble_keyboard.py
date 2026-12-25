@@ -23,7 +23,7 @@ import time
 from uuid import uuid4
 
 from .activity import ActivityAction
-from .ble_keyboard_worker import LINK_DROP_TIMEOUT, MAX_LINK_DROPS, _battery_level
+from .ble_keyboard_worker import LINK_DROP_TIMEOUT, MAX_LINK_DROPS, MAX_POINTER_STEPS, _battery_level, _layout
 from .dut import AmityHTTPError, _positive_seconds
 from .keys import Key, _prepare_key
 from .trace import event
@@ -110,13 +110,14 @@ def _administration(bed, dut):
 class LocalKeyboard:
     """Bounded JSON IPC to the Pi's short-lived D-Bus keyboard worker."""
 
-    def __init__(self, *, python=sys.executable, timeout=20, keyboard_slots=6, battery_level=None):
+    def __init__(self, *, python=sys.executable, timeout=20, keyboard_slots=6, battery_level=None, layout=None):
         if not isinstance(python, str) or not python or "\x00" in python:
             raise ValueError("Choose the keyboard worker's Python executable")
         _positive_seconds(timeout, "Keyboard IPC timeout")
         self.python, self.timeout = python, timeout
         self.keyboard_slots = _keyboard_slots(keyboard_slots)
         self.battery_level = _battery_level(battery_level)
+        self.layout = _layout(layout)
         self._process = self._stderr = None
         self._sequence = 0
         self._buffer = bytearray()
@@ -124,8 +125,9 @@ class LocalKeyboard:
 
     def _command(self):
         battery = [] if self.battery_level is None else ["--battery-level", str(self.battery_level)]
+        layout = [] if self.layout is None else ["--layout", self.layout]
         return [self.python, "-u", "-m", "amity_harness.ble_keyboard_worker",
-                "--keyboard-slots", str(self.keyboard_slots), *battery]
+                "--keyboard-slots", str(self.keyboard_slots), *battery, *layout]
 
     def _environment(self):
         return {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
@@ -195,7 +197,8 @@ class LocalKeyboard:
                     or not isinstance(result.get("address"), str)
                     or re.fullmatch(r"[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}", result["address"]) is None
                     or result.get("keyboard_slots", 6) != self.keyboard_slots
-                    or result.get("battery_level") != self.battery_level):
+                    or result.get("battery_level") != self.battery_level
+                    or result.get("layout") != self.layout):
                 raise RuntimeError("BLE keyboard worker has no valid advertised identity")
             return result
         except BaseException:
@@ -226,6 +229,10 @@ class LocalKeyboard:
 
     def release_battery(self):
         return self._rpc("release_battery")
+
+    def move_pointer(self, steps):
+        # Two reports a step, 20 ms each; the reply follows the last.
+        return self._rpc("move_pointer", {"steps": steps}, timeout=self.timeout + steps * .1)
 
     def forget_peer(self):
         return self._rpc("forget_peer")
@@ -288,7 +295,7 @@ class PairedKeyboard:
     _cleanup_priority = 1
     _cleanup_retryable = True
 
-    def __init__(self, dut, *, timeout=None, keyboard_slots=6, battery_level=None):
+    def __init__(self, dut, *, timeout=None, keyboard_slots=6, battery_level=None, layout=None):
         bed = getattr(dut, "_testbed", None)
         if (bed is None or not bed._entered or bed._closed or bed.session is None
                 or not any(owner is dut for owner in bed.duts)
@@ -298,6 +305,8 @@ class PairedKeyboard:
         self.keyboard_slots = _keyboard_slots(keyboard_slots)
         # None serves no Battery Service, so the main knows no battery level.
         self.battery_level = _battery_level(battery_level)
+        # How the keyboard describes its reports; see LAYOUTS in the worker.
+        self.layout = _layout(layout)
         self.timeout = dut._runtime.timeout if timeout is None else timeout
         _positive_seconds(self.timeout, "BLE keyboard pairing timeout")
         self.worker = None
@@ -503,7 +512,8 @@ class PairedKeyboard:
             raise KeyboardConflict("Remote administration must be idle before pairing the test keyboard")
         factory = self.dut._runtime.keyboard_factory or LocalKeyboard
         options = {name: value for name, value, default in (("keyboard_slots", self.keyboard_slots, 6),
-                                                            ("battery_level", self.battery_level, None))
+                                                            ("battery_level", self.battery_level, None),
+                                                            ("layout", self.layout, None))
                    if value != default}
         self.worker = factory(**options)
         self.identity = self.worker.open()
@@ -511,6 +521,8 @@ class PairedKeyboard:
             raise KeyboardConflict("The keyboard worker did not confirm its report capacity")
         if self.identity.get("battery_level") != self.battery_level:
             raise KeyboardConflict("The keyboard worker did not confirm its battery service")
+        if self.identity.get("layout") != self.layout:
+            raise KeyboardConflict("The keyboard worker did not confirm its layout")
         if any(keyboard.identity["address"].upper() == self.identity["address"].upper()
                for keyboard in self._administration.keyboards
                if keyboard is not self and keyboard.identity and not keyboard._closed):
@@ -570,6 +582,18 @@ class PairedKeyboard:
         self.battery_level = level
         self._note("battery", level=level, notifying=receipt["notifying"])
         return receipt
+
+    def move_pointer(self, steps):
+        """Move this keyboard's pointer and let it rest, ``steps`` times; no key changes."""
+        if type(steps) is not int or not 1 <= steps <= MAX_POINTER_STEPS or self.layout != "pointer":
+            raise ValueError("Move the pointer of a keyboard that has one, up to "
+                             + str(MAX_POINTER_STEPS) + " steps")
+        self.assert_paired()
+        receipt = self.worker.move_pointer(steps)
+        if not isinstance(receipt, dict) or receipt.get("steps") != steps:
+            raise KeyboardConflict("The keyboard worker did not confirm its pointer movement")
+        self._note("pointer_moved", steps=steps)
+        return self
 
     def assert_remotes_full(self):
         """With this test's keyboards in every remote slot, the UI's Pair must be refused.

@@ -473,6 +473,33 @@ class PairedKeyboardTests(unittest.TestCase):
         self.assertEqual(LocalKeyboard(keyboard_slots=10)._command()[-1], "10")
         with self.assertRaises(ValueError): LocalKeyboard(keyboard_slots=7)
 
+    def test_layout_reaches_the_worker_and_only_a_pointer_moves(self):
+        fixture = Fixture()
+        seen, moved = [], []
+
+        def factory(*, layout):
+            seen.append(layout)
+            return fixture.worker
+
+        fixture.main._runtime = RunConfig(timeout=30, keyboard_factory=factory)
+        original_open = fixture.worker.open
+        fixture.worker.open = lambda: {**original_open(), "layout": seen[-1]}
+        fixture.worker.move_pointer = lambda steps: moved.append(steps) or {"steps": steps}
+        with fixture.main.pair_ble_keyboard(layout="pointer") as keyboard:
+            self.assertIs(keyboard.move_pointer(200), keyboard)
+            for steps in (0, True, 501):
+                with self.subTest(steps=steps), self.assertRaises(ValueError): keyboard.move_pointer(steps)
+            fixture.worker.move_pointer = lambda steps: {"steps": steps - 1}
+            with self.assertRaises(KeyboardConflict): keyboard.move_pointer(2)
+        self.assertEqual((seen, moved), (["pointer"], [200]))
+        with fixture.main.pair_ble_keyboard(layout="page_last") as keyboard, self.assertRaises(ValueError):
+            keyboard.move_pointer(1)
+        fixture.worker.open = original_open
+        with self.assertRaisesRegex(KeyboardConflict, "layout"):
+            fixture.main.pair_ble_keyboard(layout="pointer")
+        self.assertEqual(LocalKeyboard(layout="pointer")._command()[-2:], ["--layout", "pointer"])
+        with self.assertRaises(ValueError): LocalKeyboard(layout="mouse")
+
     def test_one_advertisement_pairs_again_after_its_owned_unpair(self):
         fixture = Fixture()
         with PairedKeyboard(fixture.main) as keyboard:

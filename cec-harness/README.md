@@ -174,6 +174,8 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   repeated adding and removing against the remote battery HomeKit and Matter publish.
 - `functional_tests/held_button.py` (`--test held_button`): a button stays held
   while HomeKit and Matter press the same key once, with local and member equipment.
+- `functional_tests/keyboard_layouts.py` (`--test keyboard_layouts`): the keys of a
+  keyboard that describes them in an unusual order, and of one with a pointer.
 - `functional_tests/lost_remote.py` (`--test lost_remote`): a paired remote comes
   back without its key and must control nothing until it is unpaired and paired
   again; see [A remote that lost its pairing](#a-remote-that-lost-its-pairing).
@@ -1434,6 +1436,15 @@ after each home app press the recipient must get no release, and then another
 repeat of the held key. The button-up must cause the single release. Without a
 held button, the same commands must each be one press and one release.
 
+`--test keyboard_layouts` pairs a keyboard with another report map, chosen by
+`main.pair_ble_keyboard(layout=...)`, for an AVR and source activity without a
+display. Select, a held Right and Volume Up must reach their recipients. With
+`page_last`, the map gives every usage before the usage page it belongs to; the
+reports themselves are the ordinary ones. With `pointer`, a report with mouse
+buttons and movement is beside the keys. `keyboard.move_pointer(200)` moves it for
+eight seconds. The line of the last Select press must then still be in the log
+that the UI downloads, and the keys must still work.
+
 `main.pair_ble_keyboard(battery_level=N)` also serves a Battery Service at N
 percent; `keyboard.set_battery(N)` changes it and notifies the main. Without a
 level the keyboard has no Battery Service. The battery case pairs HomeKit and
@@ -1791,6 +1802,7 @@ on the new board, or twice on the old one,
 `--test hostname` for local and two-board hostname changes across reboots,
 `--test ble_keyboard` for six real BLE keyboard cases (requires an unpaired main),
 `--test held_button` for home app presses of a key that a remote holds (requires an unpaired main),
+`--test keyboard_layouts` for keyboards with an unusual report map (requires an unpaired main),
 `--test lost_remote` for paired remotes that come back without their key (needs both Bluetooth adapters),
 `--test abandoned_search` for remotes and a new Add after a search lost its page (needs both Bluetooth adapters),
 `--test stopped_search` for Pair and Stop while the main is busy (needs both Bluetooth adapters),

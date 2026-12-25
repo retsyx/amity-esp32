@@ -88,6 +88,44 @@ class KeyboardReportTests(unittest.TestCase):
         for slots in (True, 0, 7, 16):
             with self.subTest(slots=slots), self.assertRaises(ValueError): report_map(slots)
 
+    def test_layouts_describe_the_same_keyboard_reports_in_another_way(self):
+        def items(data):
+            position, found = 0, []
+            while position < len(data):
+                size = (0, 1, 2, 4)[data[position] & 3]
+                found.append((data[position] & 0xfc, int.from_bytes(data[position + 1:position + 1 + size], "little")))
+                position += 1 + size
+            return found
+
+        def fields(data):
+            """(report, usage page, usages, bits, flags) of each input, with the page in force there."""
+            page = report = size = count = None
+            usages, found = [], []
+            for tag, value in items(data):
+                if tag == 0x04: page = value
+                elif tag == 0x84: report = value
+                elif tag == 0x74: size = value
+                elif tag == 0x94: count = value
+                elif tag in (0x08, 0x18, 0x28): usages.append(value)
+                elif tag == 0x80: found.append((report, page, tuple(usages), size * count, value))
+                if tag in (0x80, 0xa0, 0xc0): usages = []
+            return found
+
+        ordinary, page_last, pointer = (fields(report_map(10, layout)) for layout in (None, "page_last", "pointer"))
+        padding = [field for field in page_last if not field[2]]
+        self.assertEqual([field for field in page_last if field[2]], [field for field in ordinary if field[2]])
+        self.assertEqual([field[3] for field in padding], [8])
+        # Every usage of the keys is given while the generic desktop page is in force.
+        page, given = None, []
+        for tag, value in items(report_map(6, "page_last")):
+            if tag == 0x04: page = value
+            elif tag == 0x18: given.append(page)
+        self.assertEqual(given, [1, 1, 1])
+        self.assertEqual(pointer[:len(ordinary)], ordinary)
+        self.assertEqual(sum(field[3] for field in pointer[len(ordinary):]), 32)
+        self.assertEqual({field[0] for field in pointer[len(ordinary):]}, {3})
+        with self.assertRaises(ValueError): report_map(6, "mouse")
+
     def test_invalid_rollover_duplicate_or_malformed_reports_are_rejected(self):
         for keyboard, consumer in (([1], 0), ([True], 0), ([0x4f, 0x4f], 0),
                                    (list(range(4, 11)), 0), ([0xe8], 0), ((), 0),
@@ -118,6 +156,22 @@ class KeyboardWorkerTests(unittest.IsolatedAsyncioTestCase):
             ("publish", 1, "0000000000000000"), ("publish", 2, "0000")])
         unchanged = await worker.dispatch("report", {"keyboard": [], "consumer": 0})
         self.assertEqual(unchanged["changed"], [])
+        await worker.close()
+
+    async def test_pointer_moves_and_rests_without_changing_the_keys(self):
+        worker, backend = await self.opened()
+        with self.assertRaisesRegex(RuntimeError, "no pointer"):
+            await worker.dispatch("move_pointer", {"steps": 1})
+        backend.layout = "pointer"
+        for steps in (0, True, 501, "1"):
+            with self.subTest(steps=steps), self.assertRaises(ValueError):
+                await worker.dispatch("move_pointer", {"steps": steps})
+        self.assertEqual(await worker.dispatch("move_pointer", {"steps": 2}), {"steps": 2})
+        self.assertEqual(backend.events[1:], [("publish", 3, "00030200"), ("publish", 3, "00000000")] * 2)
+        self.assertEqual(worker.reports, encode_reports([], 0))
+        backend.ready = False
+        with self.assertRaisesRegex(RuntimeError, "not subscribed"):
+            await worker.dispatch("move_pointer", {"steps": 1})
         await worker.close()
 
     async def test_ten_key_report_publishes_one_notification_then_releases_its_full_width(self):
@@ -407,6 +461,31 @@ class BlueZOwnershipTests(unittest.IsolatedAsyncioTestCase):
                 # Reconnection returns the advertisement to the connected interval.
                 self.assertEqual([event[0] for event in events],
                                  ["RemoveDevice", "UnregisterAdvertisement", "RegisterAdvertisement"])
+
+    async def test_pointer_report_is_served_and_must_be_subscribed(self):
+        dbus, service = ModuleType("dbus_next"), ModuleType("dbus_next.service")
+        dbus.DBusError = RuntimeError
+        dbus.PropertyAccess = SimpleNamespace(READ=1)
+        dbus.Variant = lambda signature, value: SimpleNamespace(value=value)
+        service.ServiceInterface = type("Interface", (), {"__init__": lambda self, name: None,
+                                                          "emit_properties_changed": lambda self, values: None})
+        service.dbus_property = lambda **kwargs: property
+        service.method = lambda **kwargs: lambda function: function
+        for layout, numbers in ((None, [1, 2]), ("page_last", [1, 2]), ("pointer", [1, 2, 3])):
+            with self.subTest(layout=layout):
+                owner, _ = self.fixture()
+                owner.layout = BlueZKeyboard(layout=layout).layout
+                with patch.dict(sys.modules, {"dbus_next": dbus, "dbus_next.service": service}):
+                    _interfaces(owner)
+                self.assertEqual(sorted(owner.characteristics), numbers)
+                served = [interface.value for _, interface in owner._exports if getattr(interface, "code", None) == "2a4b"]
+                self.assertEqual(served, [report_map(6, layout)])
+                for number in (1, 2): owner.characteristics[number].StartNotify()
+                self.assertIs((await owner.status())["ready"], layout != "pointer")
+                if layout == "pointer":
+                    owner.characteristics[3].StartNotify()
+                    self.assertTrue((await owner.status())["ready"])
+        with self.assertRaises(ValueError): BlueZKeyboard(layout="mouse")
 
     def test_advertisement_requests_hid_fast_connection_interval(self):
         dbus, service = ModuleType("dbus_next"), ModuleType("dbus_next.service")

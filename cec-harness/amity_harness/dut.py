@@ -389,16 +389,17 @@ class DUT:
         from .settings import FrontPhysicalAddress
         return FrontPhysicalAddress.local(self, tentacle, address, timeout=timeout).apply()
 
-    def pair_ble_keyboard(self, *, timeout=None, keyboard_slots=6, battery_level=None):
+    def pair_ble_keyboard(self, *, timeout=None, keyboard_slots=6, battery_level=None, layout=None):
         """Pair a test-owned BLE keyboard only when no other remote is bonded.
 
         Remotes this test already paired are allowed: each keyboard uses its
-        own Pi Bluetooth adapter. ``battery_level`` serves a Battery Service.
+        own Pi Bluetooth adapter. ``battery_level`` serves a Battery Service;
+        ``layout`` describes the reports in another way than the ordinary one.
         Its ``press()`` is the bench remote: the web UI has no key control.
         """
         from .ble_keyboard import PairedKeyboard
         return PairedKeyboard(self, timeout=timeout, keyboard_slots=keyboard_slots,
-                              battery_level=battery_level).create()
+                              battery_level=battery_level, layout=layout).create()
 
     def capture_logs(self, *, expected_boot=None, timeout=15):
         """Read existing UI logs with before/after boot proof, without serial I/O."""

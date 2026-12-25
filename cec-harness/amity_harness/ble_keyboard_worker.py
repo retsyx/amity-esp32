@@ -41,6 +41,13 @@ REPEATED_PRESS_SECONDS = .15
 # A battery reading that is held back is answered after this long at the latest:
 # a DUT gives up on its request after ten seconds.
 BATTERY_HOLD_SECONDS = 8
+# How a keyboard describes itself, other than in the ordinary way: with every
+# usage before the page it belongs to, or with a pointer beside its keys.
+LAYOUTS = ("page_last", "pointer")
+POINTER_REPORT = 3
+MAX_POINTER_STEPS = 500
+# A mouse reports about this often while it moves.
+POINTER_REPORT_SECONDS = .02
 
 
 def _adapter_lock(adapter):
@@ -75,15 +82,38 @@ def _battery_level(value):
     return value
 
 
-def report_map(keyboard_slots=6):
+def _layout(value):
+    if value is not None and value not in LAYOUTS:
+        raise ValueError("Choose one of the keyboard layouts " + ", ".join(LAYOUTS))
+    return value
+
+
+def report_map(keyboard_slots=6, layout=None):
     slots = _keyboard_slots(keyboard_slots)
+    if _layout(layout) == "page_last":
+        # The same reports. A short usage belongs to the page in force at its
+        # Input item; the generic desktop page is in force where it is given.
+        return bytes.fromhex(
+            "05 01 09 06 a1 01 85 01 "
+            "19 e0 29 e7 05 07 15 00 25 01 75 01 95 08 81 02 "
+            "95 01 75 08 81 01 "
+            f"05 01 19 00 29 e7 05 07 95 {slots:02x} 75 08 15 00 26 e7 00 81 00 c0 "
+            "05 0c 09 01 a1 01 85 02 05 01 19 00 2a ff ff 05 0c 15 00 26 ff ff "
+            "75 10 95 01 81 00 c0"
+        )
+    # Three mouse buttons, then the relative X, Y and wheel movement.
+    pointer = (
+        "05 01 09 02 a1 01 85 03 09 01 a1 00 "
+        "05 09 19 01 29 03 15 00 25 01 75 01 95 03 81 02 95 05 81 01 "
+        "05 01 09 30 09 31 09 38 15 81 25 7f 75 08 95 03 81 06 c0 c0"
+    ) if layout == "pointer" else ""
     return bytes.fromhex(
         "05 01 09 06 a1 01 85 01 "
         "05 07 19 e0 29 e7 15 00 25 01 75 01 95 08 81 02 "
         "95 01 75 08 81 01 "
         f"95 {slots:02x} 75 08 15 00 26 e7 00 19 00 29 e7 81 00 c0 "
         "05 0c 09 01 a1 01 85 02 15 00 26 ff ff 19 00 2a ff ff "
-        "75 10 95 01 81 00 c0"
+        "75 10 95 01 81 00 c0" + pointer
     )
 
 
@@ -209,6 +239,21 @@ class KeyboardWorker:
         if operation == "release_battery":
             _keys(arguments, ())
             return {"waiting": self.backend.release_battery()}
+        if operation == "move_pointer":
+            _keys(arguments, ("steps",))
+            steps = arguments["steps"]
+            if type(steps) is not int or not 1 <= steps <= MAX_POINTER_STEPS:
+                raise ValueError("Choose one to " + str(MAX_POINTER_STEPS) + " pointer steps")
+            if getattr(self.backend, "layout", None) != "pointer":
+                raise RuntimeError("This keyboard has no pointer")
+            if (await self.backend.status()).get("ready") is not True:
+                raise RuntimeError("The bonded keyboard's reports are not subscribed")
+            for _ in range(steps):
+                # A slow pointer moves in some reports and rests in the others.
+                for report in (bytes((0, 3, 2, 0)), bytes(4)):
+                    await self.backend.publish(POINTER_REPORT, report)
+                    await asyncio.sleep(POINTER_REPORT_SECONDS)
+            return {"steps": steps}
         if operation == "forget_peer":
             _keys(arguments, ())
             await self.backend.forget_peer()
@@ -315,7 +360,7 @@ class KeyboardWorker:
 class BlueZKeyboard:
     """One temporary peripheral using BlueZ's existing system D-Bus service."""
 
-    def __init__(self, adapter="hci0", name=NAME, *, keyboard_slots=6, battery_level=None):
+    def __init__(self, adapter="hci0", name=NAME, *, keyboard_slots=6, battery_level=None, layout=None):
         # None takes the first adapter, in bluetooth_adapters() order, that no
         # other keyboard holds, so concurrent keyboards never share one.
         if adapter is not None and (not isinstance(adapter, str) or not re.fullmatch(r"hci[0-9]+", adapter)):
@@ -331,6 +376,7 @@ class BlueZKeyboard:
         self.battery = None
         # While battery readings are held back, and whether the peer waits for one.
         self._battery_release, self.battery_waiting = None, False
+        self.layout = _layout(layout)
         self.path = "/org/amity/keyboard/worker" + str(os.getpid())
         self.bus = self._lock = None
         self._application = self._advertising = self._agent = self._pairable_changed = False
@@ -456,7 +502,8 @@ class BlueZKeyboard:
                              [advertisement, {}])
             self._advertising = True
             return {"address": self.address, "type": 0, "name": self.name,
-                    "adapter": self.adapter.rsplit("/", 1)[-1], "battery_level": self.battery_level}
+                    "adapter": self.adapter.rsplit("/", 1)[-1], "battery_level": self.battery_level,
+                    "layout": self.layout}
         except BaseException as error:
             try:
                 await self.close()
@@ -492,7 +539,8 @@ class BlueZKeyboard:
                  and previous.get("Bonded") is not True and previous.get("Paired") is not True)
         notifying = {name: self.characteristics.get(number) is not None
                      and self.characteristics[number].notifying
-                     for name, number in (("keyboard", 1), ("consumer", 2))}
+                     for name, number in (("keyboard", 1), ("consumer", 2),
+                                          *((("pointer", POINTER_REPORT),) if self.layout == "pointer" else ()))}
         return {"connected": connected, "bonded": bonded,
                 "peer_owned": owned,
                 "ready": owned and connected and bonded and all(notifying.values()),
@@ -719,7 +767,7 @@ class BlueZKeyboard:
                 raise RuntimeError("The owned keyboard peer must be disconnected before removal")
             await self._call(self.adapter, "org.bluez.Adapter1", "RemoveDevice", "o", [self.peer])
         self.peer, self._bond_forgotten = None, False
-        released = encode_reports([], 0, self.keyboard_slots)
+        released = {**encode_reports([], 0, self.keyboard_slots), POINTER_REPORT: bytes(4)}
         for number, characteristic in self.characteristics.items():
             # BlueZ owns subscription lifetime, including retained CCC state.
             # Only its StartNotify/StopNotify callbacks change Notifying.
@@ -965,11 +1013,13 @@ def _interfaces(owner):
     managed[service_path] = {"org.bluez.GattService1": {
         "UUID": Variant("s", uuid("1812")), "Primary": Variant("b", True), "Includes": Variant("ao", [])}}
     definitions = (("2a4a", b"\x11\x01\x00\x02", ["read", "encrypt-read"], None),
-                   ("2a4b", report_map(owner.keyboard_slots), ["read", "encrypt-read"], None),
+                   ("2a4b", report_map(owner.keyboard_slots, owner.layout), ["read", "encrypt-read"], None),
                    ("2a4c", b"\x00", ["write-without-response", "encrypt-write"], None),
                    ("2a4e", b"\x01", ["read", "write-without-response", "encrypt-read", "encrypt-write"], None),
                    ("2a4d", bytes(2 + owner.keyboard_slots), ["read", "notify", "encrypt-read"], 1),
-                   ("2a4d", bytes(2), ["read", "notify", "encrypt-read"], 2))
+                   ("2a4d", bytes(2), ["read", "notify", "encrypt-read"], 2),
+                   *((("2a4d", bytes(4), ["read", "notify", "encrypt-read"], POINTER_REPORT),)
+                     if owner.layout == "pointer" else ()))
     for index, (code, value, flags, number) in enumerate(definitions):
         path = service_path + "/char" + str(index)
         characteristic = Characteristic(code, value, flags, number)
@@ -1049,7 +1099,7 @@ async def _main(args):
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(signum, stop.set)
     await serve(reader, sys.stdout, BlueZKeyboard(args.adapter, args.name, keyboard_slots=args.keyboard_slots,
-                                                  battery_level=args.battery_level), stop)
+                                                  battery_level=args.battery_level, layout=args.layout), stop)
 
 
 def main(argv=None):
@@ -1058,6 +1108,7 @@ def main(argv=None):
     parser.add_argument("--name", default=NAME)
     parser.add_argument("--keyboard-slots", type=int, choices=(6, 10), default=6)
     parser.add_argument("--battery-level", type=int, help="Serve a Battery Service at this percentage")
+    parser.add_argument("--layout", choices=LAYOUTS, help="Describe the reports in this way instead of the ordinary one")
     args = parser.parse_args(argv)
     asyncio.run(_main(args))
     return 0

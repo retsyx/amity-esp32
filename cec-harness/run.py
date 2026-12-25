@@ -26,6 +26,7 @@ from functional_tests.ble_keyboard import (test_ble_keyboard_lifecycle, test_ble
                                          test_ble_keyboard_remote, test_ble_keyboard_early_link_loss,
                                          test_ble_keyboard_two_remotes, test_ble_keyboard_battery_cycles)
 from functional_tests.held_button import test_held_button_local, test_held_button_remote
+from functional_tests.keyboard_layouts import test_keyboard_page_last, test_keyboard_pointer
 from functional_tests.lost_remote import (test_remote_forgot_pairing, test_remote_imitated,
                                           test_two_remotes_one_forgot_pairing)
 from functional_tests.abandoned_search import test_abandoned_search
@@ -139,6 +140,7 @@ if __name__ == "__main__":
                                             test_ble_keyboard_early_link_loss, test_ble_keyboard_two_remotes,
                                             test_ble_keyboard_battery_cycles),
                            "held_button": (test_held_button_local, test_held_button_remote),
+                           "keyboard_layouts": (test_keyboard_page_last, test_keyboard_pointer),
                            "lost_remote": (test_remote_forgot_pairing, test_remote_imitated,
                                            test_two_remotes_one_forgot_pairing),
                            "abandoned_search": test_abandoned_search,
