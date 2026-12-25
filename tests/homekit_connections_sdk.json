@@ -1,6 +1,10 @@
 {
   "include": "homekit_connections_sdk.h",
   "functions": [
+    {
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
+      "name": "hap_http_session_not_authorized"
+    },
     {"file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c", "name": "hap_httpd_get_data"},
     {
       "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
@@ -15,6 +19,15 @@
       "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
       "name": "hap_http_pairings_handler",
       "replace": [["static int hap_http_pairings_handler", "int hap_http_pairings_handler"]]
+    },
+    {
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
+      "name": "hap_http_json_flush_chunk"
+    },
+    {
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
+      "name": "hap_http_get_accessories",
+      "replace": [["static int hap_http_get_accessories", "int hap_http_get_accessories"]]
     },
     {
       "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",

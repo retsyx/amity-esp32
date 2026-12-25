@@ -11,6 +11,7 @@
 // declarations: the handlers lose their static there.
 #include "sdkconfig.h"
 #include "esp_hap_database.h"
+#include "esp_hap_main.h"
 #include "esp_hap_network_io.h"
 #include "esp_hap_pair_common.h"
 #include "esp_hap_pair_setup.h"
@@ -33,6 +34,7 @@ typedef struct {
 int hap_httpd_get_data(httpd_req_t *req, char *buffer, int len);
 int hap_http_pair_verify_handler(httpd_req_t *req);
 int hap_http_pairings_handler(httpd_req_t *req);
+int hap_http_get_accessories(httpd_req_t *req);
 void hap_http_send_notif(void);
 // The transport with the server's size_t, which is unsigned on the target.
 static inline int encrypted_send(httpd_handle_t hd, int sockfd, const char *buf, size_t buf_len, int flags) {
@@ -41,5 +43,6 @@ static inline int encrypted_send(httpd_handle_t hd, int sockfd, const char *buf,
 static inline int encrypted_recv(httpd_handle_t hd, int sockfd, char *buf, size_t buf_len, int flags) {
     return hap_httpd_recv(hd, sockfd, buf, (unsigned)buf_len, flags);
 }
-// The test's: what one queued notification sends.
+// The test's: what one queued notification sends, and the accessories.
 void hap_send_notification_unlocked(void *arg);
+int hap_prepare_json_database(char *buf, int bufsize, void (*flush)(char *text, void *priv), httpd_req_t *req);

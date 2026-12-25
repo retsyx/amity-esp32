@@ -1520,13 +1520,8 @@ static void hap_send_notification_unlocked(void *arg)
             have_entries = true;
         }
         if (ok && have_entries) { ok = hap_notif_send_batch(fd, buffer, used); sent = true; }
-        if (!ok) {
-            /* A partial event cannot be repaired on this ordered stream. */
-            session->state = STATE_INVALID;
-            hap_close_session(session);
-        } else if (sent) {
-            httpd_sess_update_lru_counter(hap_priv.server, fd);
-        }
+        /* A failed send has closed the session. */
+        if (ok && sent) httpd_sess_update_lru_counter(hap_priv.server, fd);
     }
     for (hap_char_t *hc = first; hc; hc = hap_get_pending_notif_char(hc)) ((__hap_char_t *)hc)->pending_ctrls = 0;
     if (!ctrl_connected && !hap_priv.disconnected_event_sent) {

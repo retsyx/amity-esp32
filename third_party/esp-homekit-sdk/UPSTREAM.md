@@ -28,6 +28,8 @@ Local adaptations:
   the longest. The server's own purging is off, because it can choose a paired
   controller while another connection is still closing. One queued call closes
   all sessions that end together, however few calls the server queues.
+- The first encrypted record that a controller does not take in time closes its
+  session and drops the rest of the response, which runs under the HAP mutex.
 - HAP allocations and the HTTP task stack use PSRAM. Keystore operations use
   Amity's internal flash stack; the worker and event-loop stacks stay internal.
 - Removing HomeKit pairings targets only hap_ctrl; whole-partition erase disabled.

@@ -55,6 +55,10 @@ hap_priv_t hap_priv;
 namespace {
 std::atomic<unsigned> notifications{0};
 std::vector<std::string> disconnected;
+// The accessories are sent in this many parts of 999 bytes, more than the
+// buffers of a connection that nobody reads can hold.
+constexpr int accessories_parts = 1024;
+std::atomic<bool> sending_accessories{false};
 }
 
 // Cryptography: ciphertext is plaintext, and every signature is valid.
@@ -112,6 +116,12 @@ void hap_report_event(hap_event_t event, void *data, size_t) {
 void hap_start_pairing_mode_timer(void) {}
 void hap_disable_all_char_notif(int) {}
 void hap_send_notification_unlocked(void *) { ++notifications; }
+int hap_prepare_json_database(char *, int, void (*flush)(char *, void *), httpd_req_t *req) {
+    std::string part(999, 'a');
+    sending_accessories = true;
+    for (int i = 0; i < accessories_parts; ++i) flush(part.data(), req);
+    return HAP_SUCCESS;
+}
 
 namespace {
 
@@ -138,12 +148,15 @@ std::string pairings_request(uint8_t method, const std::string &rest = "") {
 // A controller's or a stranger's connection.
 class Connection {
 public:
-    Connection() : fd_(socket(AF_INET, SOCK_STREAM, 0)) {
+    // With a receive buffer size, no more than about that much is on its way.
+    explicit Connection(int receive_buffer = 0) : fd_(socket(AF_INET, SOCK_STREAM, 0)) {
         sockaddr_in server{};
         server.sin_family = AF_INET;
         server.sin_port = htons(homekit_test_server_port);
         server.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        CHECK(fd_ >= 0 && connect(fd_, reinterpret_cast<sockaddr *>(&server), sizeof(server)) == 0);
+        CHECK(fd_ >= 0);
+        CHECK(!receive_buffer || !setsockopt(fd_, SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer)));
+        CHECK(connect(fd_, reinterpret_cast<sockaddr *>(&server), sizeof(server)) == 0);
         const int on = 1;
         CHECK(!setsockopt(fd_, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)));
         sockaddr_in local{};
@@ -184,6 +197,22 @@ public:
             if (!part) return std::nullopt;
             text += *part;
         }
+    }
+
+    // Reads until the server closes the encrypted connection. Whether that was
+    // whole records, then at most the beginning of one.
+    bool ends_within_a_record() {
+        std::string bytes;
+        while (const auto part = receive(1)) bytes += *part;
+        size_t at = 0;
+        while (at + 2 <= bytes.size()) {
+            const size_t size = uint8_t(bytes[at]) | uint8_t(bytes[at + 1]) << 8;
+            if (!size || size > 1024) return false;
+            if (at + 2 + size + 16 > bytes.size()) break;
+            if (bytes.substr(at + 2 + size, 16) != std::string(16, '\0')) return false;
+            at += 2 + size + 16;
+        }
+        return at > 0;
     }
 
     // Pair Verify, after which the connection is encrypted.
@@ -268,6 +297,9 @@ uint16_t free_port(int type) {
     return ntohs(address.sin_port);
 }
 
+using Handler = int (*)(httpd_req_t *);
+Handler verify_handler = hap_http_pair_verify_handler, pairings_handler = hap_http_pairings_handler,
+        accessories_handler = hap_http_get_accessories;
 // Reads the body and takes the HAP lock, as hap_locked_request() does.
 esp_err_t locked_request(httpd_req_t *req) {
     std::string bytes(req->content_len, '\0');
@@ -280,7 +312,7 @@ esp_err_t locked_request(httpd_req_t *req) {
     void *const context = req->user_ctx;
     req->user_ctx = &body;
     hap_amity_lock();
-    const int result = context ? hap_http_pairings_handler(req) : hap_http_pair_verify_handler(req);
+    const int result = (*static_cast<Handler *>(context))(req);
     hap_amity_unlock();
     req->user_ctx = context;
     return result;
@@ -320,11 +352,13 @@ public:
             if (hap_platform_httpd_start(&hap_priv.server) == ESP_OK) break;
             CHECK(tries < 10);
         }
-        const httpd_uri_t verify{"/pair-verify", HTTP_POST, locked_request, nullptr};
-        const httpd_uri_t pairings{"/pairings", HTTP_POST, locked_request, &hap_priv};
+        const httpd_uri_t verify{"/pair-verify", HTTP_POST, locked_request, &verify_handler};
+        const httpd_uri_t pairings{"/pairings", HTTP_POST, locked_request, &pairings_handler};
+        const httpd_uri_t accessories{"/accessories", HTTP_GET, locked_request, &accessories_handler};
         const httpd_uri_t identify{"/identify", HTTP_POST, identify_request, nullptr};
         CHECK(httpd_register_uri_handler(hap_priv.server, &verify) == ESP_OK &&
               httpd_register_uri_handler(hap_priv.server, &pairings) == ESP_OK &&
+              httpd_register_uri_handler(hap_priv.server, &accessories) == ESP_OK &&
               httpd_register_uri_handler(hap_priv.server, &identify) == ESP_OK);
         task_ = amity_fake::start_task(amity_fake::tasks().back().handle);
     }
@@ -608,6 +642,32 @@ void place_reused() {
     CHECK(next->controls() && other->controls() && server.sessions() == 2);
 }
 
+// A controller that leaves the network while the accessories are sent to it
+// holds the others until one record was not taken in time, and not again for
+// each later part. Nothing follows that record, and the connection is closed.
+void unread_response() {
+    Server server;
+    pair(0, "phone");
+    pair(1, "tablet");
+    const auto tablet = server.open("tablet");
+    hap_priv.cfg.send_timeout = 1;
+    const int buffer = 16384;
+    Connection phone(buffer);
+    server.wait_for(phone);
+    phone.verify("phone");
+    CHECK(!setsockopt(hap_priv.sessions[1]->conn_identifier, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer)));
+    phone.send_all("GET /accessories HTTP/1.1\r\nHost: amity\r\n\r\n");
+    while (!sending_accessories) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto started = std::chrono::steady_clock::now();
+    CHECK(tablet->controls());
+    const auto waited = std::chrono::steady_clock::now() - started;
+    // A record that was taken in part gets the time twice. The rest is slack.
+    CHECK(waited < std::chrono::seconds(6));
+    CHECK(server.sessions() == 1 && phone.ends_within_a_record());
+    CHECK(disconnected == std::vector<std::string>{"phone"});
+    CHECK(tablet->controls());
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -622,5 +682,6 @@ int main(int argc, char **argv) {
         {"closed-requests", closed_requests},
         {"queue-full", queue_full},
         {"place-reused", place_reused},
+        {"unread-response", unread_response},
     });
 }

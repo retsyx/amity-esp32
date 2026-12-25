@@ -77,10 +77,14 @@ static hap_char_t *hap_serv_get_first_char(hap_serv_t *hs) { return hs->first; }
 static hap_char_t *hap_char_get_next(hap_char_t *hc) { return hc->next; }
 static hap_serv_t *hap_char_get_parent(hap_char_t *hc) { return hc->parent; }
 static int hap_char_check_val_constraints(hap_char_t *hc, hap_val_t *val) { (void)hc; (void)val; return HAP_SUCCESS; }
+/* As the transport does, a failed send closes the session; homekit_connections_test.cpp checks that one. */
 static int hap_httpd_send(int server, int fd, const char *bytes, size_t size, int flags) {
-    assert(!server && fd >= 0 && fd < HAP_MAX_SESSIONS && !flags);
+    assert(!server && fd >= 0 && fd < HAP_MAX_SESSIONS && !flags && sessions[fd].state == STATE_VERIFIED);
     ++sockets[fd].calls;
-    if (sockets[fd].size >= sockets[fd].fail_after) return sockets[fd].failure;
+    if (sockets[fd].size >= sockets[fd].fail_after) {
+        sessions[fd].state = STATE_INVALID; ++closes[fd];
+        return sockets[fd].failure;
+    }
     if (size > sockets[fd].fail_after - sockets[fd].size) size = sockets[fd].fail_after - sockets[fd].size;
     if (size > sockets[fd].limit) size = sockets[fd].limit;
     assert(size && sockets[fd].size + size < sizeof(sockets[fd].bytes));
@@ -88,7 +92,6 @@ static int hap_httpd_send(int server, int fd, const char *bytes, size_t size, in
     sockets[fd].size += size;
     return size;
 }
-static void hap_close_session(hap_secure_session_t *session) { ++closes[session->conn_identifier]; }
 static void httpd_sess_update_lru_counter(int server, int fd) { assert(!server); ++lru[fd]; }
 static void hap_mdns_announce(bool value) { assert(!value); ++announcements; }
 static int esp_mfi_base64_encode(char *data, int size, char *out, int capacity, int *length) {

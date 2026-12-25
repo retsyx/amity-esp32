@@ -168,6 +168,8 @@ int hap_decrypt_data(hap_decrypt_frame_t *frame, hap_secure_session_t *session,
 int hap_httpd_send(httpd_handle_t hd, int sockfd, const char *buf, unsigned buf_len, int flags)
 {
 	hap_secure_session_t *session = httpd_sess_get_ctx(hap_priv.server, sockfd);
+	if (session && (session->state == STATE_INVALID))
+		return HAP_FAIL;
 	if (session && (session->state == STATE_VERIFIED)) {
 		uint8_t *buf_ptr = (uint8_t *)buf;
 		int tmp_buf_len = buf_len;
@@ -179,7 +181,11 @@ int hap_httpd_send(httpd_handle_t hd, int sockfd, const char *buf, unsigned buf_
 			int sent = 0;
 			while (sent < send_len) {
 				int n = send(sockfd, (uint8_t *)&encrypt_frame + sent, send_len - sent, flags);
-				if (n <= 0) return HAP_FAIL;
+				/* The rest of this record can no longer be sent, so nothing
+				 * after it can be read either. Each further attempt would
+				 * hold every other controller for the send timeout again.
+				 */
+				if (n <= 0) return hap_session_error(session);
 				sent += n;
 			}
 			tmp_buf_len -= len;

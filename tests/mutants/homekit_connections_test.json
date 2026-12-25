@@ -122,6 +122,20 @@
       "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
       "find": "    hap_close_marked_sessions(NULL);\n",
       "replace": ""
+    },
+    {
+      "id": "failed-send-continues",
+      "check": "a response stops at the first record that was not sent",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_network_io.c",
+      "find": "\t\t\t\tif (n <= 0) return hap_session_error(session);\n\t\t\t\tsent += n;",
+      "replace": "\t\t\t\tif (n <= 0) return HAP_FAIL;\n\t\t\t\tsent += n;"
+    },
+    {
+      "id": "failed-send-in-the-clear",
+      "check": "nothing is sent on a session whose record was cut off",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_network_io.c",
+      "find": "\tif (session && (session->state == STATE_INVALID))\n\t\treturn HAP_FAIL;\n",
+      "replace": ""
     }
   ]
 }

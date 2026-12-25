@@ -147,7 +147,7 @@ elseif(AMITY_TEST_TIER STREQUAL sdk)
         DEFINES ${homekit_limits}
         REGISTRY
         SCENARIOS idle-strangers oldest-stranger place-of-older pipelined-stranger quietest-controller
-            home-removed controller-removed closed-requests queue-full place-reused)
+            home-removed controller-removed closed-requests queue-full place-reused unread-response)
 
     amity_python_tests(
         homekit_crypto_test.py
