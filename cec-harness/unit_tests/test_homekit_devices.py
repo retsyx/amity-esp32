@@ -279,6 +279,56 @@ class HomeDevicesTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(b"\r\n\r\n", homekit_devices.SLOW_HEAD)
         self.assertLess(homekit_devices.SLOW_SECONDS, 5)
 
+    async def test_answers_stay_unread_until_asked_and_only_amity_ends_the_connection(self):
+        requests = homekit_devices.UNREAD_REQUEST * homekit_devices.UNREAD_REQUESTS
+        # The answer is far more than a system keeps for a connection that nobody reads.
+        for closes in (True, False):
+            with self.subTest(closes=closes):
+                delivered, gave_up = [], asyncio.Event()
+
+                async def serve(reader, writer):
+                    writer.transport.set_write_buffer_limits(0)
+                    self.assertEqual(await reader.readexactly(len(requests)), requests)
+                    writer.write(b"x" * 40_000_000)
+                    try:
+                        await asyncio.wait_for(writer.drain(), .5)
+                        delivered.append(True)
+                    except asyncio.TimeoutError:
+                        gave_up.set()
+                        if closes:
+                            writer.transport.abort()
+                        else:
+                            await reader.read()
+                    except ConnectionError:
+                        pass
+                    writer.close()
+
+                server = await asyncio.start_server(serve, "127.0.0.1", 0)
+                self.addAsyncCleanup(server.wait_closed)
+                self.addCleanup(server.close)
+                home = self.home(Accessory())
+                await home.open(1)
+                connection = home.device(1).connection
+                connection.connected_host, connection.port = server.sockets[0].getsockname()
+                report = await home.open_unread()
+                self.assertEqual(report["idle"], {"open": 1, "closed": 0, "refused": 0})
+                await asyncio.wait_for(gave_up.wait(), 2)
+                self.assertEqual(delivered, [])
+                report = await home.read_unread(.5)
+                self.assertEqual(report["idle"], {"open": int(not closes), "closed": int(closes), "refused": 0})
+                await home.close_idle()
+
+    def test_unread_answers_exceed_what_the_connection_can_hold(self):
+        answer = (b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/hap+json\r\n"
+                  b'Content-Length: 17\r\n\r\n{"status":-70401}')
+        held = 5760 + 2 * homekit_devices.UNREAD_BUFFER
+        served = held // len(answer) + 1
+        self.assertLessEqual(served, 140)
+        # What Amity has not served yet fills its own receive buffer as well.
+        self.assertGreater((homekit_devices.UNREAD_REQUESTS - served) * len(homekit_devices.UNREAD_REQUEST), 5760)
+        # Amity's server refuses whatever follows a request without any header.
+        self.assertEqual(homekit_devices.UNREAD_REQUEST.count(b"\r\n"), 3)
+
     async def test_unanswered_idle_connections_are_counted_not_raised(self):
         home = self.home(Accessory())
         await home.open(1)
@@ -432,6 +482,23 @@ class HomeKitHomeTests(unittest.TestCase):
         with self.assertRaises(HomeKitError):
             home.open_slow_request()
 
+    def test_a_connection_that_reads_no_answers_must_be_closed(self):
+        _, worker, home = self.home(1)
+        opened = devices(True) | {"idle": {"open": 1, "closed": 0, "refused": 0}}
+        worker.replies["home_open_unread"] = opened
+        home.open_unread_requests()
+        self.assertEqual(worker.calls[-1], ("home_open_unread", None))
+        worker.replies["home_read_unread"] = opened
+        self.assert_fails(home, "kept a connection that did not read", home.assert_unread_requests_closed)
+        self.assertEqual(worker.calls[-1], ("home_read_unread", {"seconds": 10}))
+        worker.replies["home_read_unread"] = devices(True) | {"idle": {"open": 0, "closed": 1, "refused": 0}}
+        home.assert_unread_requests_closed()
+        worker.replies["home_open_unread"] = devices(False)
+        self.assert_fails(home, "disconnected home device 1 for requests", home.open_unread_requests)
+        worker.replies["home_open_unread"] = devices(True)
+        with self.assertRaises(HomeKitError):
+            home.open_unread_requests()
+
     def test_a_vanished_device_must_not_have_taken_the_whole_answer(self):
         _, worker, home = self.home(2)
         worker.replies["home_vanish"] = devices(True, True)
@@ -547,7 +614,8 @@ class StalledConnectionScenarioTests(unittest.TestCase):
         home.__enter__ = Mock(return_value=home)
         home.__exit__ = Mock(return_value=False)
         for name in ("open_devices", "open_slow_request", "assert_slow_request_closed", "assert_connected",
-                     "send_key_in_time", "vanish", "assert_answer_unsent", "reopen"):
+                     "send_key_in_time", "vanish", "assert_answer_unsent", "reopen", "open_unread_requests",
+                     "assert_unread_requests_closed"):
             getattr(home, name).side_effect = record(name)
         activity = MagicMock(activity_id="one")
         activity.__enter__.return_value = activity
@@ -581,6 +649,13 @@ class StalledConnectionScenarioTests(unittest.TestCase):
             ("send_key_in_time", 1, stalled.RIGHT, 22), ("assert_answer_unsent", 2),
             ("send_key_in_time", 1, stalled.RIGHT, 2), ("reopen", 2),
             ("assert_connected", "while another connection stalled")])
+
+    def test_a_key_is_pressed_beside_and_after_the_connection_that_reads_no_answers(self):
+        steps, _ = self.run_with(stalled.test_homekit_unread_answers)
+        self.assertEqual([step[:4] for step in steps], [
+            ("open_devices", 1), ("send_key_in_time", 1, stalled.RIGHT, 2), ("open_unread_requests",),
+            ("send_key_in_time", 1, stalled.RIGHT, 14), ("sleep", 14), ("assert_unread_requests_closed",),
+            ("send_key_in_time", 1, stalled.RIGHT, 2), ("assert_connected", "while another connection stalled")])
 
     def test_an_unanswered_key_ends_the_scenario(self):
         with self.assertRaisesRegex(AssertionError, "not answered"):

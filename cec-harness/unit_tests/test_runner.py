@@ -371,7 +371,7 @@ class RunnerTests(unittest.TestCase):
                     "test_lost_playback_press", "test_matter_setup_after_add",
                     "test_homekit_accessory_local", "test_homekit_accessory_remote", "test_homekit_devices",
                     "test_homekit_slow_request", "test_homekit_vanished_device",
-                    "test_homekit_power_and_input",
+                    "test_homekit_unread_answers", "test_homekit_power_and_input",
                     "test_homekit_names", "test_homekit_edits_in_one_request",
                     "test_matter_volume_step_size", "test_homekit_volume_burst", "test_homekit_volume_reversal",
                     "test_home_inputs_after_sixteen_activities", "test_backup_restore_after_factory_reset",

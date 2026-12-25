@@ -21,6 +21,12 @@ RETRY_SECONDS = 1
 # read, and goes on for longer than a home device waits for an answer.
 SLOW_HEAD = b"GET /accessories HTTP/1.1\r\n"
 SLOW_SECONDS = 2
+# Amity answers this request, which needs no pairing, with about 100 bytes. It
+# can send 5760 bytes ahead, and Linux doubles this receive buffer to 8192. So
+# at most 140 answers have room, and Amity still has many requests to serve.
+UNREAD_REQUEST = b"POST /identify HTTP/1.1\r\nHost: amity\r\n\r\n"
+UNREAD_REQUESTS = 400
+UNREAD_BUFFER = 4096
 
 
 class DeviceError(RuntimeError):
@@ -156,6 +162,14 @@ class SlowRequest(IdleConnection):
             asyncio.get_running_loop().call_later(SLOW_SECONDS, self._send, position + 1)
 
 
+class UnreadRequests(IdleConnection):
+    """A connection that proves no pairing, sends many requests and reads no answer."""
+
+    def start(self):
+        self.transport.pause_reading()
+        self.transport.write(UNREAD_REQUEST * UNREAD_REQUESTS)
+
+
 class HomeDevices:
     """Every connection of one paired home, and the idle ones beside them.
 
@@ -239,6 +253,34 @@ class HomeDevices:
             await asyncio.sleep(PAUSE_SECONDS)
         return self.report()
 
+    async def open_unread(self):
+        """Send many requests on one more connection, and leave Amity's answers unread."""
+        connection = next(device.connection for device in self.devices.values() if device.connected)
+        host, loop = connection.connected_host, asyncio.get_running_loop()
+        unread = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+        try:
+            unread.setblocking(False)
+            # Before connecting, so that Amity is never offered more.
+            unread.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, UNREAD_BUFFER)
+            await asyncio.wait_for(loop.sock_connect(unread, (host, connection.port)), CONNECT_SECONDS)
+            _, item = await loop.create_connection(UnreadRequests, sock=unread)
+        except BaseException:
+            unread.close()
+            raise
+        self.idle.append(item)
+        item.start()
+        await asyncio.sleep(PAUSE_SECONDS)
+        return self.report()
+
+    async def read_unread(self, seconds):
+        """Read all that Amity sent. Only a connection that Amity closed comes to an end."""
+        deadline = time.monotonic() + seconds
+        for item in self.idle:
+            item.transport.resume_reading()
+        while any(item.closed_ns is None for item in self.idle) and time.monotonic() < deadline:
+            await asyncio.sleep(.05)
+        return self.report()
+
     async def close_idle(self):
         idle, self.idle = self.idle, []
         for item in idle:
@@ -289,7 +331,8 @@ class HomeDevices:
 
     async def perform(self, operation, arguments):
         operations = {"home_open": self.open, "home_reopen": self.reopen, "home_vanish": self.vanish,
-                      "home_open_idle": self.open_idle, "home_close_idle": self.close_idle,
+                      "home_open_idle": self.open_idle, "home_open_unread": self.open_unread,
+                      "home_read_unread": self.read_unread, "home_close_idle": self.close_idle,
                       "home_notified": self.notified, "home_remove": self.remove}
         if operation == "home_report":
             return self.report()

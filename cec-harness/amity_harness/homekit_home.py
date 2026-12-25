@@ -14,6 +14,8 @@ NOTIFY_SECONDS = 10
 # phone that comes home must not stay locked out by one.
 RETURN_SECONDS = 30
 REMOVE_SECONDS = 10
+# For the end of a connection that Amity closed, behind what it sent before.
+CLOSED_SECONDS = 10
 # What Amity can send ahead without waiting for the device, rounded up.
 SENT_AHEAD_BYTES = 6000
 
@@ -123,6 +125,18 @@ class HomeKitHome(HomeKitAccessory):
     def assert_slow_request_closed(self):
         if self._step("checked", "home_report")["idle"]["closed"] != 1:
             self._fail("Amity kept a connection whose request did not arrive in time")
+
+    def open_unread_requests(self):
+        """Open one more connection, which sends many requests without a pairing and reads no answer."""
+        step = self._step("unread_requests_opened", "home_open_unread")
+        self._require_connected(step, "for requests whose answers nobody reads")
+        if step["idle"]["open"] != 1:
+            raise HomeKitError("The harness did not open its connection that reads no answers")
+
+    def assert_unread_requests_closed(self):
+        """Amity must have closed that connection before this reads the answers."""
+        if self._step("unread_requests_read", "home_read_unread", {"seconds": CLOSED_SECONDS})["idle"]["closed"] != 1:
+            self._fail("Amity kept a connection that did not read its answers")
 
     def close_idle(self):
         self._require_connected(self._step("idle_closed", "home_close_idle"), "as idle connections closed")

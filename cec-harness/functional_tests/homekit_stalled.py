@@ -16,6 +16,9 @@ SLOW_REQUEST_SECONDS = 5 + ANSWER_SECONDS
 # Amity waits ten seconds for a device to take a part of an answer, and ten more
 # when the device took some of that part.
 VANISHED_SECONDS = 20 + ANSWER_SECONDS
+# Amity waits five seconds for a connection to take a part of an answer, and five
+# more when it took some of that part. It sends the answers before that one first.
+UNREAD_SECONDS = 10 + 2 * ANSWER_SECONDS
 # Longer than a request's head may take, without any request.
 QUIET_SECONDS = 6
 
@@ -67,3 +70,12 @@ def test_homekit_vanished_device():
         home.assert_answer_unsent(2)
         press(ANSWER_SECONDS, "once Amity had given up the vanished device")
         home.reopen(2)
+
+
+def test_homekit_unread_answers():
+    with _home(1) as (home, press):
+        home.open_unread_requests()
+        press(UNREAD_SECONDS, "beside a connection that reads no answers")
+        time.sleep(UNREAD_SECONDS)
+        home.assert_unread_requests_closed()
+        press(ANSWER_SECONDS, "after a connection that read no answers")
