@@ -9,6 +9,23 @@
 #include "cec/engine.hpp"
 
 namespace cec {
+// How long a bit may measure. An edge shows at the next tick, up to 50 us
+// late, and that tick may itself come almost a whole interval late, so what
+// was measured between two edges can be this much off either way.
+constexpr uint32_t tick_error = 100;
+// A line that rises as slowly as the standard allows, 250 us from 10% to 90%,
+// reads high about this much after its release. That only makes a low longer.
+constexpr uint32_t slow_rise = 100;
+constexpr uint32_t start_low_min = 3500 - tick_error, start_low_max = 3900 + tick_error + slow_rise;
+constexpr uint32_t start_min = 4300 - tick_error, start_max = 4700 + tick_error;
+constexpr uint32_t bit_min = 2050 - tick_error, bit_max = 2750 + tick_error;
+constexpr uint32_t one_low_min = 400 - tick_error, one_low_max = 800 + tick_error + slow_rise;
+constexpr uint32_t zero_low_min = 1300 - tick_error, zero_low_max = 1700 + tick_error + slow_rise;
+// A bit is sampled by the first tick after 1050 us: a one has ended by then,
+// and a zero has not.
+static_assert(one_low_max < 1050 && zero_low_min >= 1050 + tick_error);
+static_assert(zero_low_max < start_low_min && start_low_max < start_min);
+
 bool fence_current(ExecutionFence fence) {
     return (!fence.generation || fence.generation->load(std::memory_order_acquire) == fence.expected_generation) &&
         (!fence.secondary_generation ||
@@ -81,9 +98,8 @@ void Engine::receive_tick(uint64_t now, bool high) {
         if (!high) {
             const auto period = now - falling_;
             if (receiving_) {
-                const auto min = start_seen_ ? 4300u : 2050u;
-                const auto max = start_seen_ ? 4700u : 2750u;
-                if (period < min || period > max) receiving_ = false;
+                if (period < (start_seen_ ? start_min : bit_min) || period > (start_seen_ ? start_max : bit_max))
+                    receiving_ = false;
                 else {
                     start_seen_ = false;
                     sampled_ = false;
@@ -99,21 +115,21 @@ void Engine::receive_tick(uint64_t now, bool high) {
             const auto low = now - falling_;
             // The free time counts from the start of a frame's last bit. After
             // anything longer than a bit it counts from the wire's release.
-            free_since_ = low <= 1750 ? falling_ : now;
-            if (low >= 3500 && low <= 3900) {
+            free_since_ = low <= zero_low_max ? falling_ : now;
+            if (low >= start_low_min && low <= start_low_max) {
                 receiving_ = start_seen_ = true;
                 sampled_ = true;
                 self_rx_ = transmitting_;
                 rx_ = {};
                 rx_bit_ = rx_byte_ = 0;
             } else if (receiving_ && !start_seen_ &&
-                       !((low >= 350 && low <= 850) || (low >= 1250 && low <= 1750))) {
+                       !((low >= one_low_min && low <= one_low_max) || (low >= zero_low_min && low <= zero_low_max))) {
                 receiving_ = false;
             }
         }
         last_high_ = high;
     }
-    if (receiving_ && now - falling_ > (start_seen_ ? 4800u : 2850u)) {
+    if (receiving_ && now - falling_ > (start_seen_ ? start_max : bit_max)) {
         receiving_ = false;
         ack_drive_ = false;
     }
