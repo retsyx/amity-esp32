@@ -109,6 +109,9 @@ window.amityInterface=(()=>{
  }
  function text(value){const p=document.createElement('p');p.textContent=value;return p;}
  function field(title,value=''){const l=document.createElement('label');l.textContent=title;const input=document.createElement('input');input.value=value;l.append(input);return {label:l,input};}
+ // Equipment is found by the exact name it reports, which can have spaces around
+ // it. Spaces typed around any other name are not part of it.
+ function equipmentName(text){return choices.some(c=>c.qualified_name?.osd_name===text)?text:text.trim();}
  function addComponent(role,osdName,selected){
   if(!enabled||!roles.includes(role)||componentPending)return;
   const matching=choices.filter(c=>(c.roles||[]).includes(role)&&(attachment(c)===osdName||c.value===osdName));
@@ -117,7 +120,7 @@ window.amityInterface=(()=>{
   cancelOnBackdrop(d,()=>{if(!componentPending)d.close();});
   const form=document.createElement('form'),fields=document.createElement('div'),actions=document.createElement('div');fields.className='fields';actions.className='actions';
   const selectField=(title,id)=>{const label=document.createElement('label'),input=document.createElement('select');label.textContent=title;input.id=id;label.append(input);fields.append(label);return {label,input};};
-  const owner=selectField('Amity','componentOwner'),adapter=selectField('Adapter','componentAdapter'),side=selectField('Side','componentSide'),name=field('OSD name',osdName);
+  const owner=selectField('Amity','componentOwner'),adapter=selectField('Adapter','componentAdapter'),side=selectField('Side','componentSide'),name=field('OSD name',equipmentName(osdName));
   name.input.id='componentOsdName';name.input.required=true;name.input.maxLength=14;name.input.autocomplete='off';fields.append(name.label);
   for(const [value,title] of [['back','Source'],['front','Display']]){const option=document.createElement('option');option.value=value;option.textContent=title;side.input.append(option);}side.input.value=role==='source'?'back':'front';
   const fill=(select,values,value)=>{if(values.length!==select.options.length||values.some(([id,title],n)=>select.options[n].value!==id||select.options[n].textContent!==title)){select.replaceChildren();for(const [id,title] of values){const option=document.createElement('option');option.value=id;option.textContent=title;select.append(option);}}if(values.some(([id])=>id===value))select.value=value;};
@@ -137,6 +140,7 @@ window.amityInterface=(()=>{
   d.addEventListener('close',()=>{if(componentDialogUpdate===update)componentDialogUpdate=null;});
   form.addEventListener('submit',async e=>{
    e.preventDefault();if(componentPending)return;dismissError(d);
+   name.input.value=equipmentName(name.input.value);
    if(!name.input.value.trim()||new TextEncoder().encode(name.input.value).length>14||/[\x00-\x1f\x7f]/.test(name.input.value)){message('Enter an OSD name of 1–14 bytes with no control characters.',true);return;}
    const chosen={octopus_id:owner.input.value,tentacle_id:Number(adapter.input.value),osd_name:name.input.value,side:side.input.value,role};
    componentPending=true;updateActivityButtons();form.querySelectorAll('input,select,button').forEach(c=>c.disabled=true);

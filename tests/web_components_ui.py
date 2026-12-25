@@ -277,6 +277,43 @@ def main():
                 assert 'OfflineBox' not in options()
                 passed('failed add retains edits; added equipment is offered on this page through polling, and is gone after a reload because no activity was saved with it')
 
+                # Amity looks for the exact name that a device reports.
+                spaced = component('Spaced box ', ['source'])
+                fixture['found'].append(spaced)
+                page.wait_for_function('() => !polling')
+                page.evaluate('() => refresh()')
+                page.locator('#addActivity').click()
+                names = lambda: [data['osd_name'] for path, data in fixture['posts'] if path == '/api/activity-editor/components']
+                osd = page.locator('#componentOsdName')
+                d = add_dialog('NintendoSwitch ')
+                expect(osd).to_have_value('NintendoSwitch')
+                fixture['fail_add'] = True
+                for typed, sent in ((None, 'NintendoSwitch'), (' AVR ', 'AVR'), ('Spaced box ', 'Spaced box ')):
+                    if typed:
+                        osd.fill(typed)
+                    d.get_by_role('button', name='Add', exact=True).click()
+                    expect(d.locator('#message')).to_have_text('Could not add component')
+                    expect(osd).to_have_value(sent)
+                    assert names()[-1] == sent, names()
+                before = len(names())
+                osd.fill('   ')
+                d.get_by_role('button', name='Add', exact=True).click()
+                expect(d.locator('#message')).to_contain_text('Enter an OSD name')
+                assert len(names()) == before
+                cancel_component(d)
+                fixture['fail_add'] = False
+                d = add_dialog('Spaced box ')
+                expect(osd).to_have_value('Spaced box ')
+                d.get_by_role('button', name='Add', exact=True).click()
+                expect(d).to_be_hidden()
+                assert names()[-1] == 'Spaced box '
+                page.locator('#cancelActivity').click()
+                fixture['found'].remove(spaced)
+                page.reload()
+                expect(page.locator('#admin')).to_be_visible()
+                page.wait_for_function('() => !polling')
+                passed('spaces typed around an OSD name are left out, and the ones that a device reports are kept')
+
                 page.locator('#addActivity').click()
                 page.locator('#activityFields input').first.fill('Local box')
                 source().fill('OfflineBox')
