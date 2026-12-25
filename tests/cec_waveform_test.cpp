@@ -10,8 +10,8 @@ using Sent = Wire::Sent;
 static int64_t engine_start(uint32_t seed, const cec::Frame &frame) {
     Wire wire(seed);
     CHECK(wire.engine_send(frame));
-    while (!wire.engine_fell) wire.run(1);
-    return wire.engine_fell;
+    while (wire.engine_lows.empty()) wire.run(1);
+    return wire.engine_lows[0].from;
 }
 
 // The engine and a device start within one timer tick of each other, so that
@@ -25,6 +25,7 @@ static void start_together() {
             Wire wire(seed);
             wire.engine.set_address(4);
             wire.timing.clock = 1 - fast;
+            wire.attempts = 1;
             CHECK(wire.engine_send(own));
             wire.send(announcement, engine_start(seed, own) + seed % 50);
             wire.run(200000);
@@ -72,7 +73,7 @@ static void long_acknowledgement() {
             wire.run(50000);
             CHECK(wire.engine_results.size() == 1 && wire.engine_results[0] == TxResult::LineError);
             CHECK(wire.engine.diagnostic().reason == cec::LineErrorReason::LowLine && !wire.engine.diagnostic().line_high);
-            CHECK(wire.engine_fell < next_bit - 2000); // The next bit never began.
+            CHECK(wire.engine_lows.back().from < next_bit - 2000); // The next bit never began.
             CHECK(wire.engine_send(sent, cec::FreeTime::Retry));
             wire.run(250000);
             CHECK(wire.engine_results.size() == 2 && wire.engine_results[1] == TxResult::Success);
@@ -129,7 +130,149 @@ static void timing_limits() {
     }
 }
 
+// Whether the engine first signals an error: a low of 1.4 to 1.6 bit periods.
+// A start bit is as long, but a frame follows it.
+static bool signals_error(const std::vector<Wire::Low> &lows) {
+    return !lows.empty() && lows[0].to - lows[0].from >= 3360 && lows[0].to - lows[0].from <= 3840 &&
+        (lows.size() == 1 || lows[1].from - lows[0].from > 5000);
+}
+
+// A pulse from noise splits a bit of an announcement. The engine shows the
+// sender that it was disturbed, so the announcement is repeated and arrives.
+static void disturbed_bit() {
+    const auto sent = frame({0x0f, 0x84, 0x10, 0x00, 0x00}), own = frame({0x4f, 0x36});
+    unsigned signals = 0;
+    for (uint32_t seed = 1; seed <= 1500; ++seed) {
+        Wire wire(seed);
+        wire.engine.set_address(4);
+        wire.delay = wire.random.between(0, 30);
+        wire.send(sent, 20000);
+        // At times another device has seen the same pulse and signals it too.
+        const bool both = seed % 4 == 0, queued = seed % 3 == 0;
+        wire.noise(24500 + wire.random.between(0, 5 * 24000 - 1), both ? wire.random.between(3400, 3840) : wire.random.between(20, 150));
+        wire.run(30000);
+        if (queued) CHECK(wire.engine_send(own));
+        wire.run(400000);
+        CHECK(wire.sent == Sent::Acknowledged && wire.disturbed <= 1);
+        const auto &lows = wire.engine_lows;
+        const bool signal = signals_error(lows);
+        // It arrives twice if the pulse came when it was all but over.
+        CHECK(wire.engine_received.size() == 1 || (wire.engine_received.size() == 2 && !signal));
+        for (const auto &received : wire.engine_received) CHECK(same(received, sent));
+        signals += signal;
+        if (!queued) { CHECK(lows.size() == signal); continue; }
+        // What the engine has to say waits until the repeated message is over.
+        CHECK(wire.engine_results.size() == 1 && wire.engine_results[0] == TxResult::Success);
+        CHECK(wire.received.size() == 1 && same(wire.received[0], own));
+        CHECK(lows[signal].from >= wire.device_lows.back().from + 5 * 2400);
+    }
+    CHECK(signals > 300);
+}
+// A sender that does not repeat its message leaves the wire to the engine, but
+// not before it has been free for as long as after any other message.
+static void free_after_signal() {
+    for (uint32_t seed = 1; seed <= 200; ++seed) {
+        Wire wire(seed);
+        wire.engine.set_address(4);
+        wire.attempts = 1;
+        wire.send(frame({0x0f, 0x36}), 20000);
+        wire.noise(24500 + 2400 * wire.random.between(1, 3) + 1700, 100); // In a zero, near its end.
+        wire.run(30000);
+        CHECK(wire.engine_send(frame({0x4f, 0x36})));
+        wire.run(150000);
+        const auto &lows = wire.engine_lows;
+        CHECK(wire.sent == Sent::Disturbed && lows.size() > 1 && signals_error(lows));
+        CHECK(lows[1].from >= lows[0].to + 5 * 2400 && lows[1].from <= lows[0].to + 5 * 2400 + 250);
+        CHECK(wire.engine_results.size() == 1 && wire.engine_results[0] == TxResult::Success);
+        CHECK(wire.engine_received.empty());
+    }
+}
+// A sender that goes on regardless: what follows the signal is no new message.
+static void ignored_signal() {
+    for (uint32_t seed = 1; seed <= 1000; ++seed) {
+        Wire wire(seed);
+        wire.engine.set_address(4);
+        wire.notices = false;
+        cec::Frame sent = frame({0x0f});
+        while (sent.size < 12) sent.data[sent.size++] = static_cast<uint8_t>(wire.random.between(0, 255));
+        wire.send(sent, 20000);
+        wire.noise(24500 + wire.random.between(0, 7 * 24000), 60);
+        wire.run(330000);
+        const bool signal = signals_error(wire.engine_lows);
+        CHECK(wire.engine_lows.size() == signal);
+        CHECK(wire.engine_received.size() == !signal);
+    }
+}
+// Nothing but a bit that was certainly too short makes the engine signal.
+static void no_false_signal() {
+    const auto quiet = [](const Wire &wire, size_t acknowledgements) {
+        for (const auto &low : wire.engine_lows) CHECK(low.to - low.from < 1800);
+        CHECK(wire.engine_lows.size() <= acknowledgements);
+    };
+    for (uint32_t seed = 1; seed <= 6000; ++seed) { // Good messages, also with late and missed ticks.
+        Wire wire(seed);
+        wire.engine.set_address(4);
+        wire.timing = allowed();
+        if (seed % 2) wire.timing.bit = {2050, 2080};
+        wire.rise = wire.random.between(10, 200);
+        wire.delay = wire.random.between(0, 50);
+        if (seed % 3) { wire.late_one_in = wire.random.between(5, 100); wire.late_by = wire.random.between(50, seed % 3 == 1 ? 150 : 1000); }
+        wire.attempts = 1;
+        const bool command = seed % 5 == 0;
+        wire.send(command ? frame({0x04, 0x44, 0x41}) : frame({0x0f, 0x36}), 20000);
+        wire.run(100000);
+        quiet(wire, command ? 3 : 0);
+    }
+    for (uint32_t seed = 1; seed <= 1000; ++seed) { // The engine's own message, disturbed.
+        const auto own = frame({0x40, 0x44, 0x41});
+        Wire wire(seed);
+        wire.engine.set_address(4);
+        CHECK(wire.engine_send(own));
+        wire.noise(engine_start(seed, own) + wire.random.between(3700, 4500 + 3 * 24000), wire.random.between(20, 3000));
+        while (wire.engine.busy()) wire.run(10);
+        wire.run(20);
+        const size_t before = wire.engine_lows.size();
+        wire.run(50000);
+        CHECK(wire.engine_results.size() == 1 && wire.engine_lows.size() == before);
+        for (size_t i = 1; i < before; ++i) CHECK(wire.engine_lows[i].to - wire.engine_lows[i].from < 1800);
+    }
+    for (uint32_t seed = 1; seed <= 200; ++seed) { // A line that falls and stays low, and one that never goes high.
+        Wire wire(seed);
+        wire.engine.set_address(4);
+        if (seed % 2) wire.send(frame({0x0f, 0x36}), 20000);
+        for (int64_t at = seed % 2 ? 30000 + wire.random.between(0, 20000) : 0; at < 300000;) {
+            const int64_t length = seed % 2 ? 300000 : wire.random.between(100, 9000);
+            wire.noise(at, length);
+            at += length + wire.random.between(1, 80);
+        }
+        wire.run(299000);
+        CHECK(wire.engine_lows.empty() || (seed % 2 && wire.engine_lows.size() == 1 && signals_error(wire.engine_lows)));
+    }
+}
+// Another device signals an error in the engine's message. That ends one
+// attempt, and the next one can start after the usual time.
+static void signalled_by_another() {
+    const auto own = frame({0x40, 0x44, 0x41});
+    for (int bit = 10; bit < 30; ++bit) for (uint32_t seed = 1; seed <= 10; ++seed) {
+        Wire wire(seed);
+        wire.engine.set_address(4);
+        wire.signal_error_at(bit);
+        CHECK(wire.engine_send(own));
+        while (wire.engine.busy()) wire.run(10);
+        wire.run(20);
+        const auto pulls = wire.engine_lows.size();
+        CHECK(pulls == static_cast<size_t>(bit) + 2);
+        CHECK(wire.engine_send(own, cec::FreeTime::Retry));
+        wire.run(200000);
+        CHECK(wire.engine_results.size() == 2 && wire.engine_results[0] == TxResult::LineError && wire.engine_results[1] == TxResult::Success);
+        CHECK(wire.engine_lows[pulls].from >= wire.engine_lows[pulls - 1].from + 3600 + 3 * 2400);
+        CHECK(wire.received.size() == 1 && same(wire.received[0], own));
+    }
+}
+
 int main(int argc, char **argv) {
     return amity_test::run(argc, argv, {{"start-together", start_together}, {"long-acknowledgement", long_acknowledgement},
-        {"timing-limits", timing_limits}});
+        {"timing-limits", timing_limits}, {"disturbed-bit", disturbed_bit}, {"free-after-signal", free_after_signal},
+        {"ignored-signal", ignored_signal},
+        {"no-false-signal", no_false_signal}, {"signalled-by-another", signalled_by_another}});
 }

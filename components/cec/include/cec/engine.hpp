@@ -98,8 +98,10 @@ private:
     bool policy_pending_ = false;
     bool last_high_ = true;
     uint64_t last_tick_ = 0, falling_ = 0, free_since_ = 0;
-    bool receiving_ = false, start_seen_ = false, sampled_ = true, self_rx_ = false;
-    bool ack_drive_ = false, eom_ = false, rx_ready_ = false;
+    uint64_t fell_after_ = 0; // The last tick before the edge that falling_ dates.
+    bool receiving_ = false, start_seen_ = false, sampled_ = true, bad_low_ = false, self_rx_ = false;
+    // ack_drive_ pulls low for an ACK, or with error_signal_ to refuse a frame.
+    bool ack_drive_ = false, error_signal_ = false, eom_ = false, rx_ready_ = false;
     uint8_t rx_bit_ = 0, rx_byte_ = 0;
     uint64_t ack_until_ = 0;
     Frame rx_{};

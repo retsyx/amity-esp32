@@ -56,16 +56,17 @@ public:
     Timing timing;             // Of what the device sends,
     uint8_t address = 0;       // acknowledges as this address,
     int acknowledge_low = 1500; // for this long,
-    int attempts = 5;          // and repeats what was disturbed.
+    int attempts = 5;          // and sends this often what fails,
+    bool notices = true;       // unless it does not notice what others do.
 
     // What happened.
     std::vector<cec::Frame> engine_received, received;
     std::vector<cec::TxResult> engine_results;
     Sent sent = Sent::No;
     unsigned disturbed = 0;    // Attempts that another device pulled low.
-    int64_t engine_low_us = 0; // Longest time the engine pulled the line low.
-    int64_t engine_released = 0, engine_fell = 0, device_fell = 0, device_ended = 0;
-    unsigned engine_pulls = 0;
+    struct Low { int64_t from, to; };
+    std::vector<Low> engine_lows, device_lows;
+    int64_t released = -1000000; // When the last one let go of the line.
 
     bool engine_send(const cec::Frame &out, cec::FreeTime free_time = cec::FreeTime::NewFrame) {
         // The next tick may have taken its time already.
@@ -95,19 +96,18 @@ public:
     }
 
 private:
-    struct Pulse { int64_t from, to; };
     static constexpr int clock_age = 3;     // The interrupt takes the time, then reads the line
     static constexpr int output_delay = 15; // and drives it last.
 
     bool any_low() const { return engine_low_ || device_low_ || hold_ || noise_low_; }
-    bool high_at(int64_t time) const { return !low_ && time >= released_ + rise; }
+    bool high_at(int64_t time) const { return !low_ && time >= released + rise; }
     void changed() {
         const bool low = any_low();
         if (low && !low_) {
             const bool fell = high_at(now);
             low_ = true;
             if (fell) falling();
-        } else if (!low && low_) { low_ = false; released_ = now; }
+        } else if (!low && low_) { low_ = false; released = now; }
     }
 
     int64_t noise_at() const { return noise_.empty() ? never : noise_low_ ? noise_.front().to : std::max(noise_.front().from, now); }
@@ -132,47 +132,52 @@ private:
     void apply_output() {
         output_at_ = never;
         engine_low_ = output_;
-        if (engine_low_) { engine_fell = now; ++engine_pulls; }
-        else { engine_released = now; engine_low_us = std::max(engine_low_us, now - engine_fell); }
+        if (engine_low_) engine_lows.push_back({now, never});
+        else engine_lows.back().to = now;
         changed();
     }
 
     // The device as a sender.
     int64_t scaled(Range range) { return static_cast<int64_t>(random.between(range.low, range.high) * timing.clock); }
     void begin(int64_t at) { bit_ = -1; step_ = 0; device_at_ = at; ++tries_; }
-    void stop(Sent how) { sent = how; device_at_ = never; device_ended = now; bit_ = -2; device_low_ = false; changed(); }
+    void stop(Sent how) { sent = how; device_at_ = never; bit_ = -2; device_low_ = false; changed(); }
     bool value() const {
         const int bit = bit_ % 10, byte = bit_ / 10;
         return bit == 9 || (bit == 8 ? byte + 1 == out_.size : (out_.data[byte] >> (7 - bit)) & 1);
     }
     void device() {
         if (step_ == 0) { // The bit begins.
-            fell_ = device_fell = now;
+            fell_ = now;
             const int64_t low = bit_ < 0 ? scaled(timing.start_low) : scaled(value() ? timing.one : timing.zero);
             bit_ends_ = now + scaled(bit_ < 0 ? timing.start : timing.bit);
             device_low_ = true; step_ = 1; device_at_ = now + low;
+            device_lows.push_back({now, device_at_});
             changed();
         } else if (step_ == 1) {
             device_low_ = false; changed();
             step_ = bit_ >= 0 && value() ? 2 : 3;
             device_at_ = bit_ < 0 ? bit_ends_ : fell_ + static_cast<int64_t>((step_ == 2 ? 1050 : 1950) * timing.clock);
         } else if (step_ == 2) {
-            const bool high = line_high();
-            if (bit_ % 10 == 9) acknowledged_ = high == ((out_.data[0] & 15) == 15);
-            else if (!high) { stop(Sent::LostCollision); return; }
+            const bool high = line_high() || !notices;
+            if (bit_ % 10 == 9) acknowledged_ = high == ((out_.data[0] & 15) == 15) || !notices;
+            else if (!high) { again(bit_ < 8 ? Sent::LostCollision : Sent::Disturbed); return; }
             step_ = 3; device_at_ = fell_ + static_cast<int64_t>(1950 * timing.clock);
         } else if (step_ == 3) {
             // No bit is low for as long as this, except where another device
             // signals an error.
-            if (bit_ >= 0 && !line_high()) {
-                ++disturbed;
-                if (tries_ >= attempts) { stop(Sent::Disturbed); return; }
-                step_ = 4; device_at_ = now + 50;
-            } else if (bit_ >= 0 && bit_ % 10 == 9 && !acknowledged_) stop(Sent::NotAcknowledged);
+            if (bit_ >= 0 && notices && !line_high()) again(Sent::Disturbed);
+            else if (bit_ >= 0 && bit_ % 10 == 9 && !acknowledged_) again(Sent::NotAcknowledged);
             else if (++bit_ >= out_.size * 10) stop(Sent::Acknowledged);
             else { step_ = 0; device_at_ = std::max(bit_ends_, now); }
-        } else if (!line_high()) device_at_ = now + 50;
-        else begin(now + 3 * 2400);
+        } else if (line_high() && now - released >= 3 * 2400) begin(now);
+        else device_at_ = now + 50;
+    }
+    // Sends the frame once more when the line has been free for long enough.
+    void again(Sent how) {
+        disturbed += how == Sent::Disturbed;
+        if (how != Sent::LostCollision) { heard_bit_ = -1; sample_at_ = never; } // It was its own.
+        if (tries_ >= attempts) { stop(how); return; }
+        bit_ = -2; step_ = 4; device_at_ = now + 50;
     }
 
     // The device as a receiver.
@@ -198,10 +203,9 @@ private:
     }
 
     bool low_ = false, engine_low_ = false, device_low_ = false, hold_ = false, noise_low_ = false, output_ = false;
-    int64_t released_ = -1000000;
     int tick_phase_;
     int64_t tick_number_ = 0, tick_at_ = 100, output_at_ = never;
-    std::vector<Pulse> noise_;
+    std::vector<Low> noise_;
     cec::Frame out_{}, in_{};
     int bit_ = -2, step_ = 0, tries_ = 0, heard_bit_ = -1, signal_bit_ = -1;
     bool acknowledged_ = false, last_byte_ = false;

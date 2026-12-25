@@ -25,6 +25,9 @@ constexpr uint32_t zero_low_min = 1300 - tick_error, zero_low_max = 1700 + tick_
 // and a zero has not.
 static_assert(one_low_max < 1050 && zero_low_min >= 1050 + tick_error);
 static_assert(zero_low_max < start_low_min && start_low_max < start_min);
+// No bit that the standard allows is this short. A few microseconds pass
+// between reading the clock and reading the line.
+constexpr uint32_t bit_too_short = 2050 - 10;
 
 bool fence_current(ExecutionFence fence) {
     return (!fence.generation || fence.generation->load(std::memory_order_acquire) == fence.expected_generation) &&
@@ -98,9 +101,17 @@ void Engine::receive_tick(uint64_t now, bool high) {
         if (!high) {
             const auto period = now - falling_;
             if (receiving_) {
-                if (period < (start_seen_ ? start_min : bit_min) || period > (start_seen_ ? start_max : bit_max))
+                if (bad_low_ || period < (start_seen_ ? start_min : bit_min) ||
+                    period > (start_seen_ ? start_max : bit_max)) {
                     receiving_ = false;
-                else {
+                    // This bit was too short, even if its beginning showed a
+                    // tick late. A low that is too long for any bit tells the
+                    // sender to repeat its frame.
+                    if (!start_seen_ && !self_rx_ && now - fell_after_ < bit_too_short) {
+                        ack_drive_ = error_signal_ = true;
+                        ack_until_ = now + 3600;
+                    }
+                } else {
                     start_seen_ = false;
                     sampled_ = false;
                     if (rx_bit_ == 9 && rx_.size && !self_rx_ &&
@@ -111,20 +122,23 @@ void Engine::receive_tick(uint64_t now, bool high) {
                 }
             }
             falling_ = now;
+            fell_after_ = last_tick_;
         } else {
             const auto low = now - falling_;
             // The free time counts from the start of a frame's last bit. After
             // anything longer than a bit it counts from the wire's release.
             free_since_ = low <= zero_low_max ? falling_ : now;
-            if (low >= start_low_min && low <= start_low_max) {
+            if (error_signal_) error_signal_ = false; // As long as a start bit, but none.
+            else if (low >= start_low_min && low <= start_low_max) {
                 receiving_ = start_seen_ = true;
                 sampled_ = true;
                 self_rx_ = transmitting_;
+                bad_low_ = false;
                 rx_ = {};
                 rx_bit_ = rx_byte_ = 0;
             } else if (receiving_ && !start_seen_ &&
                        !((low >= one_low_min && low <= one_low_max) || (low >= zero_low_min && low <= zero_low_max))) {
-                receiving_ = false;
+                bad_low_ = true; // The next edge ends the frame, and shows how long this bit was.
             }
         }
         last_high_ = high;
@@ -133,7 +147,7 @@ void Engine::receive_tick(uint64_t now, bool high) {
         receiving_ = false;
         ack_drive_ = false;
     }
-    if (!receiving_ || start_seen_ || sampled_ || now - falling_ < 1050) return;
+    if (!receiving_ || start_seen_ || sampled_ || bad_low_ || now - falling_ < 1050) return;
     sampled_ = true;
     if (rx_bit_ < 8) {
         rx_byte_ = static_cast<uint8_t>((rx_byte_ << 1) | (high ? 1 : 0));
@@ -166,8 +180,8 @@ bool Engine::tick(uint64_t now, bool high) {
         receiving_ = ack_drive_ = false;
         if (transmitting_) line_error(LineErrorReason::TickGap, now, gap, high);
     }
-    last_tick_ = now;
     receive_tick(now, high);
+    last_tick_ = now;
     if (policy_pending_ && !receiving_ && !ack_drive_ && !transmitting_) {
         policy_ = pending_policy_;
         policy_pending_ = false;

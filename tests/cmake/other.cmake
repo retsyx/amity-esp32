@@ -170,7 +170,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
     amity_test(cec_waveform_test REGISTRY
         SOURCES "${C}/cec/engine.cpp" "${T}/cec_waveform_test.cpp"
         INCLUDES "${C}/cec/include"
-        SCENARIOS start-together long-acknowledgement timing-limits)
+        SCENARIOS start-together long-acknowledgement timing-limits disturbed-bit free-after-signal ignored-signal no-false-signal
+            signalled-by-another)
     target_compile_options(cec_waveform_test PRIVATE -O2) # Minutes of modelled wire time.
     amity_test(cec_runtime_driver_test
         SOURCES "${C}/cec/engine.cpp" "${C}/cec/scheduler.cpp" "${C}/cec/bus.cpp" "${T}/cec_runtime_driver_test.cpp"
