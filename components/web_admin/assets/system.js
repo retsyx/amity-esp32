@@ -316,18 +316,23 @@ window.amityInterface=(()=>{
   d.append(text('Removing this Amity deletes its saved equipment and settings. If it responds, it will also factory reset. If it does not respond, factory reset it using its physical button before adding it again.'),warning,activities,status);
   const close=button('Cancel',()=>d.close()),remove=button('Remove Amity',async()=>{
    if(remove.disabled||!review)return;remove.disabled=true;close.textContent='Close';let admitted=false;
+   // Closing the dialog does not stop the removal, so its result can belong on the page.
+   let reload='';
+   const refreshLists=async()=>{await refresh().catch(reportError);if(await refreshActivityConfiguration().catch(reportError)===false)reload=' Activities changed. Reload the page before saving your edits.';};
    try{
-    status.textContent='Removing '+name+'…';let result=await mutation('membership/remove',review);admitted=true;
-    for(let n=0;['admitted','preparing','executing','configuring','activating','stopping'].includes(result.stage)&&n<160;n++){
-     await new Promise(resolve=>setTimeout(resolve,250));if(!d.isConnected)return;
-     result=await request('operations/'+result.operation_id);
-    }
-    if(result.stage!=='complete')throw Error('Removal could not be confirmed. Refresh the device list. If this Amity was removed and reset was not confirmed, factory reset it using its physical button before adding it again.');
-    status.textContent=result.reset==='scheduled'?name+' removed. Factory reset accepted; it will restart and forget its Wi-Fi and settings.':result.reset==='not_needed'?name+' removed from this system.':name+' removed. '+(result.reset==='offline'?'It did not respond. ':'Factory reset was not confirmed. ')+'Hold its physical button for at least 10 seconds to factory reset it before adding it again.';
-    remove.hidden=true;await refresh();await refreshActivityConfiguration();
+    status.textContent='Removing '+name+'…';const started=await mutation('membership/remove',review);admitted=true;
+    const result=await wait(started);
+    if(result.stage!=='complete')throw Error('The removal did not complete.');
+    const outcome=result.reset==='scheduled'?name+' removed. Factory reset accepted; it will restart and forget its Wi-Fi and settings.':result.reset==='not_needed'?name+' removed from this system.':name+' removed. '+(result.reset==='offline'?'It did not respond. ':'Factory reset was not confirmed. ')+'Hold its physical button for at least 10 seconds to factory reset it before adding it again.';
+    status.textContent=outcome;remove.hidden=true;await refreshLists();
+    if(!d.open)message(outcome+reload);
    }catch(error){
+    // The session was ended by another action, which has said so on the page.
+    if(error.silent&&noticeText.textContent)return;
+    const unconfirmed=admitted||!error.status||error.status>=500;
+    if(unconfirmed)await refreshLists();
     status.textContent='';
-    message(admitted||!error.status||error.status>=500?'Removal could not be confirmed. Refresh the device list. If this Amity was removed and reset was not confirmed, factory reset it using its physical button before adding it again.':error.message,true);
+    message(unconfirmed?'Removal could not be confirmed. Refresh the device list. If this Amity was removed and reset was not confirmed, factory reset it using its physical button before adding it again.'+reload:error.message,true);
     // A rejected review must be reopened against fresh activities, revisions
     // and boot identity. Never replay the original destructive request.
     remove.hidden=true;

@@ -91,7 +91,8 @@ function fixture(options={}){
  };
  const context={window:{},document,crypto:crypto.webcrypto,structuredClone,Response,readResponseJSON:response=>response.json(),token:'fixture-session',console,
   $:id=>walk(document.body).find(node=>node.id===id),request,message:(...args)=>messages.push(args),dismissError(){},
-  refreshActivityConfiguration:async()=>{refreshed++;return true;},
+  refreshActivityConfiguration:async()=>{refreshed++;if(options.refreshError)throw Error('Connection interrupted');return true;},
+  reportError:error=>messages.push([error.message,true]),
   setTimeout:callback=>{timers.push(callback);return timers.length;},clearTimeout(){},
   run:action=>async event=>{try{await action(event);}catch(error){errors.push(error.message);}},
  };
@@ -116,6 +117,8 @@ function fixture(options={}){
  assert.equal(normal.posts[0][1].expected_config_revision,'7');assert.equal(normal.posts[0][1].expected_presentation_revision,'3');
  assert.match(normal.dialog().textContent,/Factory reset accepted/);assert.equal(normal.management.children.length,1);assert.equal(normal.refreshed,1);
  assert.deepEqual(normal.configuration.activities.map(row=>row.label),['Unrelated local activity']);
+ // Lists that cannot be read again leave the known result of the removal in place.
+ const unread=fixture({refreshError:true});await unread.open();await unread.click(unread.button('Remove Amity'));assert.match(unread.dialog().textContent,/Factory reset accepted/);assert.deepEqual(unread.messages,[['Connection interrupted',true]]);
  const stale=fixture();await stale.open();stale.configuration.config_revision='8';stale.configuration.activities.push({activity_id:'f'.repeat(32),label:'New unreviewed activity',source:stale.a});await stale.context.window.amityInterface.refresh();await stale.click(stale.button('Remove Amity'));
  assert.match(stale.messages.at(-1)[0],/Activities changed/);assert.equal(stale.messages.at(-1)[1],true);assert.equal(stale.button('Remove Amity').hidden,true);assert.equal(stale.posts.length,1);assert.equal(stale.configuration.activities.length,6);
  const relabelled=fixture();await relabelled.open();relabelled.configuration.presentation_revision='4';await relabelled.click(relabelled.button('Remove Amity'));assert.match(relabelled.messages.at(-1)[0],/Activities changed/);assert.equal(relabelled.messages.at(-1)[1],true);assert.equal(relabelled.posts.length,1);
@@ -224,6 +227,6 @@ function fixture(options={}){
  const failing=await reviewing({replacement:true,applyError:true});await unplug(failing);await failing.click(failing.button('Replace'));
  assert.match(failing.messages.at(-1)[0],/Equipment or configuration changed/);assert.equal(failing.messages.at(-1)[1],true);assert.equal(failing.button('Replace').disabled,false);
  assert.equal(failing.configuration.octopuses.length,3);assert.ok(!failing.messages.some(([text])=>/replaced/.test(text)));
- assert.deepEqual([...cancelled.errors,...normal.errors,...stale.errors,...relabelled.errors,...wrongSet.errors,...saved.errors,...metadata.errors,...actions.errors,...joining.errors,...chosen.errors,...moved.errors,...late.errors,...changing.errors,...failing.errors,...same.flatMap(f=>f.errors)],[]);
+ assert.deepEqual([...cancelled.errors,...normal.errors,...unread.errors,...stale.errors,...relabelled.errors,...wrongSet.errors,...saved.errors,...metadata.errors,...actions.errors,...joining.errors,...chosen.errors,...moved.errors,...late.errors,...changing.errors,...failing.errors,...same.flatMap(f=>f.errors)],[]);
  console.log('PASS removal UI: fresh exact activity review across all roles, inert cancel, stale review rejection, complete disappearance, saved-only purge, and Replace through an added or new Amity with derived connections');
 })().catch(error=>{console.error(error);process.exitCode=1;});

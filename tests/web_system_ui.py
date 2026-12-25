@@ -41,7 +41,7 @@ def main(argv=None):
                   membership=dict(membership_revision='1', peers=[dict(octopus_id=member, hostname='amity-bedroom', enrolled=True, ready=True, boot_id='b'*32)]))
     remote = dict(ready=True, max_remotes=2, scanning=False, pairing=False, too_far=False, connecting=False,
                   last_error=0, link_failed=False, remotes=[], boot_id='b'*32, remote_generation='1')
-    fixture = dict(posts=[], operations={}, next_id=100, scans=0, fail_save=False, fail_add=True, config=configuration, remove_mode='scheduled', remove_release=False, admission=dict(scan_id=None, phase='idle', error='', candidates=[], candidate_id=None))
+    fixture = dict(posts=[], operations={}, next_id=100, scans=0, fail_save=False, fail_add=True, ended_sessions=[], unauthorized=[], config=configuration, remove_mode='scheduled', remove_release=False, admission=dict(scan_id=None, phase='idle', error='', candidates=[], candidate_id=None))
     errors, checks = [], []
     initial_status_requested, initial_status_ready = Event(), Event()
     def passed(value):
@@ -69,6 +69,9 @@ def main(argv=None):
             self.end_headers()
             self.wfile.write(data)
         def do_GET(self):
+            if self.headers.get('Authorization') in fixture['ended_sessions'] and self.path.startswith('/api/') and self.path != '/api/setup':
+                fixture['unauthorized'].append(self.path)
+                return self.reply(dict(error='Log in again'), 401)
             if self.path == '/api/activity-editor/status' and not initial_status_ready.is_set():
                 initial_status_requested.set()
                 if not initial_status_ready.wait(timeout=30):
@@ -107,7 +110,7 @@ def main(argv=None):
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length', '0'))))
             fixture['posts'].append((self.path, deepcopy(body)))
             if self.path == '/api/login':
-                return self.reply(dict(token='fixture-session'))
+                return self.reply(dict(token=f'fixture-session-{len(fixture["posts"])}'))
             if self.path == '/api/password':
                 return self.reply(dict(ok=True))
             if self.path == '/api/activity-editor':
@@ -525,6 +528,148 @@ def main(argv=None):
                 assert len([p for p, _ in fixture['posts'] if p == '/api/membership/remove']) == before + 1
                 assert fixture['scans'] == before_scans
             assert all(path == '/api/membership/remove' for path, _ in fixture['posts'][before_remove:])
+            # Closing Remove hides only the dialog. Its result belongs on the page.
+            closed = browser.new_page(viewport=dict(width=430, height=900))
+            try:
+                closed.on('pageerror', lambda error: errors.append(str(error)))
+                closed.goto(f'http://127.0.0.1:{server.server_port}/')
+
+                def log_in():
+                    closed.locator('#password').fill('fixture')
+                    closed.locator('#password').press('Enter')
+                    expect(closed.locator('#admin')).to_be_visible()
+
+                log_in()
+                devices, names = closed.locator('#managedAmityList > article'), closed.locator('#activityList .activity-name')
+                removals = lambda: [body for path, body in fixture['posts'] if path == '/api/membership/remove']
+                starts = lambda: [body['activity_id'] for path, body in fixture['posts'] if path == '/api/activity-editor/activity']
+                notice, unconfirmed = closed.locator('#message'), re.compile('^Removal could not be confirmed.*physical button before adding it again')
+
+                def remove_and_close():
+                    """Confirm a removal that deletes the first activity, and close the dialog while Amity works on it."""
+                    fixture.update(remove_mode='scheduled', remove_release=False, config=deepcopy(saved_remove_config))
+                    editor.clear()
+                    editor.update(deepcopy(saved_editor))
+                    editor['activities'].insert(0, dict(activity_id=saved_remove_config['activities'][0]['activity_id'], name='Uses display',
+                                                        display=choices[0]['value'], source=choices[2]['value'], audio=''))
+                    system['membership']['peers'] = deepcopy(saved_peers)
+                    system['named_devices'] = deepcopy(saved_names)
+                    closed.evaluate('refreshActivityConfiguration()')
+                    expect(names).to_have_text(['Uses display', *(row['name'] for row in saved_editor['activities'])])
+                    closed.locator('[data-tab=amityDevices]').click()
+                    expect(devices).to_have_count(2)
+                    devices.nth(1).locator('button', has_text='Remove').click()
+                    dialog = closed.locator('dialog.remove-amity')
+                    with closed.expect_response(lambda r: r.url.endswith('/api/membership/remove')):
+                        dialog.get_by_role('button', name='Remove Amity', exact=True).click()
+                    dialog.get_by_role('button', name='Close', exact=True).click()
+                    expect(dialog).to_have_count(0)
+                    return len(removals())
+
+                def removed(count):
+                    expect(devices).to_have_count(1)
+                    expect(names).to_have_text([row['name'] for row in saved_editor['activities']])
+                    assert len(removals()) == count
+
+                for outcome, text in (('scheduled', 'Factory reset accepted; it will restart'), ('offline', 'It did not respond. Hold its physical button')):
+                    count = remove_and_close()
+                    fixture['operations'][removals()[-1]['request_id']]['reset'] = outcome
+                    fixture['remove_release'] = True
+                    expect(notice).to_contain_text('amity-bedroom removed.')
+                    expect(notice).to_contain_text(text)
+                    expect(notice).not_to_have_class('error')
+                    removed(count)
+                closed.locator('[data-tab=activities]').click()
+                before_start = len(starts())
+                closed.locator('#activityList [data-start]').first.click()
+                expect(closed.locator('#activityList .active')).to_have_count(1)
+                assert starts()[before_start:] == [aid] and not notice.text_content()
+                closed.locator('#standby').click()
+                expect(closed.locator('#activityList .active')).to_have_count(0)
+                passed('a removal reports its result and refreshes both lists after its dialog was closed, and activities start without a reload')
+
+                interrupted = []
+                closed.route('**/api/operations/*', lambda route: (interrupted.append(1), route.abort()), times=2)
+                count = remove_and_close()
+                fixture['remove_release'] = True
+                expect(notice).to_contain_text('amity-bedroom removed. Factory reset accepted')
+                removed(count)
+                assert len(interrupted) == 2
+                passed('a removal that was closed reports its result after a short loss of the connection')
+
+                count = remove_and_close()
+                fixture['remove_mode'] = 'poll_error'
+                expect(notice).to_have_text(unconfirmed)
+                expect(notice).to_have_class('error')
+                removed(count)
+                closed.locator('#dismissMessage').click()
+                closed.wait_for_function('() => !polling')
+                closed.evaluate('() => refresh()')
+                expect(notice).to_have_text('')
+                passed('a result that is lost after the dialog was closed is reported once, and both lists show what Amity has')
+
+                # An editor keeps the list it was opened from.
+                count = remove_and_close()
+                closed.locator('[data-tab=activities]').click()
+                closed.locator('#activityList article').nth(1).locator('[data-edit]').click()
+                closed.locator('#activityFields input').first.fill('Edited meanwhile')
+                fixture['remove_release'] = True
+                expect(notice).to_have_text(re.compile('^amity-bedroom removed.*Activities changed. Reload the page before saving your edits.$'))
+                closed.locator('#activityForm button[type=submit]').click()
+                expect(names.nth(1)).to_have_text('Edited meanwhile')
+                closed.locator('#saveActivities').click()
+                expect(notice).to_have_text('Activities changed in another session. Reload the page before continuing.')
+                expect(names.nth(1)).to_have_text('Edited meanwhile')
+                assert len(removals()) == count
+                closed.locator('#discardActivities').click()
+                passed('an edit that is open when a removal completes is not lost silently')
+
+                # The list can change while Start checks it.
+                count = remove_and_close()
+                closed.locator('[data-tab=activities]').click()
+                held, before_start = [], len(starts())
+                closed.route('**/api/activity-editor', lambda route: route.continue_() if held else held.append(route))
+                closed.locator('#activityList [data-start]').nth(1).click()
+                fixture['remove_release'] = True
+                removed(count)
+                held[0].continue_()
+                expect(closed.locator('#activityList .active .activity-name')).to_have_text(saved_editor['activities'][0]['name'])
+                assert starts()[before_start:] == [aid], starts()[before_start:]
+                closed.unroute('**/api/activity-editor')
+                closed.locator('#standby').click()
+                expect(closed.locator('#activityList .active')).to_have_count(0)
+                passed('Start plays the activity that was chosen when a removal shortens the list meanwhile')
+
+                count = remove_and_close()
+                purge_removal(removals()[-1])
+                fixture['ended_sessions'] = ['Bearer ' + closed.evaluate('token'), 'Bearer ']
+                expect(closed.locator('#login')).to_be_visible()
+                expect(notice).to_have_text(unconfirmed)
+                fixture['unauthorized'].clear()
+                closed.wait_for_timeout(1000)
+                assert not fixture['unauthorized'], fixture['unauthorized']
+                log_in()
+                expect(notice).to_have_text('')
+                closed.locator('[data-tab=amityDevices]').click()
+                removed(count)
+                passed('a session that ends after Remove was closed says that the result is unknown and stops asking for it')
+
+                count = remove_and_close()
+                closed.route('**/api/reboot', lambda route: route.fulfill(json={}))
+                closed.locator('[data-tab=advanced]').click()
+                closed.once('dialog', lambda question: question.accept())
+                closed.locator('#reboot').click()
+                expect(closed.locator('#login')).to_be_visible()
+                closed.wait_for_timeout(1000)
+                expect(notice).to_have_text('Restarting Amity.')
+                fixture['remove_release'] = True
+                log_in()
+                closed.locator('[data-tab=amityDevices]').click()
+                closed.wait_for_function('() => !polling')
+                passed('a removal that is still going on does not hide the message about a restart')
+            finally:
+                closed.close()
+                system['named_devices'] = saved_names
             fixture['config'] = deepcopy(saved_config)
             editor.clear()
             editor.update(saved_editor)

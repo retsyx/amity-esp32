@@ -271,7 +271,7 @@ async function currentSavedConfiguration(){
 }
 async function refreshActivityConfiguration(){
  const latest=await readActivities();
- if(dirty){message('Activities changed. Reload the page before saving your edits.',true);return false;}
+ if(dirty||editingActivity){message('Activities changed. Reload the page before saving your edits.',true);return false;}
  config=latest;rememberSaved();renderActivities();await refresh();return true;
 }
 async function persistActivities(editor=null){
@@ -301,12 +301,12 @@ async function persistActivities(editor=null){
 }
 async function startActivity(activity,draft=activity){
  if(activityLocked()||!matchesSaved(draft,activity))return;
- const index=savedEntry(activity).index,editor=editingActivity||{};activityActionPending=true;standbyFrom=null;updateActivityButtons();
+ const id=savedActivities[savedEntry(activity).index]?.activity_id,editor=editingActivity||{};activityActionPending=true;standbyFrom=null;updateActivityButtons();
  try{
   const latest=await currentSavedConfiguration();
   // Status can show the start before its answer arrives, or only at a later poll.
   editor.starting=true;
-  try{await selectActivity(savedActivities[index]?.activity_id,latest.expected_config_revision);}catch(error){editor.starting=false;throw error;}
+  try{await selectActivity(id,latest.expected_config_revision);}catch(error){editor.starting=false;throw error;}
   message('');await refresh();
  }finally{activityActionPending=false;updateActivityButtons();}
 }
