@@ -407,7 +407,7 @@ class RunnerTests(unittest.TestCase):
                     "test_ble_keyboard_battery_cycles",
                     "test_held_button_local", "test_held_button_remote",
                     "test_remote_forgot_pairing", "test_remote_imitated", "test_two_remotes_one_forgot_pairing",
-                    "test_abandoned_search",
+                    "test_abandoned_search", "test_stopped_search",
                     "test_matter_pairing_remote_asleep", "test_matter_pairing_one_remote_asleep",
                     "test_matter_pairing_unpair_remote", "test_matter_pairing_silent_device",
                     "test_matter_setup_at_boot_paired_remote", "reset_main"]

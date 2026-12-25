@@ -7,6 +7,7 @@ unpaired one advertising near the main. A test can pair one keyboard per Pi
 Bluetooth adapter; each pairs while the others are already paired.
 """
 
+from contextlib import contextmanager
 from copy import deepcopy
 import json
 import logging
@@ -37,6 +38,10 @@ MAX_LINK_DROP_REACTION_NS = 20_000_000
 # A woken remote advertises at the fast HID rate, and a paired main listens for
 # it continuously; the rest is encryption, discovery and UI polling.
 RECONNECT_SECONDS = 30
+
+# A main begins a search it was asked for as soon as it has nothing else to do
+# for its remotes. The rest is the setup of a reconnected one.
+NO_SEARCH_SECONDS = 5
 
 # Keyboard usages the shipping remote translation maps to CEC keys
 # (components/ble_remote/atomic_remote.cpp). Power selects Standby instead of
@@ -212,6 +217,15 @@ class LocalKeyboard:
 
     def set_battery(self, level):
         return self._rpc("battery", {"level": level})
+
+    def hold_battery(self):
+        return self._rpc("hold_battery")
+
+    def battery_waiting(self):
+        return self._rpc("battery_waiting")
+
+    def release_battery(self):
+        return self._rpc("release_battery")
 
     def forget_peer(self):
         return self._rpc("forget_peer")
@@ -673,6 +687,64 @@ class PairedKeyboard:
         self.worker.advertise()
         self._disconnected = False
         return self.assert_reconnected(timeout=timeout)
+
+    @contextmanager
+    def wake_slowly(self):
+        """Wake, but leave the main without an answer when it reads the battery level.
+
+        The main sets up a reconnected remote step by step, and does no other
+        work for its remotes meanwhile. The body runs while it waits, for a few
+        seconds at most. Then it gets its answer and must finish reconnecting.
+        """
+        if not self._created or self._closed or not self._disconnected or self.battery_level is None:
+            raise RuntimeError("Only a sleeping test keyboard with a battery can wake slowly")
+        self.worker.hold_battery()
+        try:
+            self.worker.advertise()
+            self._disconnected = False
+            deadline = time.monotonic() + RECONNECT_SECONDS
+            while self.worker.battery_waiting()["waiting"] is not True:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("The main never read the waking remote's battery level, so nothing is proved")
+                time.sleep(.1)
+            self._note("main_waiting", main_boot=self.boot)
+            yield self
+        finally:
+            waiting = self.worker.release_battery()["waiting"]
+        if waiting is not True:
+            raise RuntimeError("The main stopped waiting for the battery level too early, so nothing is proved")
+        self.assert_reconnected()
+
+    def start_and_stop_search(self):
+        """Press Pair and at once Stop in the UI, as a user does who changes their mind."""
+        deadline = time.monotonic() + self.timeout
+        state = self._status(deadline)
+        self._expected_generation(state)
+        if not self._created or not state["ready"] or self._foreign(state) or self._searching(state):
+            raise KeyboardConflict("Remote administration must be idle before a search is started and stopped")
+        self._post("pair", state, deadline)
+        response = self._request("/api/remotes/stop", {}, deadline=deadline)
+        if not isinstance(response, dict) or response.get("ok") is not True:
+            raise KeyboardConflict("The main did not confirm Stop")
+        self._pair_pending = None
+        self._note("search_stopped", main_boot=self.boot, remote_generation=self._administration.generation)
+        return self
+
+    @staticmethod
+    def _searching(state):
+        return any(state[name] for name in ("pairing", "connecting", "scanning"))
+
+    def assert_no_search(self, *, seconds=NO_SEARCH_SECONDS):
+        """Require for some seconds that the main does not search for a remote."""
+        until = time.monotonic() + seconds
+        while True:
+            state = self._status(time.monotonic() + self.timeout)
+            if self._searching(state):
+                raise AssertionError("The main searches for a remote although the search was stopped")
+            if time.monotonic() >= until:
+                self._note("no_search", main_boot=self.boot, seconds=seconds)
+                return self
+            time.sleep(.1)
 
     def assert_reconnected(self, *, timeout=RECONNECT_SECONDS):
         """Require the main's own reconnection to this awake keyboard, without another pairing."""

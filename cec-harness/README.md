@@ -182,6 +182,10 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   Twenty seconds later a sleeping remote must reconnect, a second one must pair, and
   both must control the source. A new search must start, and must go on while a page
   asks about it only once a second. No other Amity is needed.
+- `functional_tests/stopped_search.py` (`--test stopped_search`): presses Pair and
+  then Stop while a waking remote keeps the main busy. No search may start once
+  the main has time again. A second remote must then pair, and both must control
+  the source.
 - `functional_tests/matter.py` (`--test matter`): selects published activity
   inputs, checks keypad, playback, volume, mute and standby commands on local
   and member CEC wires, and verifies unsupported keys and an invalid input
@@ -1447,6 +1451,16 @@ that is not charging. Each wait first requires the main's remote list to show
 the expected earliest remote, connection and level, and allows the main's
 30-second battery poll.
 
+`--test stopped_search` needs a main that has no time for a search when Pair and
+Stop are pressed. `with keyboard.wake_slowly():` wakes a sleeping keyboard but
+holds back the answer when the main reads its battery level; until then the main
+does no other work for its remotes. The body has at most eight seconds, less than
+the ten after which the main gives up. A main that never reads the level, or
+stops waiting before the body ends, fails the case as inconclusive.
+`keyboard.start_and_stop_search()` presses Pair and Stop, and
+`keyboard.assert_no_search()` requires that the main shows no search for five
+seconds.
+
 The two input cases scan a TV, AVR and two sources, then save both activities before
 sending input. The local case first sends one ten-key HID report: seven
 navigation keys, Mute and both volume keys. A report carries at most ten keys,
@@ -1770,6 +1784,7 @@ on the new board, or twice on the old one,
 `--test held_button` for home app presses of a key that a remote holds (requires an unpaired main),
 `--test lost_remote` for paired remotes that come back without their key (needs both Bluetooth adapters),
 `--test abandoned_search` for remotes and a new Add after a search lost its page (needs both Bluetooth adapters),
+`--test stopped_search` for Pair and Stop while the main is busy (needs both Bluetooth adapters),
 `--test matter` for Matter accessory controls with local and member equipment,
 `--test matter_playback` for the Matter playback state after an activity change and after turning off,
 `--test lost_playback_press` for the next Play/Pause press after one that the player never received,

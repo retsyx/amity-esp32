@@ -38,6 +38,9 @@ LINK_WATCH_HELPER = LINK_DROP_HELPER.with_name("ble_link_watch.py")
 KEY_WITHHOLD_HELPER = LINK_DROP_HELPER.with_name("ble_key_withhold.py")
 # Down and up time of a button pressed over and over: a tap, not a held key.
 REPEATED_PRESS_SECONDS = .15
+# A battery reading that is held back is answered after this long at the latest:
+# a DUT gives up on its request after ten seconds.
+BATTERY_HOLD_SECONDS = 8
 
 
 def _adapter_lock(adapter):
@@ -194,6 +197,18 @@ class KeyboardWorker:
             if getattr(self.backend, "battery_level", None) is None:
                 raise RuntimeError("This keyboard has no battery service")
             return await self.backend.set_battery(level)
+        if operation == "hold_battery":
+            _keys(arguments, ())
+            if getattr(self.backend, "battery_level", None) is None:
+                raise RuntimeError("This keyboard has no battery service")
+            self.backend.hold_battery()
+            return {"waiting": False}
+        if operation == "battery_waiting":
+            _keys(arguments, ())
+            return {"waiting": self.backend.battery_waiting}
+        if operation == "release_battery":
+            _keys(arguments, ())
+            return {"waiting": self.backend.release_battery()}
         if operation == "forget_peer":
             _keys(arguments, ())
             await self.backend.forget_peer()
@@ -314,6 +329,8 @@ class BlueZKeyboard:
         # A Battery Service is served only when a level is given.
         self.battery_level = _battery_level(battery_level)
         self.battery = None
+        # While battery readings are held back, and whether the peer waits for one.
+        self._battery_release, self.battery_waiting = None, False
         self.path = "/org/amity/keyboard/worker" + str(os.getpid())
         self.bus = self._lock = None
         self._application = self._advertising = self._agent = self._pairable_changed = False
@@ -489,6 +506,33 @@ class BlueZKeyboard:
         self.battery.emit_properties_changed({"Value": self.battery.value})
         await asyncio.sleep(0)
         return {"level": level, "notifying": self.battery.notifying}
+
+    def hold_battery(self):
+        """Hold back the answer to the peer's next battery reading."""
+        if self._battery_release is not None:
+            raise RuntimeError("The battery reading is already held back")
+        self._battery_release = asyncio.Event()
+
+    def release_battery(self):
+        """Answer again; return whether the peer was still waiting."""
+        if self._battery_release is None:
+            raise RuntimeError("No battery reading is held back")
+        release, self._battery_release = self._battery_release, None
+        release.set()
+        return self.battery_waiting
+
+    async def battery_answer(self):
+        """Wait until the peer's battery reading may be answered."""
+        release = self._battery_release
+        if release is None or release.is_set():
+            return
+        self.battery_waiting = True
+        try:
+            await asyncio.wait_for(release.wait(), BATTERY_HOLD_SECONDS)
+        except TimeoutError:
+            release.set()
+        finally:
+            self.battery_waiting = False
 
     async def publish(self, number, value):
         self.characteristics[number].value = bytes(value)
@@ -785,6 +829,8 @@ def _interfaces(owner):
         @method()
         async def ReadValue(self, options: 'a{sv}') -> 'ay':
             await owner.observe_device(options)
+            if self is owner.battery:
+                await owner.battery_answer()
             offset = _plain(options).get("offset", 0)
             if not 0 <= offset <= len(self.value):
                 raise DBusError("org.bluez.Error.InvalidOffset", "Invalid report offset")
