@@ -61,14 +61,19 @@ async function readResponseJSON(response){
  // A fresh body can lose its transport after headers arrive. Keep parsing
  // and application decoding outside that read boundary.
  if(response.bodyUsed!==false||(response.body!==null&&response.body?.locked!==false))return response.json();
- let body;try{body=await response.text();}catch(error){if(error instanceof TypeError)transportErrors.add(error);throw error;}
+ let body;try{body=await response.text();}catch(error){throw transportError(error);}
  return JSON.parse(body);
+}
+// The browser's own text for a lost connection says nothing to the user.
+function transportError(error){
+ if(!(error instanceof TypeError))return error;
+ const lost=Error('Amity could not be reached. Check its power and Wi-Fi connection.');transportErrors.add(lost);return lost;
 }
 async function request(path,data,raw=false,signal){
  const headers={Authorization:`Bearer ${token}`};if(data!==undefined)headers['Content-Type']='application/json';
  const options={method:data===undefined?'GET':'POST',headers,body:data===undefined?undefined:JSON.stringify(data)};
  if(signal)options.signal=signal;
- let response;try{response=await fetch('/api/'+path,options);}catch(error){if(error instanceof TypeError)transportErrors.add(error);throw error;}
+ let response;try{response=await fetch('/api/'+path,options);}catch(error){throw transportError(error);}
  if(response.status===401&&path!=='login'){if(!firmwareUpdating&&!hostnameReconnect){await showWelcome();if(!hostnameReconnect)message('');}throw Object.assign(Error(),{silent:true});}
  if(!response.ok){let e=await response.json().catch(()=>({error:'Request failed'}));const error=Error(e.error||e.message||'Request failed');error.status=response.status;error.code=e.code;error.retryAfter=Math.max(0,Math.min(60,Number(response.headers.get('Retry-After'))||0));throw error;}
  return raw?response:readResponseJSON(response);
@@ -683,15 +688,17 @@ async function unpairRemote(address){
   renderRemotes(await request('remotes'));
  }finally{remotePending=false;renderRemotes(remoteState);}
 }
-async function download(path,name){const r=await request(path,undefined,true),url=URL.createObjectURL(await r.blob());const a=document.createElement('a');a.href=url;a.download=/filename=([^;]+)/.exec(r.headers.get('Content-Disposition')||'')?.[1]||name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+async function download(path,name){const r=await request(path,undefined,true),url=URL.createObjectURL(await r.blob().catch(error=>{throw transportError(error);}));const a=document.createElement('a');a.href=url;a.download=/filename=([^;]+)/.exec(r.headers.get('Content-Disposition')||'')?.[1]||name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 $('backup').addEventListener('click',run(()=>download('config','amity-config.json')));$('logs').addEventListener('click',run(()=>download('logs','amity.log')));
 $('restore').addEventListener('change',run(async e=>{
  const file=e.target.files[0];if(!file)return;
  try{
   if(file.size>16384)throw Error('Backup must be no more than 16 KiB.');
-  const contents=await file.text();
+  const contents=await file.text();let configuration;
+  try{configuration=JSON.parse(contents);}catch{}
+  if(!Array.isArray(configuration?.activities))throw Error('This file is not an Amity backup.');
   if(!confirm('Replace saved configuration with this backup? If replacing a failed main Amity, confirm that the old main is powered off and disconnected.'))return;
-  const configuration=JSON.parse(contents),boot=(await readStatus()).boot_id,latest=await currentSavedConfiguration();
+  const boot=(await readStatus()).boot_id,latest=await currentSavedConfiguration();
   const result=await window.amityInterface.wait(await request('activity-editor/restore',{request_id:requestId(),expected_config_revision:latest.expected_config_revision,expected_presentation_revision:latest.expected_presentation_revision,expected_boot_id:boot,confirm:true,previous_controller_isolated:true,configuration}));
   window.amityInterface.accept(result);
   const warning=result.warning||(result.unresolved||[]).join(' ');await enter();message(warning||'Configuration restored.',!!warning);
@@ -945,4 +952,4 @@ async function initialize(){
  const setup=await request('setup');renderHostname(setup.hostname);if(setup.required){showLogin();$('login').hidden=true;$('onboarding').hidden=false;}else if(token)await enter();else showLogin();
  const result=sessionStorage.getItem(firmwareResultKey);if(result){sessionStorage.removeItem(firmwareResultKey);try{const {text,error}=JSON.parse(result);message(text,error===true);}catch{}}
 }
-initialize().catch(e=>{if(e.silent)return;message(e.message+' Reload to try again.',true);});
+initialize().catch(e=>{if(e.silent)return;message(e.message.replace(/\.?$/,'. Reload to try again.'),true);});

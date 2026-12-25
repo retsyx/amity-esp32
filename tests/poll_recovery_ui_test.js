@@ -20,10 +20,11 @@ class Element {
  hasAttribute(name){return Object.hasOwn(this.attributes,name);}
  close(){this.open=false;}
  focus(){}
+ reset(){}
 }
 const flush=async()=>{for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));};
-function fixture({adapter=false}={}){
- const elements=new Map(),calls=[],intervals=[],storage=new Map(),faults=new Map(),timers=new Map(),requestOptions=[];
+function fixture({adapter=false,faults:initial=[]}={}){
+ const elements=new Map(),calls=[],intervals=[],storage=new Map(),faults=new Map(initial),timers=new Map(),requestOptions=[],confirmed=[];
  let now=0,nextTimer=0;
  const get=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
  const document={getElementById:get,querySelectorAll:()=>[],querySelector:()=>null,createElement:tag=>new Element(tag),createElementNS:(_ns,tag)=>new Element(tag),addEventListener(){},activeElement:null};
@@ -42,7 +43,7 @@ function fixture({adapter=false}={}){
  const location={origin:'https://amity.local',href:'https://amity.local/',replace(){},reload(){}};
  // Without the shipping system.js, status passes through unprojected.
  const window={location,addEventListener(){},amityInterface:{projectStatus:value=>value,wait:async result=>result,close(){},async refresh(){}}};
- const context={window,document,location,console,Response,URL,Headers,TypeError,Error,SyntaxError,TextEncoder,TextDecoder,Uint8Array,DataView,AbortController,DOMException,structuredClone,fetch,confirm:()=>true,crypto:crypto.webcrypto,performance:{now:()=>now},
+ const context={window,document,location,console,Response,URL,Headers,TypeError,Error,SyntaxError,TextEncoder,TextDecoder,Uint8Array,DataView,AbortController,DOMException,structuredClone,fetch,confirm:text=>{confirmed.push(text);return true;},crypto:crypto.webcrypto,performance:{now:()=>now},
   sessionStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,String(value)),removeItem:key=>storage.delete(key)},
   setInterval:(callback,delay)=>{intervals.push({callback,delay});return intervals.length;},clearInterval(){},
   setTimeout:(callback,delay)=>{const id=++nextTimer;timers.set(id,{callback,at:now+delay});return id;},clearTimeout:id=>timers.delete(id),requestAnimationFrame(){},cancelAnimationFrame(){}};
@@ -64,7 +65,7 @@ function fixture({adapter=false}={}){
   for(;;){const next=[...timers].filter(([,timer])=>timer.at<=target).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;const [id,timer]=next;timers.delete(id);now=timer.at;timer.callback();await flush();}
   now=target;await flush();
  };
- return {get,calls,window,status,values,faults,evaluate,initialize,tick,fail,message,response,advance,requestOptions,clock:()=>now,timers};
+ return {get,calls,window,status,values,faults,evaluate,initialize,tick,fail,message,response,advance,requestOptions,confirmed,clock:()=>now,timers};
 }
 (async()=>{
  const recovered=fixture();await recovered.initialize();recovered.fail('activity-editor/status');await recovered.tick();
@@ -273,5 +274,23 @@ function fixture({adapter=false}={}){
  signals.values.remotes.remotes[0].rssi=null;await signals.tick();assert.deepEqual(rows()[9],['Siri Remote, Gen 3',' · ','','','80% battery']);
  signals.fail('system');await signals.tick();assert.deepEqual(rows().filter((_,index)=>index%2===0),['Firmware ','Wi-Fi ','Remote ']);
  assert.deepEqual(signals.message(),{text:'',error:false},'A diagnostics read failure is not a polling failure');
+ // A lost connection and a file that is not a backup are explained in plain
+ // words, not in the browser's own.
+ const unreachable='Amity could not be reached. Check its power and Wi-Fi connection.';
+ const offline=fixture();await offline.initialize();offline.fail('reboot');await offline.get('reboot').listeners.click[0]({});
+ assert.deepEqual(offline.message(),{text:unreachable,error:true});
+ const cutOff=fixture();await cutOff.initialize();cutOff.faults.set('logs',()=>new Response(interruptedBody().body,{status:200}));
+ await cutOff.get('logs').listeners.click[0]({});assert.deepEqual(cutOff.message(),{text:unreachable,error:true});
+ for(const [reply,text] of [[()=>{throw new TypeError('Failed to fetch');},unreachable+' Reload to try again.'],
+  [()=>new Response('{"error":"Out of memory"}',{status:503}),'Out of memory. Reload to try again.']]){
+  const opening=fixture({faults:[['setup',reply]]});await flush();assert.deepEqual(opening.message(),{text,error:true});
+ }
+ for(const contents of ['hello, not json','','null','[]','{"name":"another program"}']){
+  const wrong=fixture();await wrong.initialize();const target={files:[new Blob([contents])],value:'chosen'};
+  await wrong.get('restore').listeners.change[0]({target});
+  assert.deepEqual(wrong.message(),{text:'This file is not an Amity backup.',error:true},contents);
+  assert.deepEqual(wrong.confirmed,[],'Only an Amity backup may ask to replace the saved configuration');
+  assert.deepEqual(wrong.calls,[]);assert.equal(target.value,'');
+ }
  console.log('PASS shipped polling recovery UI:full-cycle recovery; bounded same-receipt GET recovery with cancelled timeout and no POST replay; HTTP/auth/schema/terminal errors and message ownership');
 })().catch(error=>{console.error(error);process.exitCode=1;});
