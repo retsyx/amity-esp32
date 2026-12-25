@@ -1289,6 +1289,25 @@ int main(int argc, char **argv) {
         fake::disconnect();
         fake::run_steps(10);
         assert(fake::connects.size() == 1 && !fake::status().count && !fake::status().last_error && !fake::persisted);
+    } else if (scenario == "stop-pairing-closing-reasons") {
+        // The remote ends the link of a stopped pairing itself, or the link
+        // fails, before Amity's own disconnect. The page reports no failure.
+        fake::immediate_connect = fake::stop_before_keys = true;
+        for (const int reason : {BLE_ERR_AUTH_FAIL, BLE_ERR_RD_CONN_TERM_PWROFF, BLE_ERR_CONN_TERM_MIC}) {
+            fake::start_search();
+            fake::advertise();
+            fake::run_steps(1);
+            assert(!fake::status().pairing && !fake::status().connecting && !fake::status().last_error);
+            fake::disconnect(BLE_HS_HCI_ERR(reason));
+            fake::run_steps(2);
+            assert(!fake::status().last_error && !fake::status().link_failed && !fake::status().scanning);
+        }
+        // Without Stop, the same end of the link is a failure, and its reason is reported.
+        fake::lost_links = {{fake::Loss::AfterReport, BLE_HS_HCI_ERR(BLE_ERR_AUTH_FAIL)}};
+        fake::start_search();
+        fake::advertise();
+        fake::run_steps(1);
+        assert(fake::conns.empty() && fake::status().last_error == BLE_HS_HCI_ERR(BLE_ERR_AUTH_FAIL));
     } else if (scenario == "saved-layout") {
         fake::database_hash = true;
         fake::record_keys();

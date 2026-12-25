@@ -223,7 +223,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             unpair-before-completion unpair-pairing unpair-cancel-error connect-error async-error
             discovery-error disconnect-before-setup unreported-link-lost reconnect-backoff host-reset pairing
             pairing-mid-turn pairing-while-paused stop-pairing-unstarted stop-pairing-pair-again
-            stop-pairing-search stop-pairing-connect stop-pairing-security saved-layout disconnect-held-key
+            stop-pairing-search stop-pairing-connect stop-pairing-security stop-pairing-closing-reasons saved-layout disconnect-held-key
             changed-layout lost-layout-validation layout-without-hash two-remotes unpair-one-keeps-other
             unpair-beside-sleeping unpair-first-order pairing-full pairing-while-connected
             pairing-resumes-background restart-order earlier-firmware-bond remote-backoff unpair-while-searching reconnect-setup-loss

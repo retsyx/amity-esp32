@@ -837,7 +837,7 @@ int on_gap_event(ble_gap_event *event, void *arg) {
             setup_peer = event->disconnect.conn.peer_id_addr;
             // Preserve a failed pairing's Security Manager error when its
             // cleanup disconnect arrives; it is more useful than "locally terminated".
-            if (!state.last_error) state.last_error = link_error(reason);
+            if (!state.last_error && !pairing_stopped.load()) state.last_error = link_error(reason);
         } else if (Remote *remote = remote_of(index)) {
             if (remote->unpair == Unpair::None && (link.ready || !remote->last_error)) remote->last_error = link_error(reason);
             // A ready link that failed counts here; a failed setup was already
