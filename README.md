@@ -255,7 +255,7 @@ The backup contains activities and device-specific control settings. It does not
 Note: Downgrades are unsupported.
 
 1. Download `amity-update.bin` from the latest [Amity Release](https://github.com/retsyx/amity-esp32/releases/latest). The same file updates every Amity board.
-2. In the admin page, open the `Advanced` tab and press the `Update firmware` button. Select the downloaded `amity-update.bin` file and confirm the installation.
+2. In the admin page, open the `Advanced` tab. Under `Update Firmware`, select the downloaded `amity-update.bin` file as the `Firmware image`, and confirm the installation.
 3. Keep all Amities powered as the update progresses. Once the update is complete, all Amities will restart together.
 
 ### Factory Reset
