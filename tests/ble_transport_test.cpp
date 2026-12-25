@@ -78,6 +78,8 @@ const ble_addr_t *claimed;
 bool synced = true, connecting, scanning, immediate_connect,
     disconnect_after_connect, disconnect_during_discovery, stop_during_connect, stop_during_security, stop_before_keys;
 int connect_error, cancel_error, discovery_error, bond_delete_error, remotes_error;
+// Flash that cannot be opened, or a list of saved remotes that cannot be read.
+int nvs_open_error, remotes_read_error;
 int privacy_remove_error;
 // How the next pairing links end, one per connection attempt; a link without
 // an entry connects as usual. Each loss carries its HCI disconnect reason.
@@ -539,11 +541,16 @@ BaseType_t xTaskCreate(TaskFunction_t function, const char *, uint32_t, void *, 
     assert(function == worker); return pdPASS;
 }
 
-esp_err_t nvs_open(const char *name, nvs_open_mode_t, nvs_handle_t *handle) {
-    assert(!strcmp(name, "ble_remote")); *handle = 1; return ESP_OK;
+esp_err_t nvs_open(const char *name, nvs_open_mode_t mode, nvs_handle_t *handle) {
+    assert(!strcmp(name, "ble_remote"));
+    if (fake::nvs_open_error) return fake::nvs_open_error;
+    // Nothing has been saved yet on a new Amity.
+    if (mode == NVS_READONLY && fake::nvs.empty()) return ESP_ERR_NVS_NOT_FOUND;
+    *handle = 1; return ESP_OK;
 }
 void nvs_close(nvs_handle_t) {}
 esp_err_t nvs_get_blob(nvs_handle_t, const char *key, void *data, size_t *size) {
+    if (!strcmp(key, "remotes") && fake::remotes_read_error) return fake::remotes_read_error;
     const auto found = fake::nvs.find(key);
     if (found == fake::nvs.end()) return ESP_ERR_NVS_NOT_FOUND;
     if (data) { assert(*size >= found->second.size()); memcpy(data, found->second.data(), found->second.size()); }
@@ -899,6 +906,9 @@ int main(int argc, char **argv) {
         fake::nvs["layout"] = {1};
         fake::host_bond = fake::controller_irk = fake::devices[0].forgot_bond = true;
     }
+    if (scenario == "saved-list-open-error") fake::nvs_open_error = ESP_ERR_TIMEOUT;
+    if (scenario == "saved-list-read-error") fake::remotes_read_error = ESP_FAIL;
+    if (scenario == "saved-list-unknown-format") fake::nvs["remotes"] = {99, 1, 2, 3};
     ble_hs_cfg.store_write_cb = fake::nimble_store_write;
     ble_hs_cfg.store_status_cb = fake::matter_store_status;
     assert(ble_remote_start(nullptr, nullptr) == ESP_OK);
@@ -1308,6 +1318,46 @@ int main(int argc, char **argv) {
         fake::advertise();
         fake::run_steps(1);
         assert(fake::conns.empty() && fake::status().last_error == BLE_HS_HCI_ERR(BLE_ERR_AUTH_FAIL));
+    } else if (scenario == "saved-list-open-error" || scenario == "saved-list-read-error") {
+        // The list of saved remotes could not be read. That is not an empty
+        // list: nothing may be saved over it or removed for it.
+        const auto list = fake::nvs["remotes"];
+        const auto unchanged = [&] {
+            return fake::nvs["remotes"] == list && fake::host_bond && fake::controller_irk && !fake::removed_bonds && !fake::persisted;
+        };
+        assert(!fake::status().count && fake::warnings.size() == 1);
+        assert(fake::warnings[0].find("Reading the saved remotes failed") != std::string::npos);
+        fake::run_steps(60);
+        assert(unchanged() && fake::connects.empty());
+        assert(ble_remote_start_pairing(20) == ESP_ERR_INVALID_STATE);
+        assert(fake::unpair() == ESP_ERR_NOT_FOUND);
+        fake::run_steps(60);
+        assert(unchanged() && !fake::scans && !fake::status().pairing && !fake::status().scanning);
+        // Another Pair reads it again. The remote is back, and another is paired beside it.
+        fake::nvs_open_error = fake::remotes_read_error = 0;
+        fake::immediate_connect = true;
+        fake::start_search();
+        assert(fake::status().count == 1 && fake::is(fake::remote(), 0) && unchanged());
+        fake::advertise(1);
+        fake::run_steps(1);
+        assert(fake::saved().size() == 2 && fake::saved_device(0) && fake::saved_device(1) && fake::remote(1).connected);
+        fake::complete_connect(0, 0);
+        fake::run_steps(1);
+        assert(fake::remote(0).connected && !fake::remote(0).last_error && !fake::removed_bonds);
+    } else if (scenario == "saved-list-unknown-format") {
+        // The list was read, but this firmware can never use it. It stays as it
+        // is, with the remotes' keys, until a remote has been paired.
+        const auto list = fake::nvs["remotes"];
+        assert(!fake::status().count && fake::warnings.size() == 1);
+        assert(fake::warnings[0].find("The saved remotes have an unknown format") != std::string::npos);
+        fake::run_steps(60);
+        assert(fake::nvs["remotes"] == list && fake::host_bond && !fake::removed_bonds && fake::connects.empty());
+        fake::immediate_connect = true;
+        fake::start_search();
+        assert(fake::nvs["remotes"] == list);
+        fake::advertise();
+        fake::run_steps(1);
+        assert(fake::remote().connected && fake::saved().size() == 1 && fake::saved_device(0) && fake::stored_keys == 1);
     } else if (scenario == "saved-layout") {
         fake::database_hash = true;
         fake::record_keys();

@@ -149,6 +149,9 @@ struct Remote {
     int battery_percent = -1;
 };
 std::vector<Remote> remotes;
+// Whether the saved list has been read. Pairing would replace it, so none
+// starts before that.
+bool remotes_read;
 
 SemaphoreHandle_t procedure_done;
 // Worker procedures have even tokens and background connections odd ones, so
@@ -352,20 +355,30 @@ esp_err_t persist_remotes() {
     return err;
 }
 
+// Only a list that is not there is an empty one. One that could not be read is
+// read again by the next Pair.
 void load_remotes() {
-    nvs_handle_t handle;
-    if (nvs_open(kNamespace, NVS_READONLY, &handle) != ESP_OK) return;
-    size_t size = 0;
     std::vector<uint8_t> data;
-    std::vector<ble::SavedRemote> list;
-    bool loaded = nvs_get_blob(handle, kRemotesKey, nullptr, &size) == ESP_OK && size && size <= 512;
-    if (loaded) {
-        data.resize(size);
-        loaded = nvs_get_blob(handle, kRemotesKey, data.data(), &size) == ESP_OK &&
-                 ble::decode_saved_remotes(data.data(), size, kMaxRemotes, list);
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(kNamespace, NVS_READONLY, &handle);
+    if (err == ESP_OK) {
+        size_t size = 0;
+        err = nvs_get_blob(handle, kRemotesKey, nullptr, &size);
+        if (err == ESP_OK) {
+            data.resize(size);
+            err = nvs_get_blob(handle, kRemotesKey, data.data(), &size);
+        }
+        nvs_close(handle);
     }
-    nvs_close(handle);
-    if (!loaded) return;
+    remotes_read = err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND;
+    if (!remotes_read) ESP_LOGW(kTag, "Reading the saved remotes failed: %s", esp_err_to_name(err));
+    if (err != ESP_OK) return;
+    std::vector<ble::SavedRemote> list;
+    if (!ble::decode_saved_remotes(data.data(), data.size(), kMaxRemotes, list)) {
+        // Reading it again cannot help. The next remote that is paired replaces it.
+        ESP_LOGW(kTag, "The saved remotes have an unknown format; pair them again");
+        return;
+    }
     for (const auto &saved : list) {
         Remote remote;
         remote.address.type = saved.type;
@@ -1876,7 +1889,8 @@ extern "C" esp_err_t ble_remote_start_pairing(uint32_t seconds) {
     if (!seconds || seconds > 60) return ESP_ERR_INVALID_ARG;
     RadioAdmission admission(seconds);if(!admission.accepted)return ESP_ERR_INVALID_STATE;
     Guard lock;
-    if (!state.ready || radio_paused.load() || remotes.size() >= kMaxRemotes || setup_active() || setup_link() >= 0 ||
+    if (!remotes_read) load_remotes();
+    if (!remotes_read || !state.ready || radio_paused.load() || remotes.size() >= kMaxRemotes || setup_active() || setup_link() >= 0 ||
         std::any_of(remotes.begin(), remotes.end(), [](const Remote &remote) { return remote.unpair != Unpair::None; }))
         return ESP_ERR_INVALID_STATE;
     candidates.clear();

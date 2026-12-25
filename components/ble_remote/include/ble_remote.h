@@ -85,10 +85,11 @@ void ble_remote_set_siri_callback(ble_remote_siri_callback_t callback, void *con
 // Search for another nearby HID or Gen 2/3 Siri Remote accepting a bond; skip
 // rejected and already paired peers. Paired remotes stay connected. A remote
 // whose link fails before security is tried up to twice more within the search.
-// INVALID_STATE when BLE_REMOTE_MAX_REMOTES remotes are paired or a pairing or
-// unpairing is in progress. First removes a bond that a failed pairing or Unpair
-// could not; if that fails again, the search does not start and last_error
-// reports why.
+// INVALID_STATE when BLE_REMOTE_MAX_REMOTES remotes are paired, a pairing or
+// unpairing is in progress, or the saved remotes still cannot be read; it reads
+// them again if that failed before. First removes a bond that a failed pairing
+// or Unpair could not; if that fails again, the search does not start and
+// last_error reports why.
 esp_err_t ble_remote_start_pairing(uint32_t seconds);
 // Unpair the paired remote with this identity address (printed order, as in
 // ble_remote_peer_t). NOT_FOUND when no paired remote has it. Never clears Matter
