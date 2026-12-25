@@ -152,6 +152,28 @@ class MatterStepTests(VolumeStepsCase):
                 scenario._matter_steps(main, self.watch)
 
 
+class EmptyMatterStepTests(VolumeStepsCase):
+    def step(self, status, presses=()):
+        with MatterMain(self.press) as main:
+            def step_volume(size):
+                self.assertEqual(size, 0)
+                main.waiting += presses
+                return status
+            main.step_volume = step_volume
+            scenario._empty_matter_step(main, self.watch)
+
+    def test_a_refused_step_without_a_press_passes(self):
+        self.step(0x85)
+
+    def test_an_accepted_step_fails(self):
+        with self.assertRaisesRegex(AssertionError, "step of size 0 with status 0, expected 133"):
+            self.step(0)
+
+    def test_a_press_fails(self):
+        with self.assertRaisesRegex(AssertionError, r"step of size 0 caused \['VOLUME_UP'\]"):
+            self.step(0x85, [0x41])
+
+
 class HomeKitPressTests(VolumeStepsCase):
     def test_a_short_tail_and_a_prompt_reversal_pass(self):
         with HomeKitMain(self.press) as main:

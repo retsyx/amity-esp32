@@ -38,6 +38,7 @@ https_response_write_test.py lint
 json_memory_test.py whole-file
 matter_input_names_test.py pending:Z
 matter_state_publication_test.py pending:Z
+matter_step_command_test.py pending:Z
 mdns_delegate_remove_test.py sdk-slice
 membership_capacity_api_test.py pending:Z
 network_diagnostics_test.py sdk-slice

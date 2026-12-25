@@ -44,7 +44,7 @@ from functional_tests.homekit_stalled import (test_homekit_slow_request, test_ho
                                               test_homekit_vanished_device)
 from functional_tests.homekit_power_input import test_homekit_power_and_input
 from functional_tests.volume_steps import (test_homekit_volume_burst, test_homekit_volume_reversal,
-                                           test_matter_volume_step_size)
+                                           test_matter_volume_step_size, test_matter_volume_step_zero)
 from functional_tests.home_inputs import test_home_inputs_after_sixteen_activities
 from functional_tests.backup_restore import test_backup_restore_after_factory_reset
 from functional_tests.add_amity import (test_add_amity, test_add_amity_after_factory_reset,
@@ -89,8 +89,8 @@ if __name__ == "__main__":
                                                test_homekit_unread_answers),
                            "homekit_power_input": test_homekit_power_and_input,
                            "homekit_names": (test_homekit_names, test_homekit_edits_in_one_request),
-                           "volume_steps": (test_matter_volume_step_size, test_homekit_volume_burst,
-                                            test_homekit_volume_reversal),
+                           "volume_steps": (test_matter_volume_step_size, test_matter_volume_step_zero,
+                                            test_homekit_volume_burst, test_homekit_volume_reversal),
                            "saved_configuration": (test_home_inputs_after_sixteen_activities,
                                                    test_backup_restore_after_factory_reset),
                            "activity_member_reboot": test_activity_member_reboot,

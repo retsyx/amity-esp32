@@ -240,7 +240,7 @@ Status step_command(chip::TLV::TLVReader &reader)
     if (chip::app::DataModel::Decode(reader, command) != CHIP_NO_ERROR) return Status::InvalidCommand;
     if (command.stepMode != LevelControl::StepModeEnum::kUp && command.stepMode != LevelControl::StepModeEnum::kDown)
         return Status::ConstraintError;
-    if (!command.stepSize) return Status::Success;
+    if (!command.stepSize) return Status::InvalidCommand;
     return step_volume(command.stepMode == LevelControl::StepModeEnum::kUp, command.stepSize) == ESP_OK ? Status::Success
                                                                                                      : Status::Failure;
 }

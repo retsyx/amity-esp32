@@ -333,6 +333,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         hostname_services_test.py
         matter_input_names_test.py
         matter_state_publication_test.py
+        matter_step_command_test.py
     )
 
     # Python tests that read firmware sources

@@ -236,7 +236,8 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/volume_steps.py` (`--test volume_steps`): counts the volume
   presses that home apps cause at the receiver (`VolumeWatch`). A Matter step is
   in units of the published 0-254 level: one of 1 is one press, one of 25 is ten,
-  and one of 127, half the range, is fifty.
+  and one of 127, half the range, is fifty. A step of size 0 must be refused as
+  an invalid command and press nothing.
   Twenty quick HomeKit Volume Up presses must all be accepted, and the last one
   on the wire must follow within a second. After eight, Volume Down must be the
   next press.

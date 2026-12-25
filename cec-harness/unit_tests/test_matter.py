@@ -91,7 +91,7 @@ class MatterAccessoryTests(unittest.TestCase):
     def test_validates_public_arguments_before_launching_controller(self):
         accessory = self.accessory()
         for call in (lambda: accessory.send_key(True), lambda: accessory.select_input(-1),
-                     lambda: accessory.send_key(256), lambda: accessory.step_volume(0),
+                     lambda: accessory.send_key(256), lambda: accessory.step_volume(256),
                      lambda: accessory.playback("rewind"), lambda: accessory.set_power(1)):
             with self.assertRaises(ValueError):
                 call()
@@ -420,6 +420,8 @@ class MatterTranslationTests(unittest.IsolatedAsyncioTestCase):
                  ("power", {"on": True}, 1, ("On", {})),
                  ("mute", {"on": False}, 2, ("Off", {})),
                  ("volume", {"steps": -2}, 2, ("Step", {"stepMode": 1, "stepSize": 2,
+                      "transitionTime": 0, "optionsMask": 0, "optionsOverride": 0})),
+                 ("volume", {"steps": 0}, 2, ("Step", {"stepMode": 0, "stepSize": 0,
                       "transitionTime": 0, "optionsMask": 0, "optionsOverride": 0})))
         with patch.dict(sys.modules, modules):
             for operation, arguments, endpoint, command in cases:

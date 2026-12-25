@@ -256,8 +256,9 @@ class MatterAccessory:
         return self._operation("mute", on=not muted)
 
     def step_volume(self, steps):
-        if type(steps) is not int or not 1 <= abs(steps) <= 255:
-            raise ValueError("Volume steps must be a nonzero integer from -255 to 255")
+        # Amity must refuse a step of 0, which goes up.
+        if type(steps) is not int or not -255 <= steps <= 255:
+            raise ValueError("Volume steps must be an integer from -255 to 255")
         return self._operation("volume", steps=steps)
 
     def _operation(self, operation, **arguments):
@@ -323,7 +324,7 @@ def _validate_request(value):
         raise ValueError("Invalid Matter playback command")
     elif operation in ("power", "mute") and type(arguments["on"]) is not bool:
         raise ValueError("Invalid Matter power value")
-    elif operation == "volume" and (type(arguments["steps"]) is not int or not 1 <= abs(arguments["steps"]) <= 255):
+    elif operation == "volume" and (type(arguments["steps"]) is not int or not -255 <= arguments["steps"] <= 255):
         raise ValueError("Invalid Matter volume steps")
     return value
 
@@ -445,7 +446,7 @@ async def _operate(controller, clusters, request, timeout, subscriptions=None):
     elif operation == "volume":
         endpoint = 2
         steps = arguments["steps"]
-        command = clusters.LevelControl.Commands.Step(stepMode=0 if steps > 0 else 1,
+        command = clusters.LevelControl.Commands.Step(stepMode=0 if steps >= 0 else 1,
                     stepSize=abs(steps), transitionTime=0, optionsMask=0, optionsOverride=0)
     else:
         raise ValueError("Unsupported accessory command")

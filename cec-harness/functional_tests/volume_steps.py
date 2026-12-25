@@ -13,6 +13,8 @@ from functional_tests.hdmi_scan import scanned_devices
 # A Matter step is in units of the published level, 0-254 for a volume of
 # 0-100, and one press is one unit of volume. The smallest step is one press.
 MATTER_STEPS = ((1, 1), (25, 10), (-127, 50))
+# Matter's status for a command that is not valid, such as a step of size 0.
+MATTER_INVALID_COMMAND = 0x85
 
 # A user who presses a home app's volume button quickly, ten times a second.
 # Presses go to the receiver at four a second.
@@ -54,6 +56,24 @@ def _matter_steps(matter, watch):
 def test_matter_volume_step_size():
     """A Matter step changes the volume by its share of the range; every size is accepted."""
     with _receiver_playing("Matter volume") as (main, watch), MatterAccessory(main) as matter:
+        _matter_steps(matter, watch)
+
+
+def _empty_matter_step(matter, watch):
+    started = time.monotonic_ns()
+    status = matter.step_volume(0)
+    keys = [key.name for key, _ in watch.settled(since=started)]
+    if keys:
+        raise AssertionError(f"A Matter volume step of size 0 caused {keys}")
+    if status != MATTER_INVALID_COMMAND:
+        raise AssertionError(f"Amity answered a Matter volume step of size 0 with status {status}, "
+                             f"expected {MATTER_INVALID_COMMAND}")
+
+
+def test_matter_volume_step_zero():
+    """A Matter step of size 0 is refused and presses nothing; the next step works."""
+    with _receiver_playing("Matter empty step") as (main, watch), MatterAccessory(main) as matter:
+        _empty_matter_step(matter, watch)
         _matter_steps(matter, watch)
 
 
