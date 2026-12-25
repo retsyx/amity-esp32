@@ -99,6 +99,8 @@ int64_t lose_link_at;
 bool stale_result_late;
 // Matter setup or Add Amity advertises on the same controller.
 bool advertising;
+// Pair arrives in the middle of a worker's turn, once its clean-up lets go of the lock.
+bool pair_mid_turn, pair_at_unlock;
 // A connection needs this long to reach the advertising remote; an attempt
 // with a shorter duration ends with NimBLE's connect timeout.
 int connect_latency_ms;
@@ -485,7 +487,9 @@ BaseType_t xSemaphoreTakeRecursive(SemaphoreHandle_t sem, TickType_t) {
     assert(sem && sem->recursive && !fake::host_locked); ++fake::recursive_depth; return pdTRUE;
 }
 BaseType_t xSemaphoreGiveRecursive(SemaphoreHandle_t sem) {
-    assert(sem && sem->recursive && fake::recursive_depth); --fake::recursive_depth; return pdTRUE;
+    assert(sem && sem->recursive && fake::recursive_depth);
+    if (!--fake::recursive_depth && std::exchange(fake::pair_at_unlock, false)) assert(ble_remote_start_pairing(20) == ESP_OK);
+    return pdTRUE;
 }
 BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, TickType_t ticks) {
     assert(sem && !sem->recursive);
@@ -670,7 +674,10 @@ int ble_gap_disc(uint8_t own, int32_t duration, const ble_gap_disc_params *param
     ++fake::scans; fake::scanning = true; fake::scan_callback = callback; fake::scan_token = token; return 0;
 }
 int ble_gap_disc_cancel() { fake::scanning = false; return 0; }
-int ble_gap_disc_active() { return fake::scanning; }
+int ble_gap_disc_active() {
+    if (std::exchange(fake::pair_mid_turn, false)) fake::pair_at_unlock = true;
+    return fake::scanning;
+}
 int ble_gap_adv_active() { return fake::advertising; }
 int ble_gap_security_initiate(uint16_t handle) {
     auto *entry = fake::conn(handle);
@@ -873,7 +880,8 @@ int main(int argc, char **argv) {
         scenario == "pairing-resolved-random-error" || scenario == "pairing-cleanup-retry" ||
         scenario.rfind("pairing-retry", 0) == 0 || scenario.rfind("stop-pairing", 0) == 0 ||
         scenario.rfind("pairing-remote-asks-first", 0) == 0 || scenario.rfind("pairing-key-refused", 0) == 0 ||
-        scenario == "pairing-stale-result-late" || scenario == "pairing-failure-late-keys" ||
+        scenario == "pairing-stale-result-late" || scenario == "pairing-failure-late-keys" || scenario == "pairing-mid-turn" ||
+        scenario == "pairing-while-paused" ||
         scenario == "earlier-firmware-bond";
     const bool two = scenario == "two-remotes" || scenario == "unpair-one-keeps-other" ||
         scenario == "unpair-first-order" || scenario == "unpair-beside-sleeping" || scenario == "pairing-full" ||
@@ -1208,6 +1216,58 @@ int main(int argc, char **argv) {
         assert(ble_remote_start_pairing(20) == ESP_OK);
         fake::run_steps(1);
         assert(fake::scans == 2 && fake::status().pairing && fake::status().scanning);
+    } else if (scenario == "pairing-while-paused") {
+        // Another setup has only just returned the radio. Pair is refused
+        // rather than accepted without a search.
+        assert(ble_remote_pause_background(true) == ESP_OK);
+        assert(ble_remote_start_pairing(20) == ESP_ERR_INVALID_STATE);
+        fake::run_steps(1);
+        assert(!fake::scans && !fake::status().pairing && !fake::status().scanning);
+        assert(ble_remote_pause_background(false) == ESP_OK);
+        fake::start_search();
+    } else if (scenario == "stop-pairing-unstarted") {
+        // Stop comes while the worker is still busy and has not begun the
+        // search. It never begins, and the next Pair is a search of its own.
+        assert(ble_remote_start_pairing(20) == ESP_OK);
+        assert(ble_remote_stop_pairing() == ESP_OK);
+        assert(ble_remote_pause_background(false) == ESP_OK); // Radio control resumes once idle.
+        fake::run_steps(60);
+        assert(!fake::scans && !fake::status().scanning && !fake::status().pairing && !fake::status().last_error);
+        fake::immediate_connect = true;
+        fake::start_search();
+        fake::advertise();
+        fake::run_steps(1);
+        assert(fake::scans == 1 && fake::remote().connected && !fake::status().pairing);
+    } else if (scenario == "stop-pairing-pair-again") {
+        // Pair, Stop and Pair, all before the worker is free again. One search
+        // begins then, and lasts its full time.
+        assert(ble_remote_start_pairing(20) == ESP_OK);
+        assert(ble_remote_stop_pairing() == ESP_OK);
+        assert(ble_remote_pause_background(false) == ESP_OK); // Radio control resumes once idle.
+        assert(ble_remote_start_pairing(20) == ESP_OK);
+        fake::now += 25000000;
+        const auto free = fake::now;
+        fake::run_steps(38);
+        assert(fake::scans == 1 && fake::scanning && fake::status().pairing && !fake::status().last_error);
+        fake::immediate_connect = true;
+        fake::advertise();
+        fake::run_steps(1);
+        assert(fake::now - free >= 18000000 && fake::remote().connected && !fake::status().pairing);
+    } else if (scenario == "pairing-mid-turn") {
+        // Pair arrives after the worker received for this turn. Neither an
+        // unset end of the search nor the previous search's end applies to it.
+        fake::immediate_connect = true;
+        for (const int device : {0, 1}) {
+            fake::pair_mid_turn = true;
+            fake::run_steps(1);
+            assert(!fake::pair_mid_turn && fake::status().pairing && fake::status().scanning && !fake::status().last_error);
+            fake::run_steps(1);
+            assert(fake::scanning);
+            fake::advertise(device);
+            fake::run_steps(1);
+            assert(fake::remote(device).connected && !fake::status().pairing && !fake::status().last_error);
+            fake::now += 60000000;
+        }
     } else if (scenario == "stop-pairing-connect") {
         fake::stop_during_connect = true;
         open_peer(fake::peer);

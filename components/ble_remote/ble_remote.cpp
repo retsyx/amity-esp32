@@ -58,11 +58,6 @@ constexpr size_t kMaxPeers = 16;
 constexpr size_t kMaxRemotes = BLE_REMOTE_MAX_REMOTES;
 constexpr uint16_t kNoLink = BLE_HS_CONN_HANDLE_NONE;
 constexpr size_t kNameSize = sizeof(ble_remote_peer_t::name);
-enum class CommandType { AutoPair, Wake };
-struct Command {
-    CommandType type;
-    uint32_t seconds;
-};
 struct Candidate {
     ble_addr_t address;
     int8_t rssi;
@@ -74,7 +69,8 @@ struct Candidate {
         (hid || siri == ble::SiriGeneration::Gen2 || siri == ble::SiriGeneration::Gen3); }
 };
 SemaphoreHandle_t mutex;
-QueueHandle_t commands;
+// Wakes the worker. One place is enough: the worker looks at everything each time.
+QueueHandle_t wakes;
 // Readiness and the pairing of another remote; paired remotes are in `remotes`.
 ble_remote_status_t state{};
 std::vector<Candidate> candidates;
@@ -184,9 +180,10 @@ bool remotes_unsaved, retry_cleanup;
 // The controller refused Unpair its part of a bond while Matter setup or Add
 // Amity advertised. The worker retries it once neither does.
 bool revocation_refused;
+// When the current search ends. Its time runs from when the worker begins it, so
+// that a busy worker does not shorten it; this is zero until then.
 int64_t pairing_deadline;
 uint32_t pending_scan_seconds;
-bool pending_scan_clear_error;
 
 // One pending connection covers every sleeping remote through the controller's
 // filter accept list, so listening for several remotes costs no more airtime.
@@ -304,12 +301,9 @@ bool unpair_waiting() {
         return remote.unpair == Unpair::Requested || remote.unpair == Unpair::Started;
     });
 }
-// At most one wake is queued, so events from several links cannot fill the
-// queue and refuse a Pair while the worker is busy.
-bool wake_queued;
 void wake() {
-    const Command command{CommandType::Wake, 0};
-    if (!wake_queued) wake_queued = xQueueSend(commands, &command, 0) == pdTRUE;
+    const uint8_t item = 0;
+    xQueueSend(wakes, &item, 0);
 }
 
 // Log lines name a link's remote by link index and by name, or by address.
@@ -1505,7 +1499,7 @@ void cancel_background() {
     if (background_cancel_pending) ESP_LOGW(kTag, "Cancelling remote wait failed: %d", err);
 }
 
-void launch_scan(uint32_t seconds, bool clear_error) {
+void launch_scan(uint32_t seconds) {
     ble_gap_disc_cancel();
     uint8_t public_address[6];
     int err = ble_hs_id_copy_addr(BLE_ADDR_PUBLIC, public_address, nullptr);
@@ -1519,8 +1513,9 @@ void launch_scan(uint32_t seconds, bool clear_error) {
     }
     Guard lock;
     state.scanning = !err;
-    if (err || clear_error) state.last_error = err;
-    if (err) state.pairing = false;
+    if (!err) return;
+    state.last_error = err;
+    state.pairing = false;
 }
 
 // Caller holds the remote mutex. Waits for the controller's cancellation
@@ -1540,20 +1535,7 @@ void launch_pending_scan() {
     }
     const uint32_t seconds = pending_scan_seconds;
     pending_scan_seconds = 0;
-    launch_scan(seconds, pending_scan_clear_error);
-}
-
-void start_scan(uint32_t seconds, bool clear_error = true) {
-    Guard lock;
-    if (radio_paused.load() || setup_cancelled.load()) return;
-    cancel_background();
-    const int index = setup_link();
-    if (index >= 0 && !links[index].ready) ble_gap_terminate(links[index].handle, BLE_ERR_REM_USER_CONN_TERM);
-    pending_scan_seconds = seconds;
-    pending_scan_clear_error = clear_error;
-    state.scanning = true;
-    if (clear_error) state.last_error = 0;
-    launch_pending_scan();
+    launch_scan(seconds);
 }
 
 void open_peer(const ble_addr_t &address, int32_t connect_ms = ble::pairing_connect_ms) {
@@ -1723,7 +1705,6 @@ void clean_up_remotes() {
 
 void worker(void *) {
     for (;;) {
-        Command command{};
         // Wake when a backed-off remote is due, and at least every 500 ms.
         TickType_t wait = pdMS_TO_TICKS(500);
         {
@@ -1734,17 +1715,8 @@ void worker(void *) {
             if (until < 500000)
                 wait = std::max<TickType_t>(1, pdMS_TO_TICKS((until + 999) / 1000));
         }
-        const bool received = xQueueReceive(commands, &command, wait) == pdTRUE;
-        if (received && command.type == CommandType::Wake) { Guard lock; wake_queued = false; }
-        if (received && command.type == CommandType::AutoPair) {
-            Guard lock;
-            if (radio_paused.load() || setup_cancelled.load()) state.pairing = state.scanning = false;
-            else {
-                retry_cleanup = true;
-                pairing_deadline = esp_timer_get_time() + command.seconds * 1000000LL;
-                start_scan(command.seconds);
-            }
-        }
+        uint8_t item;
+        xQueueReceive(wakes, &item, wait);
         {
             Guard lock;
             state.ready = ble_hs_synced();
@@ -1760,6 +1732,8 @@ void worker(void *) {
                     if (background_cancel_pending) ESP_LOGW(kTag, "Cancelling remote wait failed: %d", err);
                 }
             }
+            if (state.pairing && !pairing_deadline)
+                pairing_deadline = esp_timer_get_time() + pending_scan_seconds * 1000000LL;
             launch_pending_scan();
         }
         forget_remotes();
@@ -1767,19 +1741,19 @@ void worker(void *) {
         // Run connection/security/discovery on this worker, never on the host's
         // scan callback. Selection is first eligible advertisement, not RSSI rank.
         ble_addr_t automatic_peer{};
-        bool pair_now = false, resume_search = false, stop_search = false;
-        uint32_t remaining_seconds = 0;
+        bool pair_now = false;
         int32_t connect_ms = 0;
         {
             Guard lock;
-            if (state.pairing && !state.connecting) {
+            // A Pair that arrived during this turn begins with the next one.
+            if (state.pairing && pairing_deadline && !state.connecting) {
                 const int64_t remaining = pairing_deadline - esp_timer_get_time();
                 // A paired remote or a bond left behind ends the search; the
                 // next Pair removes the bond.
                 if (paired || attempt_cleanup_failed || remaining <= 0) {
                     state.pairing = false;
                     pending_scan_seconds = 0;
-                    stop_search = state.scanning;
+                    if (state.scanning) ble_gap_disc_cancel();
                     state.scanning = false;
                     if (!paired && !state.last_error) state.last_error = BLE_HS_ETIMEOUT;
                 } else if (setup_link() < 0) {
@@ -1799,14 +1773,13 @@ void worker(void *) {
                             ESP_LOGI(kTag, "Retrying the remote after its link failed before security, attempt %u",
                                      found->link_retries + 1);
                     } else if (!state.scanning) {
-                        resume_search = true;
-                        remaining_seconds = static_cast<uint32_t>((remaining + 999999) / 1000000);
+                        state.scanning = true;
+                        pending_scan_seconds = static_cast<uint32_t>((remaining + 999999) / 1000000);
+                        launch_pending_scan();
                     }
                 }
             }
         }
-        if (stop_search) ble_gap_disc_cancel();
-        if (resume_search) start_scan(remaining_seconds, false);
         if (pair_now) {
             open_peer(automatic_peer, connect_ms);
             Guard lock;
@@ -1873,9 +1846,9 @@ extern "C" esp_err_t ble_remote_start(ble_remote_key_callback_t callback, void *
     // reinitialization of its controller or overwriting its host configuration.
     if (!ble_hs_synced()) return ESP_ERR_INVALID_STATE;
     mutex = xSemaphoreCreateRecursiveMutex();
-    commands = xQueueCreate(4, sizeof(Command));
+    wakes = xQueueCreate(1, sizeof(uint8_t));
     procedure_done = xSemaphoreCreateBinary();
-    if (!mutex || !commands || !procedure_done) return ESP_ERR_NO_MEM;
+    if (!mutex || !wakes || !procedure_done) return ESP_ERR_NO_MEM;
     key_callback = callback;
     key_context = context;
     for (size_t i = 0; i < kMaxRemotes; ++i) reset_link(int(i));
@@ -1899,21 +1872,23 @@ extern "C" esp_err_t ble_remote_start(ble_remote_key_callback_t callback, void *
 }
 
 extern "C" esp_err_t ble_remote_start_pairing(uint32_t seconds) {
-    if (!commands) return ESP_ERR_INVALID_STATE;
+    if (!wakes) return ESP_ERR_INVALID_STATE;
     if (!seconds || seconds > 60) return ESP_ERR_INVALID_ARG;
     RadioAdmission admission(seconds);if(!admission.accepted)return ESP_ERR_INVALID_STATE;
     Guard lock;
-    if (!state.ready || remotes.size() >= kMaxRemotes || setup_active() || setup_link() >= 0 ||
+    if (!state.ready || radio_paused.load() || remotes.size() >= kMaxRemotes || setup_active() || setup_link() >= 0 ||
         std::any_of(remotes.begin(), remotes.end(), [](const Remote &remote) { return remote.unpair != Unpair::None; }))
         return ESP_ERR_INVALID_STATE;
-    Command command{CommandType::AutoPair, seconds};
-    if (xQueueSend(commands, &command, 0) != pdTRUE) return ESP_ERR_TIMEOUT;
     candidates.clear();
     paired = attempt_cleanup_failed = false;
     state.pairing = state.scanning = true;
+    pending_scan_seconds = seconds;
+    pairing_deadline = 0;
+    retry_cleanup = true;
     state.last_error = 0;
     setup_cancelled.store(false);
     pairing_stopped.store(false);
+    wake();
     admission.commit();
     return ESP_OK;
 }
@@ -1941,7 +1916,7 @@ extern "C" void ble_remote_set_siri_callback(ble_remote_siri_callback_t callback
 }
 
 extern "C" esp_err_t ble_remote_unpair(const uint8_t address[6]) {
-    if (!commands) return ESP_ERR_INVALID_STATE;
+    if (!wakes) return ESP_ERR_INVALID_STATE;
     if (!address) return ESP_ERR_INVALID_ARG;
     Guard lock;
     ble_addr_t identity{};

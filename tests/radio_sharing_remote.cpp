@@ -104,7 +104,7 @@ void start_remote(std::size_t saved) {
     CHECK(ble_remote_start(nullptr, nullptr) == ESP_OK);
     CHECK(remotes_paired() == saved);
 }
-bool remote_woken() { return uxQueueMessagesWaiting(commands) != 0; }
+bool remote_woken() { return uxQueueMessagesWaiting(wakes) != 0; }
 int64_t remote_turn() {
     received = false;
     try {
