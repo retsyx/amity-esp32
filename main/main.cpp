@@ -484,8 +484,8 @@ void input_task(void *) {
             return hub.press_remote_key_for_activity(key,generation);
         });
         VolumeAdjustment v;
-        if(volume_steps.idle()&&xQueueReceive(volume_queue,&v,0)==pdTRUE)
-            volume_steps.add(v.steps>0?0x41:0x42,static_cast<uint8_t>(v.steps>0?v.steps:-v.steps),v.activity_generation);
+        while(xQueueReceive(volume_queue,&v,0)==pdTRUE)
+            volume_steps.request(v.steps>0?0x41:0x42,static_cast<uint8_t>(v.steps>0?v.steps:-v.steps),v.activity_generation);
         if(!volume_steps.idle())volume_steps.tick(now,hub.activity_generation(),[](uint8_t key,uint32_t generation) {
             return hub.press_key_for_activity(key,generation);
         });

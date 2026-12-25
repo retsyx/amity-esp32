@@ -7,6 +7,7 @@
  */
 
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -34,6 +35,18 @@ public:
         }
         if (size_ == pending_.size()) return;
         pending_[size_++] = Step{key, count > limit_ ? limit_ : count};
+    }
+
+    // A home app's request for presses of one key at a time. The latest one
+    // counts: it ends the waiting presses of another key. No more presses wait
+    // than two requests like it ask for, so they end soon after a burst of
+    // requests, and a single request is always sent in full.
+    void request(uint8_t key, uint8_t count, uint32_t activity_generation) {
+        const bool pending = size_ && pending_[0].key == key && generation_ == activity_generation;
+        const unsigned left = pending ? pending_[0].count : 0;
+        const unsigned waiting = std::max(left, std::min(left + count, 2u * count));
+        cancel();
+        add(key, static_cast<uint8_t>(std::min<unsigned>(waiting, limit_)), activity_generation);
     }
 
     template <typename Sender>

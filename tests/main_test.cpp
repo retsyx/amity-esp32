@@ -1921,6 +1921,7 @@ void release_timing() {
 // input is queued, that read runs the scenario's next step, and the task
 // leaves after the last. The first step passes the startup release gate.
 std::vector<std::string> hub_keys;
+std::vector<int64_t> hub_press_times;
 std::vector<std::function<void()>> input_steps;
 bool input_setup = false; // An activity start is in progress.
 void run_input_task(std::vector<std::function<void()>> steps) {
@@ -1940,6 +1941,7 @@ void run_input_task(std::vector<std::function<void()>> steps) {
                                                            bool repeat) {
         CHECK(generation == 1);
         hub_keys.push_back((repeat ? "hold " : "press ") + std::to_string(key));
+        hub_press_times.push_back(esp_timer_get_time());
         return true;
     });
     install<&amity::HubService::release_key>([](amity::HubService &, uint8_t key) {
@@ -2078,6 +2080,70 @@ void remote_input_steps_during_setup() {
     steps.insert(steps.end(), pause.begin(), pause.end());
     run_input_task(steps);
     CHECK((hub_keys == std::vector<std::string>{"press 65", "press 65"}));
+}
+
+// Sends the home app volume requests at their times in milliseconds, none of
+// which is refused, and returns every volume press with its time.
+std::vector<std::pair<int64_t, int>> volume_presses(const std::vector<std::pair<int64_t, int>> &requests) {
+    install<&amity::HubService::snapshot>([](const amity::HubService &) {
+        amity::Snapshot state;
+        state.current_activity = 0;
+        state.activity_generation = 1;
+        return state;
+    });
+    int64_t started = 0;
+    std::size_t next = 0;
+    const auto turn = [&] {
+        if (!started) started = esp_timer_get_time();
+        for (; next < requests.size() && esp_timer_get_time() - started >= requests[next].first * 1000; ++next)
+            CHECK(volume(static_cast<int16_t>(requests[next].second), nullptr) == ESP_OK);
+    };
+    run_input_task(std::vector<std::function<void()>>(3000, turn));
+    CHECK(next == requests.size() && hub_keys.size() == hub_press_times.size());
+    std::vector<std::pair<int64_t, int>> presses;
+    for (std::size_t i = 0; i < hub_keys.size(); ++i) {
+        CHECK(hub_keys[i] == "press 65" || hub_keys[i] == "press 66");
+        presses.emplace_back((hub_press_times[i] - started) / 1000, hub_keys[i] == "press 65" ? 1 : -1);
+        if (i) CHECK(presses[i].first - presses[i - 1].first >= 250);
+    }
+    return presses;
+}
+
+// Volume Up pressed ten times a second in a home app, faster than presses go
+// out. The volume rises at its usual pace and stops soon after the last one.
+void remote_input_volume_burst() {
+    std::vector<std::pair<int64_t, int>> requests;
+    for (int i = 0; i < 30; ++i) requests.emplace_back(i * 100, 1);
+    const auto presses = volume_presses(requests);
+    CHECK(presses.size() >= 12 && presses.back().first <= requests.back().first + 550);
+    for (const auto &press : presses) CHECK(press.second == 1);
+}
+
+// A few quick presses all count.
+void remote_input_volume_taps() {
+    CHECK(volume_presses({{0, 1}, {150, 1}, {300, 1}, {450, 1}}).size() == 4);
+}
+
+// Volume Down ends the presses that a burst of Volume Up left waiting.
+void remote_input_volume_reversal() {
+    std::vector<std::pair<int64_t, int>> requests;
+    for (int i = 0; i < 8; ++i) requests.emplace_back(i * 100, 1);
+    requests.emplace_back(800, -1);
+    const auto presses = volume_presses(requests);
+    for (std::size_t i = 0; i + 1 < presses.size(); ++i) CHECK(presses[i].second == 1 && presses[i].first <= 800);
+    CHECK(presses.back().second == -1 && presses.back().first <= 1100);
+}
+
+// One request for many presses is no burst: each of them is sent, also when
+// another such request follows. A press the other way ends them.
+void remote_input_volume_large_step() {
+    const auto presses = volume_presses({{0, 10}, {500, 10}, {8000, 50}, {10000, -1}});
+    CHECK(presses.size() >= 28 && presses.size() <= 30);
+    for (std::size_t i = 0; i < presses.size(); ++i) {
+        CHECK(presses[i].second == (i + 1 < presses.size() ? 1 : -1));
+        CHECK((presses[i].first < 8000) == (i < 20));
+    }
+    CHECK(presses.back().first <= 10300);
 }
 
 // Input from a link index outside the remotes is lost input: it is not
@@ -2468,6 +2534,10 @@ int main(int argc, char **argv) {
         {"remote-input-swipe-own-lost", remote_input_swipe_own_lost},
         {"remote-input-unknown-remote", remote_input_unknown_remote},
         {"remote-input-steps-during-setup", remote_input_steps_during_setup},
+        {"remote-input-volume-burst", remote_input_volume_burst},
+        {"remote-input-volume-taps", remote_input_volume_taps},
+        {"remote-input-volume-reversal", remote_input_volume_reversal},
+        {"remote-input-volume-large-step", remote_input_volume_large_step},
         {"rename-published", rename_published},
         {"rename-back", rename_back},
         {"rename-alias-fails", rename_alias_fails},

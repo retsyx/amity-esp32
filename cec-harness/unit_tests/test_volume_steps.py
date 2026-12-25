@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -51,6 +52,29 @@ class MatterMain(Main):
     @staticmethod
     def presses(size):
         return max(1, round(size / 2.54))
+
+
+class HomeKitMain(Main):
+    """Keeps at most two presses waiting, and only of the latest direction."""
+
+    answer_seconds = .03
+
+    def step_volume(self, direction):
+        time.sleep(self.answer_seconds)
+        key = 0x41 if direction > 0 else 0x42
+        self.waiting = [waiting for waiting in self.waiting if waiting == key][:1] + [key]
+        return 0
+
+
+class QueueingMain(HomeKitMain):
+    """Sends every press in turn and refuses more than eight waiting ones."""
+
+    def step_volume(self, direction):
+        time.sleep(self.answer_seconds)
+        if len(self.waiting) == 8:
+            return -70402
+        self.waiting.append(0x41 if direction > 0 else 0x42)
+        return 0
 
 
 class VolumeStepsCase(unittest.TestCase):
@@ -126,6 +150,50 @@ class MatterStepTests(VolumeStepsCase):
             main.presses = lambda size: size if size > 100 else MatterMain.presses(size)
             with self.assertRaisesRegex(AssertionError, "refused a volume step of -127 with status 1"):
                 scenario._matter_steps(main, self.watch)
+
+
+class HomeKitPressTests(VolumeStepsCase):
+    def test_a_short_tail_and_a_prompt_reversal_pass(self):
+        with HomeKitMain(self.press) as main:
+            scenario._burst(main, self.watch)
+            scenario._reversal(main, self.watch)
+
+    def test_a_refused_press_fails(self):
+        with QueueingMain(self.press) as main:
+            with self.assertRaisesRegex(AssertionError, r"refused quick volume press 1\d of 20 with status -70402"):
+                scenario._burst(main, self.watch)
+
+    def test_a_long_tail_fails(self):
+        with QueueingMain(self.press) as main:
+            with patch.object(scenario, "PRESS_INTERVAL", .15):
+                with self.assertRaisesRegex(AssertionError, r"still rose [12]\.\d s after the last HomeKit press"):
+                    scenario._burst(main, self.watch)
+
+    def test_a_reversal_that_waits_for_the_earlier_presses_fails(self):
+        with QueueingMain(self.press) as main:
+            with self.assertRaisesRegex(AssertionError, "Volume Up went on for .* s after Volume Down"):
+                scenario._reversal(main, self.watch)
+
+    def test_a_lost_reversal_or_another_press_after_it_fails(self):
+        for replacement in ([], [0x42, 0x42]):
+            with self.subTest(replacement=replacement), HomeKitMain(self.press) as main:
+                original = main.step_volume
+
+                def step(direction):
+                    status = original(direction)
+                    if direction < 0:
+                        main.waiting = list(replacement)
+                    return status
+
+                main.step_volume = step
+                with self.assertRaisesRegex(AssertionError, "Volume Up and then Down in HomeKit caused"):
+                    scenario._reversal(main, self.watch)
+
+    def test_answers_too_slow_for_a_burst_fail(self):
+        with HomeKitMain(self.press) as main:
+            main.answer_seconds = .3
+            with self.assertRaisesRegex(AssertionError, "too slow to test quick presses"):
+                scenario._burst(main, self.watch)
 
 
 if __name__ == "__main__":

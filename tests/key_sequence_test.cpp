@@ -78,7 +78,39 @@ static void volume_tests() {
     assert(accepted.size() == 4 && accepted[2] == std::make_pair(uint8_t{0x42}, uint32_t{9}) && accepted[3] == accepted[2]);
 }
 
+static void request_tests() {
+    // Requests from home apps, each with the presses it asks for.
+    std::vector<uint8_t> sent;
+    uint64_t now = 0;
+    const auto run = [&](amity::KeySequence &volume, unsigned presses, uint32_t generation = 7) {
+        sent.clear();
+        for (unsigned i = 0; i < presses; ++i)
+            volume.tick(now += 250000, generation, [&](uint8_t key, uint32_t) { sent.push_back(key); return true; });
+        return sent.size();
+    };
+    amity::KeySequence volume(100);
+    // No more wait than two requests like the latest ask for.
+    for (unsigned i = 0; i < 20; ++i) volume.request(0x41, 1, 7);
+    assert(run(volume, 20) == 2 && volume.idle());
+    for (unsigned i = 0; i < 20; ++i) volume.request(0x41, 10, 7);
+    assert(run(volume, 30) == 20 && volume.idle());
+    // A single request is sent in full, and a smaller one does not shorten it.
+    volume.request(0x41, 1, 7); volume.request(0x41, 100, 7); volume.request(0x41, 1, 7);
+    assert(run(volume, 120) == 100 && volume.idle());
+    volume.request(0x41, 2, 7); volume.request(0x41, 2, 7); volume.request(0x41, 1, 7);
+    assert(run(volume, 10) == 4 && volume.idle());
+    // One for the other key ends the presses that wait, at the usual pace.
+    volume.request(0x41, 50, 7); assert(run(volume, 3) == 3);
+    volume.request(0x42, 1, 7);
+    volume.tick(now + 249999, 7, [](uint8_t, uint32_t) { assert(false); return true; });
+    assert(run(volume, 10) == 1 && sent[0] == 0x42 && volume.idle());
+    // Presses of an earlier activity neither count nor remain.
+    volume.request(0x41, 50, 7); volume.request(0x41, 1, 8);
+    assert(run(volume, 10, 8) == 1 && volume.idle());
+}
+
 int main() {
+    request_tests();
     swipe_tests();
     volume_tests();
     puts("Paced swipe and volume steps: coalescing, bounded counts, admission retry and activity cancellation tests passed");
