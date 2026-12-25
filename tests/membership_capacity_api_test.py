@@ -26,6 +26,7 @@ Response scan(unsigned request){
     const std::string path="/api/membership/scan";httpd_req_t request_state;httpd_req_t* req=&request_state;
     Response out;esp_err_t result=ESP_OK;auto finish=[&]{out.started=true;};web::body.clear();web::status.clear();
     [&]{
+    Json root(cJSON_CreateObject(),cJSON_Delete);
 '''
 TAIL = r'''
     }();
@@ -71,10 +72,10 @@ int main(){
 def main():
     runtime = (ROOT / 'components/consortium/runtime.cpp').read_text()
     admin = (ROOT / 'components/web_admin/system_admin.cpp').read_text()
-    names = ['std::string proposal_json(', 'std::string unfinished_addition(', 'std::string runtime_unfinished_addition(', 'void admission_failed(', 'void invite_worker_work(', 'RuntimeAdmissionStatus runtime_admission_status(',
+    names = ['std::string proposal_json(', 'bool joins_again(', 'bool join_blocks(', 'std::string unfinished_addition(', 'std::string runtime_unfinished_addition(', 'void admission_failed(', 'void publish_candidates(', 'void invite_worker_work(', 'RuntimeAdmissionStatus runtime_admission_status(',
              'esp_err_t runtime_scan_admission(', 'esp_err_t runtime_cancel_admission(', 'esp_err_t runtime_add_octopus(']
     actual = function((ROOT / 'components/consortium/settings_runtime.inc').read_text(), 'bool settings_hostname_pending(') + ''.join(function(runtime, name) for name in names)
-    helpers = function(admin, 'std::string string(') + function(admin, 'std::string json(cJSON* root)') + function(admin, 'esp_err_t error(httpd_req_t* req,')
+    helpers = function(admin, 'std::string string(') + function(admin, 'std::string json(cJSON* root)') + function(admin, 'esp_err_t error(httpd_req_t* req,') + function(admin, 'std::string roster_full(')
     handler = block(admin[admin.index('    Tracked operation;'):], '    if(path=="/api/membership/scan")')
     json_dir = ROOT / 'managed_components/espressif__cjson/cJSON'
     if not (json_dir / 'cJSON.c').exists():

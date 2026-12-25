@@ -43,7 +43,7 @@ def test_add_amity_beside_silent_device():
 
 
 def test_add_amity_after_factory_reset():
-    """A factory reset Amity that the main still lists is refused with the entry to remove, and then added."""
+    """Add refuses a factory reset Amity that the main still lists, and says how to keep or clear its entry."""
     listed = "amity-listed"
     main, candidate = DUT("amity-dut"), DUT("amity-dut-2")
     with TestBed(main, candidate, control_only=(candidate,)):
@@ -51,8 +51,8 @@ def test_add_amity_after_factory_reset():
             member.factory_reset()
             time.sleep(BOOT_SECONDS)
             reason = member.add_again("amity-again")
-            if listed not in reason or "remove" not in reason.lower():
-                raise AssertionError(f"The main did not say that {listed} has to be removed first: {reason!r}")
+            if listed not in reason or "replace" not in reason.lower():
+                raise AssertionError(f"The main did not say that Replace connects {listed} again: {reason!r}")
         # The entry is removed, and the board was reset again as Remove asks for.
         time.sleep(BOOT_SECONDS)
     main, candidate = DUT("amity-dut"), DUT("amity-dut-2")

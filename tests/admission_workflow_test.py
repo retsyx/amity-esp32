@@ -156,7 +156,7 @@ void removed_addition_ends(){
     std::cout<<"PASS removing the new Amity ends an unfinished Add and says so\n";
 }
 // A factory reset keeps the identity of an Amity, and the main keeps its entry.
-// The person adding it again learns which entry to remove, and needs nothing else.
+// The person adding it again learns which entry it is and how to keep it.
 void listed_amity_is_explained(){
     const auto scan=ident<model::MessageId>(1);const auto owner=ident<model::OctopusId>(3);
     for(bool named:{true,false}){
@@ -165,15 +165,117 @@ void listed_amity_is_explained(){
         assert(runtime_scan_admission(scan)==ESP_OK);during_wait=select;run();
         const auto refused=runtime_admission_status();
         assert(refused.phase=="failed"&&phases==std::vector<std::string>({"identify"})&&!saves&&!wifi_exports&&group.peers.size()==1&&!group.join_id);
-        assert(refused.error==std::string("This Amity is already added")+(named?" as bedroom":"")+". Remove it from the Amity devices list, then add it again.");
+        assert(refused.error==std::string("This Amity is already added")+(named?" as bedroom":"")+". To connect it again, choose Replace for "+(named?"bedroom":"it")+" in the Amity devices list.");
         group.peers.clear();hostnames={};++group.revision;phases.clear();discoveries=0;
         assert(runtime_scan_admission(scan)==ESP_OK);run();
         assert(saves==1&&group.join_id&&admission.view.phase=="finishing"&&admission.view.error.empty());
     }
-    std::cout<<"PASS an Amity that is still listed is refused with the entry to remove, and can be added once it is gone\n";
+    std::cout<<"PASS an Amity that is still listed is refused with its entry, and can be added once that is gone\n";
+}
+// Replace accepts the same Amity after a factory reset. The reset erased its old
+// credential, so its entry gets the new one with the saved join and keeps the rest.
+const auto owner=ident<model::OctopusId>(3),other=ident<model::OctopusId>(10);
+void name(model::OctopusId id,const std::string& value){std::lock_guard<std::mutex> persistence(persistence_lock);std::unique_lock<std::mutex> guard(lock);assert(remember_hostname(id,value,guard)==Error::none);}
+void listed(){
+    reset();candidate_label="Amity 000003";group.revision=7;
+    group.peers={{other,"other-leaf",std::string(64,'f'),true},{owner,"leaf-before-reset",std::string(64,'e'),true}};
+    name(owner,"bedroom");name(other,"den");
+}
+bool entry_is(const std::string& leaf,char pin){return group.peers.size()==2&&group.peers[0].der=="other-leaf"&&group.peers[1].id==owner&&group.peers[1].der==leaf&&group.peers[1].pin==std::string(64,pin)&&group.peers[1].active&&hostnames.lookup(owner)=="bedroom"&&hostnames.lookup(other)=="den";}
+bool untouched(){return entry_is("leaf-before-reset",'e')&&group.revision==7&&!group.join_id&&!saves;}
+bool renewed(uint64_t revision=8){return entry_is("candidate-leaf",'c')&&group.revision==revision&&group.join_revision==revision&&status.membership_revision==revision&&group.join_id==ident<model::JoinId>(90)&&group.joining_id==owner&&group.join_hostname=="bedroom";}
+void choose(const std::string& name){during_wait=[name]{if(admission.view.phase=="found"&&!admission.submitted&&admission.view.candidates.size()>1)assert(runtime_add_octopus(ident<model::MessageId>(1),"two",name)==ESP_OK);};}
+void same_amity_keeps_its_entry(){
+    const auto scan=ident<model::MessageId>(1);
+    for(bool full:{false,true}){
+        listed();const Peer third{ident<model::OctopusId>(11),"third-leaf",std::string(64,'d'),true};if(full)group.peers.push_back(third);
+        if(full)assert(runtime_scan_admission(scan)==ESP_ERR_INVALID_SIZE&&runtime_scan_admission(scan,ident<model::OctopusId>(12))==ESP_ERR_INVALID_SIZE);
+        assert(runtime_scan_admission(scan,owner)==ESP_OK);
+        during_wait=[full]{
+            if(admission.view.phase!="found"||admission.submitted||admission.view.candidates.size()<2)return;
+            const auto& found=admission.view.candidates;assert(!found[0].previous&&found[1].previous);
+            // Its own name belongs to it alone, and a full system has no room for another Amity.
+            assert(runtime_add_octopus(ident<model::MessageId>(1),"one","bedroom")==(full?ESP_ERR_INVALID_STATE:ESP_ERR_INVALID_ARG));
+            assert(runtime_add_octopus(ident<model::MessageId>(1),"two","den")==ESP_ERR_INVALID_ARG);
+            assert(runtime_add_octopus(ident<model::MessageId>(1),"two","bedroom")==ESP_OK);
+        };
+        during_wifi=[]{assert(group.peers[1].der=="leaf-before-reset"&&!group.join_id&&!saves);}; // Nothing changes before the join is saved.
+        run();
+        if(full){assert(group.peers.size()==3&&group.peers.back().id==third.id);group.peers.pop_back();}
+        assert(phases==std::vector<std::string>({"identify","wifi","prepare"})&&saves==1&&renewed());
+        // A connection from before the reset does not complete it, the new one does.
+        auto link=std::make_shared<Active>();link->peer=owner;link->ready=link->status.ready=true;link->status.hostname="bedroom";link->credential_current=false;links={link};
+        assert(runtime_admission_status().phase=="finishing"&&runtime_admission_status().error.empty());
+        link->credential_current=true;assert(runtime_admission_status().phase=="complete");
+    }
+    std::cout<<"PASS Replace accepts the same Amity, also on a full system: its entry stays and only its credential is new\n";
+}
+void failed_renewal_can_be_repeated(){
+    const auto scan=ident<model::MessageId>(1);
+    // Nothing was saved: the failure is reported as one.
+    for(unsigned kind=0;kind<4;++kind){
+        listed();if(kind==0)wifi_reply="{\"phase\":\"networked\",\"ready\":false}";
+        if(kind==1)fail_phase="identify";
+        if(kind==2)fail_phase="wifi";
+        if(kind==3)during_wifi=[]{assert(runtime_cancel_admission(ident<model::MessageId>(1))==ESP_OK);};
+        assert(runtime_scan_admission(scan,owner)==ESP_OK);choose("bedroom");run();
+        const auto ended=runtime_admission_status();
+        assert(ended.phase==(kind==3?"cancelled":"failed")&&!ended.error.empty()&&untouched());
+        fail_phase.clear();wifi_reply="{\"phase\":\"networked\",\"ready\":true}";during_wifi={};discoveries=0;
+        assert(runtime_scan_admission(scan,owner)==ESP_OK);run();assert(saves==1&&renewed()&&admission.view.phase=="finishing");
+    }
+    // It was saved, but the Amity never connects. After another reset the same Amity can start over.
+    listed();fail_phase="prepare";assert(runtime_scan_admission(scan,owner)==ESP_OK);choose("bedroom");run();
+    const auto waiting=runtime_admission_status();
+    assert(waiting.phase=="finishing"&&waiting.error.find("bedroom has not finished joining.")==0&&waiting.error.find("choose Replace for it")!=std::string::npos&&waiting.error.find("remove it")==std::string::npos&&renewed());
+    const auto unfinished=ident<model::JoinId>(5);group.join_id=unfinished;
+    // Every other Add has to wait.
+    assert(runtime_scan_admission(scan)==ESP_ERR_INVALID_STATE&&runtime_scan_admission(scan,other)==ESP_ERR_INVALID_STATE&&runtime_unfinished_addition()==waiting.error);
+    // A new attempt that fails or is cancelled leaves the unfinished join alone.
+    fail_phase="wifi";discoveries=0;assert(runtime_scan_admission(scan,owner)==ESP_OK);run();
+    assert(runtime_admission_status().phase=="failed"&&saves==1&&group.join_id==unfinished&&group.revision==8);
+    discoveries=0;assert(runtime_scan_admission(scan,owner)==ESP_OK&&runtime_cancel_admission(scan)==ESP_OK);run();
+    assert(runtime_admission_status().phase=="cancelled"&&saves==1&&group.join_id==unfinished&&group.revision==8);
+    fail_phase.clear();discoveries=0;assert(runtime_scan_admission(scan,owner)==ESP_OK);run();
+    assert(saves==2&&renewed(9)&&admission.view.phase=="finishing"&&admission.view.error.empty());
+    std::cout<<"PASS a failed or cancelled attempt changes nothing, and an unfinished one can be repeated\n";
+}
+// The same Amity may be beyond repair, so another one can still take its place.
+// The join of an Amity that was never added blocks Replace as well.
+void another_amity_after_an_unfinished_renewal(){
+    const auto scan=ident<model::MessageId>(1);const auto broken=ident<model::OctopusId>(20);const std::string leaf="broken-leaf",pin(64,'b');
+    for(bool added:{true,false}){
+        listed();group.peers.pop_back();hostnames={};name(other,"den");name(broken,"bedroom");group.peers.push_back({broken,leaf,pin,added});
+        group.join_id=ident<model::JoinId>(5);group.joining_id=broken;group.join_digest=std::string(64,'a');group.join_hostname="bedroom";group.join_revision=group.revision;
+        assert(runtime_scan_admission(scan)==ESP_ERR_INVALID_STATE&&runtime_scan_admission(scan,other)==ESP_ERR_INVALID_STATE);
+        assert((runtime_unfinished_addition().find("choose Replace for it")!=std::string::npos)==added&&(runtime_unfinished_addition().find("remove it from the Amity devices list")!=std::string::npos)==!added);
+        if(!added){assert(runtime_scan_admission(scan,broken)==ESP_ERR_INVALID_STATE&&!invitation_running);continue;}
+        assert(runtime_scan_admission(scan,broken)==ESP_OK);choose("kitchen");run();
+        assert(saves==1&&group.peers.size()==3&&group.peers[1].id==broken&&group.peers[1].der==leaf&&group.peers[1].active&&group.peers[2].id==owner&&!group.peers[2].active);
+        assert(group.join_id==ident<model::JoinId>(90)&&group.joining_id==owner&&group.join_hostname=="kitchen"&&admission.view.phase=="finishing");
+        // This new Amity was never added before, so nothing can replace it yet.
+        assert(runtime_scan_admission(scan,broken)==ESP_ERR_INVALID_STATE&&runtime_scan_admission(scan,owner)==ESP_ERR_INVALID_STATE);
+    }
+    std::cout<<"PASS another Amity can replace one that did not finish joining again; a new Amity's unfinished join blocks every Add\n";
+}
+// The announced digits are not proof. An Amity with another identity does not
+// get the entry or its name, and an Amity that Replace was not opened for does
+// not lose its own entry.
+void another_amity_does_not_take_the_entry(){
+    const auto scan=ident<model::MessageId>(1);const auto alike=ident<model::OctopusId>(0x5000003);
+    listed();group.peers.pop_back();hostnames={};name(other,"den");name(alike,"bedroom");group.peers.push_back({alike,"leaf-before-reset",std::string(64,'e'),true});
+    assert(runtime_scan_admission(scan,alike)==ESP_OK);choose("bedroom");run();
+    assert(runtime_admission_status().phase=="failed"&&runtime_admission_status().error.find("already used")!=std::string::npos&&!saves&&!group.join_id&&group.revision==7&&group.peers.size()==2);
+    listed();assert(runtime_scan_admission(scan,other)==ESP_OK);choose("kitchen");run();
+    assert(runtime_admission_status().phase=="failed"&&runtime_admission_status().error.find("choose Replace for bedroom")!=std::string::npos&&untouched());
+    std::cout<<"PASS only the Amity that Replace was opened for keeps its entry\n";
 }
 int run_tests(){
     listed_amity_is_explained();
+    same_amity_keeps_its_entry();
+    failed_renewal_can_be_repeated();
+    another_amity_after_an_unfinished_renewal();
+    another_amity_does_not_take_the_entry();
     unfinished_join_is_explained();
     removed_addition_ends();
     wifi_join_precedes_membership();
@@ -236,7 +338,7 @@ int main(){return amity::consortium::run_tests();}
 
 def main():
     source = (ROOT / 'components/consortium/runtime.cpp').read_text()
-    names = ['std::string proposal_json(', 'std::string unfinished_addition(', 'std::string runtime_unfinished_addition(', 'void admission_failed(', 'void invite_worker_work(', 'RuntimeAdmissionStatus runtime_admission_status(',
+    names = ['std::string proposal_json(', 'bool joins_again(', 'bool join_blocks(', 'std::string unfinished_addition(', 'std::string runtime_unfinished_addition(', 'void admission_failed(', 'void publish_candidates(', 'void invite_worker_work(', 'RuntimeAdmissionStatus runtime_admission_status(',
              'esp_err_t runtime_scan_admission(', 'esp_err_t runtime_cancel_admission(', 'esp_err_t runtime_add_octopus(']
     actual = function((ROOT / 'components/consortium/settings_runtime.inc').read_text(), 'bool settings_hostname_pending(') + ''.join(function(source, name) for name in names)
     with tempfile.TemporaryDirectory(prefix='amity-admission-workflow-') as directory:

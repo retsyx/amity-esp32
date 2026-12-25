@@ -800,16 +800,17 @@ void admission_failure() {
 // public token and label, and nothing about setup codes.
 void admission_status() {
     Search search;
-    search.admission.candidates = {{"token", "Amity <nearby>"}};
+    search.admission.candidates = {{"token", "Amity <nearby>"}, {"other", "Amity 000009", true}};
     auto reply = send(HTTP_GET, "/api/membership/admission");
     CHECK(reply.handled && reply.result == ESP_OK && reply.response.status == "200 OK");
     CHECK(reply.text("scan_id") == id<m::MessageId>(2).str() && reply.text("phase") == "found");
     CHECK(reply.text("error").empty() && cJSON_IsNull(reply.item("candidate_id")) && !reply.item("requires_setup_code"));
     const auto *candidates = reply.item("candidates");
-    CHECK(cJSON_IsArray(candidates) && cJSON_GetArraySize(candidates) == 1);
+    CHECK(cJSON_IsArray(candidates) && cJSON_GetArraySize(candidates) == 2);
     auto *candidate = cJSON_GetArrayItem(candidates, 0);
     CHECK(web_admin::string(candidate, "token") == "token" && web_admin::string(candidate, "label") == "Amity <nearby>");
-    CHECK(cJSON_GetArraySize(candidate) == 2);
+    CHECK(cJSON_GetArraySize(candidate) == 3 && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(candidate, "previous")));
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(candidates, 1), "previous")));
     search.admission = {};
     search.admission.phase = "failed";
     search.admission.error = "Could not connect";
@@ -828,8 +829,8 @@ void scan_refusals() {
     system.boot();
     static esp_err_t refusal = ESP_OK;
     static unsigned request = 0;
-    install<&c::runtime_scan_admission>([](m::MessageId scan) {
-        CHECK(scan == id<m::MessageId>(request));
+    install<&c::runtime_scan_admission>([](m::MessageId scan, m::OctopusId previous) {
+        CHECK(scan == id<m::MessageId>(request) && !previous);
         return refusal;
     });
     const auto scan = [] {
@@ -854,6 +855,40 @@ void scan_refusals() {
     refusal = ESP_ERR_INVALID_SIZE;
     CHECK(rejected(scan(), "capacity_reached", "409 Conflict"));
     CHECK(amity_seam::count("amity::consortium::runtime_scan_admission") == 6 && web_admin::operations.empty());
+}
+
+// Replace names the Amity it is opened for. That same Amity can be added again
+// under its own name, also while the system is full. Any other Amity follows
+// the usual rules.
+void replacement_search() {
+    Search search;
+    static std::vector<m::OctopusId> replaced;
+    replaced.clear();
+    install<&c::runtime_scan_admission>([](m::MessageId, m::OctopusId previous) {
+        replaced.push_back(previous);
+        return ESP_OK;
+    });
+    const auto scan = [](unsigned request, const std::string &previous) {
+        return send(HTTP_POST, "/api/membership/scan",
+                    "{\"request_id\":\"" + id<m::MessageId>(request).str() + "\",\"previous_octopus_id\":" + previous + "}");
+    };
+    CHECK(tracked(scan(1, "\"" + id<m::OctopusId>(8).str() + "\""), id<m::MessageId>(1).str(), "complete"));
+    CHECK(replaced == std::vector<m::OctopusId>{id<m::OctopusId>(8)});
+    for (const auto *bad : {"\"\"", "\"8\"", "8", "null", "\"00000000000000000000000000000000\""})
+        CHECK(rejected(scan(2, bad), "invalid_scan", "400 Bad Request"));
+    CHECK(replaced.size() == 1);
+
+    search.admission.previous_id = id<m::OctopusId>(8);
+    search.admission.candidates = {{"opaque-public-token", "Amity 000008", true}, {"other-token", "Amity 000009"}};
+    search.peers = {member(8, 18, "office"), member(9, 19, "den"), member(10, 20, "attic")};
+    CHECK(rejected(search.add(10, "den"), "name_in_use", "409 Conflict"));
+    CHECK(tracked(search.add(10, "office"), id<m::MessageId>(10).str(), "admitted") && search.started.size() == 1);
+    // Its place and its name are its own.
+    search.admission.candidates[0].previous = false;
+    CHECK(rejected(search.add(11, "kitchen"), "capacity_reached", "409 Conflict"));
+    search.peers.pop_back();
+    CHECK(rejected(search.add(11, "office"), "name_in_use", "409 Conflict"));
+    CHECK(tracked(search.add(12, "kitchen"), id<m::MessageId>(12).str(), "admitted") && search.started.size() == 2);
 }
 
 // Removing and replacing an added Amity
@@ -1190,7 +1225,7 @@ const std::string settings_path = "/api/devices/0123456789abcdef0123456789abcdef
 void request_fields() {
     System system;
     const std::map<std::string, Fields> routes = {
-        {"/api/membership/scan", {"request_id"}},
+        {"/api/membership/scan", {"request_id", "previous_octopus_id"}},
         {"/api/membership/cancel", {"request_id", "scan_id"}},
         {"/api/membership/add", {"request_id", "scan_id", "candidate_token", "name"}},
         {"/api/membership/remove",
@@ -1482,7 +1517,7 @@ void sanity() {
     system.synchronize();
     const auto tasks = amity_fake::tasks();
     CHECK(tasks.size() == 1 && tasks[0].name == "system_sync" && tasks[0].state == amity_fake::Task::State::created);
-    install<&c::runtime_scan_admission>([](m::MessageId scan) {
+    install<&c::runtime_scan_admission>([](m::MessageId scan, m::OctopusId) {
         CHECK(scan == id<m::MessageId>(1));
         return ESP_OK;
     });
@@ -1527,6 +1562,7 @@ int main(int argc, char **argv) {
                                {"admission-failure", admission_failure},
                                {"admission-status", admission_status},
                                {"scan-refusals", scan_refusals},
+                               {"replacement-search", replacement_search},
                                {"removal-review", removal_review},
                                {"removal-reservation-failure", removal_reservation_failure},
                                {"removal-running-activity", removal_running_activity},

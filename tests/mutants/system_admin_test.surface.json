@@ -59,9 +59,9 @@
     },
     {
       "id": "scan-takes-scan-id",
-      "check": "a scan names no field but request_id",
+      "check": "a scan names no field but request_id and the Amity to replace",
       "file": "components/web_admin/system_admin.cpp",
-      "find": "else if(path==\"/api/membership/scan\"){}",
+      "find": "else if(path==\"/api/membership/scan\")allowed.push_back(\"previous_octopus_id\");",
       "replace": "else if(path==\"/api/membership/scan\")allowed.push_back(\"scan_id\");"
     },
     {

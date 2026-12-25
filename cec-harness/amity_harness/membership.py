@@ -502,12 +502,45 @@ class AddedAmity:
 
     def add_again(self, name):
         """Choose this member's board in a new search while its entry exists, and return why the main refuses it."""
+        ended = self._choose_again(self._record("add_again"), name, "finishing")
+        if ended["phase"] != "failed":
+            raise AssertionError("The main did not refuse an Amity that it still lists")
+        return ended["error"]
+
+    def replace_with_itself(self):
+        """Choose this member's reset board in the search that Replace opens for it.
+
+        Its entry, its name and everything saved on the main must stay the same.
+        """
+        record = self._record("replace_with_itself", boot=self.boot)
+        deadline = time.monotonic() + self.timeout
+        before = self._request("/api/config", deadline=deadline)
+        ended = self._choose_again(record, self.name, "complete", previous_octopus_id=self.device_id)
+        if ended["phase"] != "complete" or ended.get("candidate_id") != self.device_id:
+            raise AssertionError(f"The main did not accept its own Amity again: {ended.get('error')!r}")
+        while True:
+            peer = self._preserved_members(self._system(), added=True)[self.device_id]
+            if peer.get("ready") is True and _identifier(peer.get("boot_id")):
+                break
+            time.sleep(min(0.25, self._remaining(deadline)))
+        after = self._request("/api/config", deadline=deadline)
+        revisions = {"config_revision", "presentation_revision"}
+        changed = sorted(key for key in before.keys() | after.keys()
+                         if key not in revisions and before.get(key) != after.get(key))
+        if changed or peer.get("hostname") != self.name:
+            raise AssertionError(f"Adding the same Amity again changed {changed or 'its name'}")
+        self.member_boot, self._reset_if_offline = peer["boot_id"], False
+        self._step(record, "connected", member_boot=self.member_boot)
+
+    def _choose_again(self, record, name, phase, **replacing):
+        """Search for this member's board, choose it, and return the search once it is in that phase or has ended."""
         scan_id, label = uuid4().hex, "Amity " + self.device_id[-6:]
         deadline = time.monotonic() + self.timeout
-        record = self._record("add_again", scan_id=scan_id)
+        record.update(scan_id=scan_id)
 
         def tokens(state):
-            return [row["token"] for row in state.get("candidates", []) if row.get("label") == label]
+            return [row["token"] for row in state.get("candidates", [])
+                    if row.get("label") == label and row.get("previous", False) is bool(replacing)]
 
         def wait(reached):
             while True:
@@ -519,7 +552,7 @@ class AddedAmity:
                 time.sleep(min(0.4, self._remaining(deadline)))
 
         try:
-            self.main.wait_operation(self._request("/api/membership/scan", {"request_id": scan_id}, deadline=deadline))
+            self.main.wait_operation(self._request("/api/membership/scan", {"request_id": scan_id, **replacing}, deadline=deadline))
             self._step(record, "open_window", hold_seconds=3.5)
             self.candidate.press_fw_reset(3.5)
             found = wait(tokens)
@@ -528,16 +561,14 @@ class AddedAmity:
             self._step(record, "submit_add")
             self._request("/api/membership/add", {"request_id": uuid4().hex, "scan_id": scan_id,
                                                   "candidate_token": tokens(found)[0], "name": name}, deadline=deadline)
-            ended = wait(lambda state: state["phase"] == "finishing")
+            ended = wait(lambda state: state["phase"] == phase)
         except BaseException:
             # The dialog cancels its search when it closes.
             with suppress(Exception):
                 self.main.request("/api/membership/cancel", {"request_id": uuid4().hex, "scan_id": scan_id})
             raise
-        if ended["phase"] != "failed":
-            raise AssertionError("The main did not refuse an Amity that it still lists")
-        self._step(record, "refused")
-        return ended["error"]
+        self._step(record, ended["phase"])
+        return ended
 
     def review_removal(self, *activities, preserve=()):
         """Review an intentional cascade while these fixture activities exist."""

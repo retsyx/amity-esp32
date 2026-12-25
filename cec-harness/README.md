@@ -130,7 +130,7 @@ explicitly; see [Run functional tests](#run-functional-tests) and
   Amity, verifies its membership, then removes and resets that added board. A
   second case adds it although a silent Bluetooth device connects to it first.
   A third factory resets the board while the main still lists it: the main must
-  refuse it with the entry to remove, and add it once that is gone.
+  name that entry when it refuses the board, and add it once the entry is gone.
 - `functional_tests/consortium.py`: scans equipment on the main and up to three
   headless members, then checks activity power and source-theft suppression in
   every ownership direction.
@@ -710,7 +710,7 @@ connection's start and end are BlueZ's; the board is never asked.
 its button until it factory resets. `member.factory_reset()` waits until the main
 has lost it, and `member.add_again()` then chooses it in a new search under
 another name and returns the reason the main gives. The reason must name
-`amity-listed` and say that it has to be removed. The case then removes that
+`amity-listed` and say that Replace connects it again. The case then removes that
 entry, holds the button again as Remove asks for an Amity that does not respond,
 and adds the board as usual.
 
@@ -1323,6 +1323,12 @@ equipment. The activities then
 control the TV, AVR and player at the new connection, and an activity that used
 the new board before is unchanged.
 
+`--test amity_replacement_same_amity` factory resets `amity-dut-2` while an
+activity uses its equipment. `member.replace_with_itself()` then chooses that board
+in the search that Replace opens for it. The main must recognize it, keep its
+name and saved configuration, and control the same equipment again. The main's own
+equipment works in the meantime.
+
 ## Default physical address changes
 
 `--test default_physical_address` runs four cases on adapter 0 of `amity-dut`
@@ -1720,6 +1726,7 @@ saved identities, then adding a different board and proving both owners' physica
 configuration and physical control through the replacement adapter,
 `--test amity_replacement_same_equipment` for a replacement whose equipment is already saved
 on the new board, or twice on the old one,
+`--test amity_replacement_same_amity` for a factory reset board that takes its own place again,
 `--test default_physical_address` for four local/member scanned/fallback cases,
 `--test hostname` for local and two-board hostname changes across reboots,
 `--test ble_keyboard` for six real BLE keyboard cases (requires an unpaired main),

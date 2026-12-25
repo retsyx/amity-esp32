@@ -264,6 +264,8 @@ In the `Avdvanced` tab, press the `Factory reset` button and confirm. This clear
 
 Alternatively, while Amity is powered, press the physical `RESET` button for 10 seconds to factory reset Amity.
 
+To keep using an added Amity after you factory reset it, press `Replace` for it under `Amity devices` on the main Amity and add the same Amity again. It keeps its name, equipment and activities.
+
 ## Using Amity
 
 Amity has two basic modes: standby, when no activity is selected, and active, when an activity is running.

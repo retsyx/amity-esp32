@@ -395,7 +395,7 @@ class RunnerTests(unittest.TestCase):
                     "test_qualified_names", "test_missing_equipment",
                     "test_equipment_display_after_audio", "test_equipment_audio_after_switch",
                     "test_removal_cascade", "test_removal_replacement", "test_amity_replacement",
-                    "test_amity_replacement_same_equipment",
+                    "test_amity_replacement_same_equipment", "test_amity_replacement_same_amity",
                     "test_default_physical_address_local",
                     "test_default_physical_address_local_scanned", "test_default_physical_address_remote",
                     "test_default_physical_address_remote_scanned",

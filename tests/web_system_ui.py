@@ -141,7 +141,8 @@ def main(argv=None):
                 assert body['configuration']['controller_octopus_id'] == 'f'*32
                 kind = 'config'
             elif self.path == '/api/membership/scan':
-                assert set(body) == {'request_id'}
+                assert set(body) - {'previous_octopus_id'} == {'request_id'}
+                assert body.get('previous_octopus_id', member) == member
                 fixture['admission'].update(scan_id=body['request_id'], phase='found', error='', candidates=[dict(token='nearby-token', label='Amity A1B2')], candidate_id=None)
                 return self.reply(dict(operation_id=body['request_id'], stage='complete'))
             elif self.path == '/api/membership/cancel':

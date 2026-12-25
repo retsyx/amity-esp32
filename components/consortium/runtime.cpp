@@ -184,7 +184,7 @@ struct Admission {
     RuntimeAdmissionStatus view;
     uint64_t generation=0,deadline=0;
     std::string selected_token,hostname;
-    bool submitted=false;
+    bool submitted=false,stored=false; // stored: this Add has saved its join.
 } admission;
 model::ConsortiumId singleton;
 model::BootId boot;
@@ -1267,7 +1267,8 @@ esp_err_t bootstrap_request(std::string_view request,std::string &response){
     Json p;JsonError err;if(!parse_json(request,p,err)||!p.get("phase")||p.get("phase")->type!=Json::Type::string)return ESP_ERR_INVALID_ARG;
     std::unique_lock<std::mutex> persistence(persistence_lock);
     std::unique_lock<std::mutex> guard(lock);if(!candidate_deadline||now_ms()>=candidate_deadline)return ESP_ERR_INVALID_STATE;
-    if(p.get("phase")->string=="identify"){if(!closed(p,{"phase"}))return ESP_ERR_INVALID_ARG;if(!network.set_hostname||!network.get_hostname)return ESP_ERR_NOT_SUPPORTED;response="{\"phase\":\"identity\",\"octopus_id\":\""+identity.id.str()+"\",\"leaf\":\""+hex(identity.der)+"\",\"networked\":"+(host_ip().empty()?"false":"true")+"}";return ESP_OK;}
+    // An Amity that saved a join finishes that one, or is reset first.
+    if(p.get("phase")->string=="identify"){if(!closed(p,{"phase"}))return ESP_ERR_INVALID_ARG;if(group.role!=Group::unclaimed)return ESP_ERR_INVALID_STATE;if(!network.set_hostname||!network.get_hostname)return ESP_ERR_NOT_SUPPORTED;response="{\"phase\":\"identity\",\"octopus_id\":\""+identity.id.str()+"\",\"leaf\":\""+hex(identity.der)+"\",\"networked\":"+(host_ip().empty()?"false":"true")+"}";return ESP_OK;}
     if(p.get("phase")->string=="wifi"){
         std::string ssid,password;
         if(!closed(p,{"phase","ssid","password"})||p.get("ssid")->type!=Json::Type::string||p.get("password")->type!=Json::Type::string||!unhex(p.get("ssid")->string,ssid,32)||ssid.empty()||!unhex(p.get("password")->string,password,64))return ESP_ERR_INVALID_ARG;
@@ -1308,18 +1309,30 @@ esp_err_t bootstrap_request(std::string_view request,std::string &response){
     const auto named=without_runtime_lock(guard,[&]{const auto result=network_hooks.set_hostname(decoded.candidate_hostname);return result==ESP_OK&&network_hooks.get_hostname()!=decoded.candidate_hostname?ESP_ERR_INVALID_STATE:result;});if(named!=ESP_OK)return named;
     auto saved=without_runtime_lock(guard,[&]{return save_group(next);});if(saved!=ESP_OK)return saved;group=std::move(next);status.member=true;status.authority_ready=false;status.phase="finishing_enrollment";candidate_passive=false;auto hooks=lifecycle;const auto prepared_id=group.join_id;const auto prepared_digest=group.join_digest;guard.unlock();persistence.unlock();const auto fenced=hooks.retire?hooks.retire():ESP_ERR_INVALID_STATE;guard.lock();if(group.join_id!=prepared_id||group.join_digest!=prepared_digest||fenced!=ESP_OK)return ESP_ERR_INVALID_STATE;candidate_passive=true;gatt_server_seal();response="{\"phase\":\"prepared\",\"join_id\":\""+group.join_id.str()+"\",\"digest\":\""+group.join_digest+"\",\"hostname\":\""+decoded.candidate_hostname+"\"}";return ESP_OK;
 }
+// The joining Amity was added before. It was factory reset and joins again.
+bool joins_again(const Group& current){
+    return current.join_id&&std::any_of(current.peers.begin(),current.peers.end(),[&](const auto& peer){return peer.id==current.joining_id&&peer.active;});
+}
+// Another Add has to wait for an unfinished join. Only the entry of an Amity
+// that joins again can still be replaced, by the same Amity or another one.
+bool join_blocks(const Group& current,model::OctopusId previous){
+    return current.join_id&&(current.joining_id!=previous||!joins_again(current));
+}
 // A pending join never expires: only the person who added the Amity knows
 // whether it is still there. Call with the runtime locked.
 std::string unfinished_addition(){
-    return group.join_hostname+" has not finished joining. It can still finish on its own. If it does not, remove it from the Amity devices list, hold its Reset button for at least 10 seconds, then add it again.";
+    return group.join_hostname+" has not finished joining. It can still finish on its own. If it does not, "+(joins_again(group)?
+        "choose Replace for it in the Amity devices list. To add the same Amity again, first hold its Reset button for at least 10 seconds.":
+        "remove it from the Amity devices list, hold its Reset button for at least 10 seconds, then add it again.");
 }
 void admission_failed(model::MessageId scan,const std::string& failure){
     std::lock_guard<std::mutex> guard(lock);
     if(admission.view.scan_id!=scan)return;
     // A lost BLE reply cannot undo a prepared transaction. The exact pinned
     // LAN path may still finish it; report uncertainty until that is known.
-    const bool prepared=group.join_id&&group.joining_id==admission.view.candidate_id&&group.join_hostname==admission.hostname;
-    const bool committed=hostnames.lookup(admission.view.candidate_id)==admission.hostname&&
+    // Without a saved join, any entry of this Amity is as it was before.
+    const bool prepared=admission.stored&&group.join_id&&group.joining_id==admission.view.candidate_id&&group.join_hostname==admission.hostname;
+    const bool committed=admission.stored&&hostnames.lookup(admission.view.candidate_id)==admission.hostname&&
         std::any_of(group.peers.begin(),group.peers.end(),[&](const auto& peer){return peer.id==admission.view.candidate_id&&peer.active;});
     if(prepared||committed){
         admission.view.phase="finishing";
@@ -1331,6 +1344,12 @@ void admission_failed(model::MessageId scan,const std::string& failure){
     admission.view.error=failure;
     status.phase="enrollment_failed";status.last_error=failure;
 
+}
+// An Amity that is ready to join announces the last six digits of its identity.
+void publish_candidates(std::vector<RuntimeAdmissionCandidate> candidates){
+    const auto previous=admission.view.previous_id?"Amity "+admission.view.previous_id.str().substr(26):std::string{};
+    for(auto& candidate:candidates)candidate.previous=candidate.label==previous;
+    admission.view.candidates=std::move(candidates);admission.view.phase="found";
 }
 void invite_worker_work(void *arg){
     BoundedSetupTimings<13> timing("invite",now_ms);
@@ -1349,14 +1368,14 @@ void invite_worker_work(void *arg){
         const auto discovered=gatt_client_discover(generation,candidates);
         if(!current())break;
         if(discovered!=ESP_OK||candidates.empty()){vTaskDelay(pdMS_TO_TICKS(100));continue;}
-        {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id!=scan||invitation_cancelled)return;admission.view.candidates=std::move(candidates);admission.view.phase="found";}
+        {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id!=scan||invitation_cancelled)return;publish_candidates(std::move(candidates));}
         break;
     }
     std::string token,hostname;bool submitted=false;
     while(current()){
         std::vector<RuntimeAdmissionCandidate> candidates;
         if(gatt_client_candidates(generation,candidates)!=ESP_OK)break;
-        {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id!=scan)return;if(admission.submitted){token=admission.selected_token;hostname=admission.hostname;submitted=true;break;}if(invitation_cancelled)break;admission.view.candidates=std::move(candidates);admission.view.phase="found";}
+        {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id!=scan)return;if(admission.submitted){token=admission.selected_token;hostname=admission.hostname;submitted=true;break;}if(invitation_cancelled)break;publish_candidates(std::move(candidates));}
         vTaskDelay(pdMS_TO_TICKS(100));
     }
     if(!submitted){admission_failed(scan,invitation_cancelled?"Adding this Amity was cancelled.":"No Amity was added before setup expired. Open Add Amity and try again.");return;}
@@ -1377,17 +1396,26 @@ void invite_worker_work(void *arg){
     }
     std::string failure="Adding this Amity was interrupted. Check its setup window, firmware and connection, then try again.";
     Group current_group;Identity local;std::string host;
+    // A factory reset keeps the identity of an Amity, so its old entry can still
+    // exist. Replacing that entry with the same Amity only renews its credential:
+    // the reset has erased the old one.
+    bool renewing=false;
     // Each step reads the membership again: it can change while the new Amity
     // joins the network.
     const auto admissible=[&]{
-        std::string listed;
-        {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id!=scan)return false;admission.view.candidate_id=peer.id;current_group=group;local=identity;listed=hostnames.lookup(peer.id);if(listed.empty()&&hostnames.entries().size()>=HostnameRegistry::capacity)return false;}
-        // A factory reset keeps the identity of an Amity, so its old entry can still exist.
-        if(std::any_of(current_group.peers.begin(),current_group.peers.end(),[&](const auto& old){return old.id==peer.id||old.pin==peer.pin;})){
-            failure="This Amity is already added"+(listed.empty()?std::string{}:" as "+listed)+". Remove it from the Amity devices list, then add it again.";return false;
+        std::string listed,replaced;model::OctopusId previous_id;
+        {std::lock_guard<std::mutex> guard(lock);if(admission.view.scan_id!=scan)return false;admission.view.candidate_id=peer.id;current_group=group;local=identity;listed=hostnames.lookup(peer.id);if(listed.empty()&&hostnames.entries().size()>=HostnameRegistry::capacity)return false;
+            previous_id=admission.view.previous_id;renewing=peer.id==previous_id;if(!renewing)replaced=hostnames.lookup(previous_id);}
+        const auto entry=std::find_if(current_group.peers.begin(),current_group.peers.end(),[&](const auto& old){return old.id==peer.id;});
+        renewing=renewing&&entry!=current_group.peers.end();
+        if((entry!=current_group.peers.end()&&!renewing)||std::any_of(current_group.peers.begin(),current_group.peers.end(),[&](const auto& old){return old.id!=peer.id&&old.pin==peer.pin;})){
+            const auto name=listed.empty()?std::string("it"):listed;
+            failure="This Amity is already added"+(listed.empty()?std::string{}:" as "+listed)+". To connect it again, choose Replace for "+name+" in the Amity devices list.";return false;
         }
+        // The name was accepted for the Amity that was announced, which can be another one.
+        if(hostname==replaced){failure="That name is already used by an added Amity. Choose another name.";return false;}
         host=host_ip();
-        return current()&&!host.empty()&&current_group.role==Group::coordinator&&!current_group.join_id&&current_group.peers.size()<maximum_roster_peers&&current_group.revision<UINT64_MAX;
+        return current()&&!host.empty()&&current_group.role==Group::coordinator&&!join_blocks(current_group,previous_id)&&(renewing||current_group.peers.size()<maximum_roster_peers)&&current_group.revision<UINT64_MAX;
     };
     good=good&&admissible();
     if(good&&!networked){
@@ -1409,10 +1437,14 @@ void invite_worker_work(void *arg){
         good=admissible();
         if(good){
             proposal=proposal_json(join,current_group.consortium,local,peer,current_group.revision+1,host,hostname);digest=sha256(proposal);
-            current_group.join_id=join;current_group.joining_id=peer.id;current_group.join_digest=digest;current_group.join_hostname=hostname;current_group.join_revision=current_group.revision+1;current_group.peers.push_back(peer);
+            current_group.join_id=join;current_group.joining_id=peer.id;current_group.join_digest=digest;current_group.join_hostname=hostname;current_group.join_revision=current_group.revision+1;
+            if(renewing){
+                auto entry=std::find_if(current_group.peers.begin(),current_group.peers.end(),[&](const auto& old){return old.id==peer.id;});
+                peer.active=entry->active;*entry=peer;++current_group.revision;
+            }else current_group.peers.push_back(peer);
             std::lock_guard<std::mutex> persistence(persistence_lock);std::unique_lock<std::mutex> guard(lock);
-            good=current()&&!proposal.empty()&&admission.view.scan_id==scan&&group.role==Group::coordinator&&!group.join_id&&group.revision+1==current_group.join_revision&&without_runtime_lock(guard,[&]{return save_group(current_group);})==ESP_OK;
-            if(good)group=current_group;
+            good=current()&&!proposal.empty()&&admission.view.scan_id==scan&&group.role==Group::coordinator&&!join_blocks(group,admission.view.previous_id)&&group.revision+1==current_group.join_revision&&without_runtime_lock(guard,[&]{return save_group(current_group);})==ESP_OK;
+            if(good){group=current_group;status.membership_revision=group.revision;admission.stored=true;}
         }
         timing.finish(proposal_stage,good);
     }
@@ -1550,7 +1582,7 @@ bool runtime_end_enrollment(){
 bool runtime_cancel_radio_workflows(){
     {std::lock_guard<std::mutex> persistence(persistence_lock);std::lock_guard<std::mutex> guard(lock);
         invitation_cancelled=true;
-        if(group.join_id&&group.joining_id==admission.view.candidate_id){admission.view.phase="finishing";admission.view.error=unfinished_addition();}
+        if(admission.stored&&group.join_id&&group.joining_id==admission.view.candidate_id){admission.view.phase="finishing";admission.view.error=unfinished_addition();}
         else if(admission.view.phase=="scanning"||admission.view.phase=="found"||admission.view.phase=="connecting"){admission.view.phase="cancelled";admission.view.error="Adding this Amity was cancelled.";}
     }
     runtime_close_enrollment();gatt_client_disconnect();
@@ -1559,7 +1591,7 @@ bool runtime_cancel_radio_workflows(){
 RuntimeAdmissionStatus runtime_admission_status(){
     std::lock_guard<std::mutex> guard(lock);
     if(admission.view.phase=="finishing"&&admission.view.candidate_id){
-        for(const auto& link:links)if(link->peer==admission.view.candidate_id&&!link->cancelled&&link->ready){
+        for(const auto& link:links)if(link->peer==admission.view.candidate_id&&!link->cancelled&&link->ready&&current_peer_credential(*link,group)){
             std::lock_guard<std::mutex> snapshot(link->mutex);
             if(link->status.ready&&link->status.hostname==admission.hostname){
                 // Completion describes this Add operation, not the continued
@@ -1581,14 +1613,16 @@ std::string runtime_unfinished_addition(){
     std::lock_guard<std::mutex> guard(lock);
     return group.role==Group::coordinator&&group.join_id?unfinished_addition():std::string{};
 }
-esp_err_t runtime_scan_admission(model::MessageId scan){
+esp_err_t runtime_scan_admission(model::MessageId scan,model::OctopusId previous){
     if(!scan)return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> guard(lock);
-    if(!status.initialized||!status.credential_ready||group.role!=Group::coordinator||!status.authority_ready||group.join_id||!radio.reserve)return ESP_ERR_INVALID_STATE;
-    // A full roster stays full until an Amity is removed.
-    if(group.peers.size()>=maximum_roster_peers)return ESP_ERR_INVALID_SIZE;
+    if(std::none_of(group.peers.begin(),group.peers.end(),[&](const auto& peer){return peer.id==previous;}))previous={};
+    if(!status.initialized||!status.credential_ready||group.role!=Group::coordinator||!status.authority_ready||join_blocks(group,previous)||!radio.reserve)return ESP_ERR_INVALID_STATE;
+    // A full roster stays full until an Amity is removed. It has room only for
+    // an Amity that is already in it.
+    if(!previous&&group.peers.size()>=maximum_roster_peers)return ESP_ERR_INVALID_SIZE;
     if(invitation_running.exchange(true))return ESP_ERR_INVALID_STATE;
-    admission={};admission.view.scan_id=scan;admission.view.phase="scanning";
+    admission={};admission.view.scan_id=scan;admission.view.previous_id=previous;admission.view.phase="scanning";
     invitation_cancelled=false;status.last_error.clear();
     auto* request=new InviteRequest{scan};
     if(xTaskCreateWithCaps(invite_worker,"group_join",16384,request,2,nullptr,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)!=pdPASS){delete request;invitation_running=false;admission.view.phase="failed";admission.view.error="Setup could not start.";return ESP_ERR_NO_MEM;}
@@ -1600,7 +1634,7 @@ esp_err_t runtime_cancel_admission(model::MessageId scan){
         if(admission.view.phase=="cancelled")return ESP_OK;
         // A prepared enrollment is reconciled by its durable transaction. It
         // cannot be undone by closing the browser or by clearing radio state.
-        if(group.join_id||admission.view.phase=="finishing"||admission.view.phase=="complete")return ESP_ERR_INVALID_STATE;
+        if(admission.stored||admission.view.phase=="finishing"||admission.view.phase=="complete")return ESP_ERR_INVALID_STATE;
         invitation_cancelled=true;admission.view.phase="cancelled";admission.view.error="Adding this Amity was cancelled.";
     }
     gatt_client_disconnect();return ESP_OK;
@@ -1609,10 +1643,13 @@ esp_err_t runtime_add_octopus(model::MessageId scan,const std::string& token,con
     BoundedSetupTimings<1> timing("admission",now_ms);timing.scan=scan;const auto selected=timing.begin("selected");
     if(!scan||token.empty()||token.size()>128||!valid_hostname(hostname))return ESP_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> guard(lock);
-    if(group.role!=Group::coordinator||!status.authority_ready||group.join_id||group.peers.size()>=maximum_roster_peers||!invitation_running||invitation_cancelled||admission.view.scan_id!=scan||admission.view.phase!="found"||!admission.deadline||now_ms()>=admission.deadline)return ESP_ERR_INVALID_STATE;
-    if(std::none_of(admission.view.candidates.begin(),admission.view.candidates.end(),[&](const auto& item){return item.token==token;}))return ESP_ERR_INVALID_ARG;
+    const auto candidate=std::find_if(admission.view.candidates.begin(),admission.view.candidates.end(),[&](const auto& item){return item.token==token;});
+    const bool again=candidate!=admission.view.candidates.end()&&candidate->previous;
+    if(group.role!=Group::coordinator||!status.authority_ready||join_blocks(group,admission.view.previous_id)||(!again&&group.peers.size()>=maximum_roster_peers)||!invitation_running||invitation_cancelled||admission.view.scan_id!=scan||admission.view.phase!="found"||!admission.deadline||now_ms()>=admission.deadline)return ESP_ERR_INVALID_STATE;
+    if(candidate==admission.view.candidates.end())return ESP_ERR_INVALID_ARG;
     if(!network.get_hostname||network.get_hostname()==hostname)return ESP_ERR_INVALID_ARG;
     for(const auto& peer:group.peers){
+        if(again&&peer.id==admission.view.previous_id)continue;
         const auto linked=settings_link(peer.id);const auto name=linked.status.hostname.empty()?hostnames.lookup(peer.id):linked.status.hostname;
         if(name==hostname)return ESP_ERR_INVALID_ARG;
     }

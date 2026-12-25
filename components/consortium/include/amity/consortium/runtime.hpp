@@ -47,12 +47,13 @@ bool runtime_end_enrollment();
 bool runtime_cancel_radio_workflows();
 // Register before esp_matter::start. No second NimBLE/provisioning host is started.
 esp_err_t runtime_register_gatt();
-struct RuntimeAdmissionCandidate { std::string token,label; };
+// previous: this is the Amity that is being replaced, for example after a factory reset.
+struct RuntimeAdmissionCandidate { std::string token,label; bool previous=false; };
 struct RuntimeAdmissionStatus {
     model::MessageId scan_id;
     std::string phase="idle",error;
     std::vector<RuntimeAdmissionCandidate> candidates;
-    model::OctopusId candidate_id;
+    model::OctopusId candidate_id,previous_id;
 };
 // Authenticated administration opens one bounded, transient discovery window.
 // Candidate tokens are opaque and valid only for this scan and radio generation.
@@ -60,7 +61,9 @@ RuntimeAdmissionStatus runtime_admission_status();
 // Names an added Amity that has not joined yet and explains how to clear it.
 // Empty when there is none. Another Add has to wait for it.
 std::string runtime_unfinished_addition();
-esp_err_t runtime_scan_admission(model::MessageId scan_id);
+// previous names the Amity to replace. If that same Amity is chosen, it keeps
+// its entry and only gets a new connection.
+esp_err_t runtime_scan_admission(model::MessageId scan_id,model::OctopusId previous={});
 esp_err_t runtime_cancel_admission(model::MessageId scan_id);
 esp_err_t runtime_add_octopus(model::MessageId scan_id,const std::string &candidate_token,
                              const std::string &hostname);

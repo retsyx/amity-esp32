@@ -341,20 +341,24 @@ window.amityInterface=(()=>{
    status.textContent='';remove.disabled=false;
   }catch(error){if(d.isConnected){status.textContent='';message(error.message,true);}}
  }
- // Replace opens Add with a note on where to connect the new Amity, and
- // continues with the added Amity once it is confirmed.
+ // Replace opens Add for the Amity it replaces, with a note on where to connect
+ // the new one, and continues with the added Amity once it is confirmed. The
+ // same Amity can be added again after a factory reset. It keeps its entry.
  function add(options={}){
+  const old=options.replacing?boardName(options.replacing):'',known=old&&old!=='Name unavailable';
   const d=dialog('Add Amity'),scanId=identifier(),name=field('Name'),status=text('Searching for Amity devices…'),progress=text('');
   const selection=document.createElement('label'),select=document.createElement('select'),found=text('');selection.textContent='Amity device';selection.append(select);selection.hidden=true;
   name.input.required=true;name.input.maxLength=32;name.input.pattern='[A-Za-z0-9]((?:[A-Za-z0-9]|-){0,30}[A-Za-z0-9])?';name.input.title='Use 1–32 letters, digits or hyphens, beginning and ending with a letter or digit.';name.input.autocomplete='off';name.input.spellcheck=false;
   name.label.hidden=true;found.hidden=true;progress.hidden=true;
   if(options.note)d.append(text(options.note));
-  d.append(text('Hold the Reset button on the new Amity for 3 seconds. Keep it powered on and nearby.'),status,progress,found,selection,name.label);
+  d.append(text(`Hold the Reset button on the ${options.replacing?'Amity you are adding':'new Amity'} for 3 seconds. Keep it powered on and nearby.`),status,progress,found,selection,name.label);
   let closed=false,timer=null,polling=false,candidates=[],selected='',adding=false,admitted=false,finished=false,ended=false,operationId=null,phase='scanning',updating=false,unfinished='';
   const live=()=>!closed&&openDialog===d&&d.isConnected;
+  const again=()=>!!candidates.find(candidate=>candidate.token===selected)?.previous;
+  const candidateLabel=candidate=>candidate.previous&&known?`${old} (${candidate.label})`:candidate.label;
   const fail=text=>{status.textContent='';progress.hidden=true;message(text,true);};
   const controls=()=>{
-   const choose=phase==='found'&&!!selected&&!adding&&!ended;name.label.hidden=!selected;name.input.disabled=!choose;
+   const choose=phase==='found'&&!!selected&&!adding&&!ended;name.label.hidden=!selected||again()&&known;name.input.disabled=!choose||name.label.hidden;
    select.disabled=adding||ended;start.disabled=!choose;
   };
   const showCandidates=state=>{
@@ -362,10 +366,10 @@ window.amityInterface=(()=>{
    if(JSON.stringify(next)!==JSON.stringify(candidates)){
     candidates=next;if(!candidates.some(candidate=>candidate.token===selected))selected='';
     select.replaceChildren();const empty=document.createElement('option');empty.value='';empty.textContent='Choose an Amity';select.append(empty);
-    for(const candidate of candidates){const option=document.createElement('option');option.value=candidate.token;option.textContent=candidate.label;select.append(option);}
+    for(const candidate of candidates){const option=document.createElement('option');option.value=candidate.token;option.textContent=candidateLabel(candidate);select.append(option);}
    }
    if(phase==='found'&&candidates.length===1)selected=candidates[0].token;
-   select.value=selected;selection.hidden=candidates.length<2;found.hidden=candidates.length!==1;setText(found,candidates.length===1?candidates[0].label:'');
+   select.value=selected;selection.hidden=candidates.length<2;found.hidden=candidates.length!==1;setText(found,candidates.length===1?candidateLabel(candidates[0]):'');
   };
   const cancelSearch=async()=>{
    try{await mutation('membership/cancel',{scan_id:scanId});}
@@ -384,7 +388,8 @@ window.amityInterface=(()=>{
      const operation=await request('operations/'+operationId);if(!live())return;
      if(['failed','rejected','cancelled','unknown'].includes(operation.stage)){ended=true;adding=false;fail(operation.message||'The result could not be confirmed. Check the Amity devices list before trying again.');controls();return;}
      if(operation.stage==='complete'){
-      finished=true;ended=true;await refresh();if(live()){d.close();message('Amity added.');if(options.added&&state.candidate_id)options.added(state.candidate_id);}return;
+      const same=!!options.replacing&&state.candidate_id===options.replacing.octopus_id;
+      finished=true;ended=true;await refresh();if(live()){d.close();message(same?`${boardName(options.replacing)} was added again. Its equipment and activities are unchanged. If you had set adapter addresses for it, enter them again in its settings.`:'Amity added.');if(options.added&&state.candidate_id&&!same)options.added(state.candidate_id);}return;
      }
     }
     if(state.scan_id!==scanId){ended=true;fail('The search changed. Check the Amity devices list before trying again.');controls();return;}
@@ -396,16 +401,16 @@ window.amityInterface=(()=>{
     setText(progress,update);progress.hidden=!update;
     // The server explains a join that takes long. It can still complete.
     unfinished=state.phase==='finishing'&&(state.error||updating&&'Amity was added. It will be ready once its firmware is updated.')||'';
-    setText(status,unfinished||(state.phase==='found'?(candidates.length>1?'Choose the Amity you want to add, then give it a name.':candidates.length===1?'Give this Amity a name.':'No Amity was found. Close this window and try again.'):state.phase==='connecting'?'Connecting to Amity…':state.phase==='finishing'||state.phase==='complete'?'Finishing setup…':'Searching for Amity devices…'));
+    setText(status,unfinished||(state.phase==='found'?(again()?`This is ${known?old:'the same Amity'}. It keeps its ${known?'name, ':''}equipment and activities.`:candidates.length>1?'Choose the Amity you want to add, then give it a name.':candidates.length===1?'Give this Amity a name.':'No Amity was found. Close this window and try again.'):state.phase==='connecting'?'Connecting to Amity…':state.phase==='finishing'||state.phase==='complete'?'Finishing setup…':'Searching for Amity devices…'));
 
     controls();
    }catch(error){if(live()){ended=true;fail(error.message||'The search status is unavailable. Close this window and try again.');controls();}}
    finally{polling=false;if(live()&&!ended)timer=setTimeout(poll,400);}
   }
-  select.addEventListener('change',()=>{selected=select.value;controls();if(selected)name.input.focus();});
+  select.addEventListener('change',()=>{selected=select.value;controls();if(selected&&!name.label.hidden)name.input.focus();});
   const start=button('Add',async()=>{
    if(adding||ended||phase!=='found'||!selected)return;
-   const hostname=name.input.value.trim().toLowerCase();name.input.value=hostname;if(!name.input.reportValidity())return;
+   const hostname=again()&&known?old:name.input.value.trim().toLowerCase();name.input.value=hostname;if(!name.input.reportValidity())return;
    adding=true;status.textContent='Connecting to Amity…';controls();
    try{
     const result=await mutation('membership/add',{scan_id:scanId,candidate_token:selected,name:hostname});admitted=true;operationId=result.operation_id;
@@ -414,7 +419,7 @@ window.amityInterface=(()=>{
   });
   const closeButton=button('Cancel',()=>d.close()),actions=document.createElement('div');start.className='primary';closeButton.className='quiet';
   actions.className='actions';actions.append(closeButton,start);d.className='add-amity';d.append(actions);controls();
-  void (async()=>{try{await request('membership/scan',{request_id:scanId});if(live())await poll();else await cancelSearch();}catch(error){if(live()){ended=true;fail(error.message);controls();}}})();
+  void (async()=>{try{await request('membership/scan',{request_id:scanId,...(options.replacing?{previous_octopus_id:options.replacing.octopus_id}:{})});if(live())await poll();else await cancelSearch();}catch(error){if(live()){ended=true;fail(error.message);controls();}}})();
  }
  const sideName=side=>side==='back'?'Source':'Display';
  const portName=port=>`Adapter ${port.tentacle_id+1} · ${sideName(port.side)}`;
@@ -426,6 +431,9 @@ window.amityInterface=(()=>{
  const node=(tag,className,value)=>{const e=document.createElement(tag);if(className)e.className=className;if(value!==undefined)e.textContent=value;return e;};
  // Replace asks what takes over the failed Amity's equipment: an Amity that's
  // already added, or a new one. With nothing else added it opens Add directly.
+ // A full system has no room for a new one, only for the same one again.
+ const supported=()=>system?.capabilities?.supported_octopuses||Infinity,full=()=>(system?.membership?.peers||[]).length+1>=supported();
+ const noNewAmity=()=>`Up to ${supported()} Amity devices are supported, so a new one cannot be added.`;
  function replace(board){
   const candidates=(system?.membership?.peers||[]).filter(peer=>peer.enrolled&&peer.ready&&peer.octopus_id!==board.octopus_id);
   if(!candidates.length)return addReplacement(board);
@@ -434,10 +442,11 @@ window.amityInterface=(()=>{
   for(const peer of candidates){const option=node('option',null,boardName(peer));option.value=peer.octopus_id;select.append(option);}
   select.value=candidates[0].octopus_id;
   for(const radio of [existing,fresh]){radio.type='radio';radio.name='replace-with';radio.addEventListener('change',update);}
-  existing.checked=true;existing.setAttribute('aria-label','An Amity that’s already added');fresh.setAttribute('aria-label','A new Amity');
+  existing.checked=true;existing.setAttribute('aria-label','An Amity that’s already added');fresh.setAttribute('aria-label',full()?'The same Amity':'A new Amity');
   const inline=node('div','choice-inline'),first=node('div'),second=node('div'),choices=node('div','replace-choices');
   inline.append(existing,select);first.append(inline);
-  about.append(node('strong',null,'A new Amity'),node('small',null,`Unplug ${old} from HDMI and connect the new Amity in its place, using the same HDMI cables. Then add it.`));
+  if(full())about.append(node('strong',null,'The same Amity'),node('small',null,`If you factory reset ${old}, leave it connected and add it again. ${noNewAmity()}`));
+  else about.append(node('strong',null,'A new Amity'),node('small',null,`Unplug ${old} from HDMI and connect the new Amity in its place, using the same HDMI cables. Then add it. If you factory reset ${old}, leave it connected and add it again.`));
   label.append(fresh,about);second.append(label);choices.append(first,second);
   for(const type of ['focus','change'])select.addEventListener(type,()=>{existing.checked=true;fresh.checked=false;update();});
   const go=button('Replace',()=>existing.checked?review(board,select.value):addReplacement(board)),cancel=button('Cancel',()=>d.close()),actions=node('div','actions');
@@ -447,7 +456,8 @@ window.amityInterface=(()=>{
  }
  function addReplacement(board){
   const old=boardName(board);
-  add({note:`Unplug ${old} from HDMI and connect the new Amity in its place, using the same HDMI cables.`,added:id=>review(board,id)});
+  const note=full()?`Factory reset ${old}, leave it connected and add it again. ${noNewAmity()}`:`Unplug ${old} from HDMI and connect the new Amity in its place, using the same HDMI cables. If you factory reset ${old}, leave it connected and add it again.`;
+  add({replacing:board,note,added:id=>review(board,id)});
  }
  // Check where the replacement sees the failed Amity's equipment, then replace
  // it. Equipment is matched by name; the HDMI connection mappings the firmware

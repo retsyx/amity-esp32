@@ -129,9 +129,10 @@ esp_err_t admission_response(httpd_req_t* req){
     cJSON_AddStringToObject(result.get(),"phase",state.phase.c_str());cJSON_AddStringToObject(result.get(),"error",state.error.c_str());
     if(state.candidate_id)cJSON_AddStringToObject(result.get(),"candidate_id",state.candidate_id.str().c_str());else cJSON_AddNullToObject(result.get(),"candidate_id");
     auto* candidates=cJSON_AddArrayToObject(result.get(),"candidates");
-    for(const auto& candidate:state.candidates){auto* item=cJSON_CreateObject();cJSON_AddItemToArray(candidates,item);cJSON_AddStringToObject(item,"token",candidate.token.c_str());cJSON_AddStringToObject(item,"label",candidate.label.c_str());}
+    for(const auto& candidate:state.candidates){auto* item=cJSON_CreateObject();cJSON_AddItemToArray(candidates,item);cJSON_AddStringToObject(item,"token",candidate.token.c_str());cJSON_AddStringToObject(item,"label",candidate.label.c_str());cJSON_AddBoolToObject(item,"previous",candidate.previous);}
     return send(req,result.get());
 }
+std::string roster_full(){return "Up to "+std::to_string(amity::consortium::maximum_roster_peers+1)+" Amity devices are supported. Remove one before adding another.";}
 std::optional<std::string> device_settings_target(const std::string& path){
     const std::string prefix="/api/devices/",suffix="/settings";
     if(path.size()!=prefix.size()+32+suffix.size()||path.compare(0,prefix.size(),prefix)||path.compare(path.size()-suffix.size(),suffix.size(),suffix))return {};
@@ -142,7 +143,7 @@ std::optional<std::string> device_settings_target(const std::string& path){
 std::optional<std::vector<std::string>> request_fields(const std::string& path){
     std::vector<std::string> allowed{"request_id"};
     if(path=="/api/replacements/apply")allowed.insert(allowed.end(),{"expected_config_revision","expected_presentation_revision","expected_membership_revision","expected_target_boot_id","previous_octopus_id","replacement_octopus_id","old_hardware_isolated","ports","equipment"});
-    else if(path=="/api/membership/scan"){}
+    else if(path=="/api/membership/scan")allowed.push_back("previous_octopus_id");
     else if(path=="/api/membership/cancel")allowed.push_back("scan_id");
     else if(path=="/api/membership/add")allowed.insert(allowed.end(),{"scan_id","candidate_token","name"});
     else if(path=="/api/membership/remove")allowed.insert(allowed.end(),{"octopus_id","confirm","expected_membership_revision","expected_target_boot_id","expected_config_revision","expected_presentation_revision","affected_activity_ids"});
@@ -433,8 +434,14 @@ bool admin_request(httpd_req_t* req,const std::string& path,esp_err_t& result){
         finish();return true;
     }
     if(path=="/api/membership/scan"){
-        const auto e=amity::consortium::runtime_scan_admission(*m::MessageId::parse(id));
-        if(e==ESP_ERR_INVALID_SIZE){result=error(req,"capacity_reached","Up to "+std::to_string(amity::consortium::maximum_roster_peers+1)+" Amity devices are supported. Remove one before adding another.","409 Conflict");return true;}
+        m::OctopusId previous;
+        if(cJSON_GetObjectItemCaseSensitive(root.get(),"previous_octopus_id")){
+            const auto replaced=m::OctopusId::parse(string(root.get(),"previous_octopus_id"));
+            if(!replaced){result=error(req,"invalid_scan","Refresh the device list and choose the Amity to replace.");return true;}
+            previous=*replaced;
+        }
+        const auto e=amity::consortium::runtime_scan_admission(*m::MessageId::parse(id),previous);
+        if(e==ESP_ERR_INVALID_SIZE){result=error(req,"capacity_reached",roster_full(),"409 Conflict");return true;}
         const auto unfinished=e==ESP_OK?std::string{}:amity::consortium::runtime_unfinished_addition();
         if(!unfinished.empty()){result=error(req,"addition_unfinished",unfinished,"409 Conflict",true);return true;}
         if(e!=ESP_OK){result=error(req,"scan_unavailable","The search could not start. Close this window and try again.","409 Conflict",true);return true;}
@@ -457,7 +464,12 @@ bool admin_request(httpd_req_t* req,const std::string& path,esp_err_t& result){
         if(!admission_selection(root.get(),selection,message)){result=error(req,"invalid_addition",message);return true;}
         if(state.scan_id!=selection.scan_id){result=error(req,"stale_scan","The search changed. Close this window and try again.","409 Conflict");return true;}
         if(selection.name==device_settings::hostname()){result=error(req,"name_in_use","That name belongs to this Amity. Choose another name.","409 Conflict");return true;}
-        for(const auto& peer:amity::consortium::runtime_peers())if((peer.enrolled||peer.provisional)&&peer.hostname==selection.name){result=error(req,"name_in_use","That name is already used by an added Amity. Choose another name.","409 Conflict");return true;}
+        const auto peers=amity::consortium::runtime_peers();
+        const auto candidate=std::find_if(state.candidates.begin(),state.candidates.end(),[&](const auto& item){return item.token==selection.candidate_token;});
+        // An Amity that is added again keeps its own name.
+        const bool again=candidate!=state.candidates.end()&&candidate->previous;
+        if(!again&&candidate!=state.candidates.end()&&peers.size()>=amity::consortium::maximum_roster_peers){result=error(req,"capacity_reached",roster_full(),"409 Conflict");return true;}
+        for(const auto& peer:peers)if((peer.enrolled||peer.provisional)&&peer.hostname==selection.name&&!(again&&peer.id==state.previous_id)){result=error(req,"name_in_use","That name is already used by an added Amity. Choose another name.","409 Conflict");return true;}
         const auto e=amity::consortium::runtime_add_octopus(selection.scan_id,selection.candidate_token,selection.name);
         if(e!=ESP_OK){result=error(req,"enrollment_unavailable","Adding this Amity could not start. Check the selected device and its setup window, then try again.","409 Conflict",true);return true;}
         operation.scan_id=selection.scan_id;operation.name=selection.name;operation.status="admitted";finish();return true;

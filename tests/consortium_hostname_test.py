@@ -88,6 +88,7 @@ int main(){
  assert(effects==std::vector<std::string>({"persist_hostname","membership","retire","seal_admission"}));
  Json prepared;JsonError detail;assert(parse_json(response,prepared,detail)&&prepared.get("hostname")->string=="living-room");
  assert(bootstrap_request(prepare(),response)==ESP_OK&&group.join_hostname=="living-room");
+ assert(bootstrap_request("{\"phase\":\"identify\"}",response)==ESP_ERR_INVALID_STATE); // Another Add cannot start before it finished this one or was reset.
  reset();network.set_hostname={};assert(bootstrap_request(prepare(),response)==ESP_ERR_NOT_SUPPORTED&&!saves&&group.role==Group::unclaimed);
  reset();network.set_hostname=[](const std::string&){return ESP_FAIL;};assert(bootstrap_request(prepare(),response)==ESP_FAIL&&!saves&&group.role==Group::unclaimed);
  reset();network.set_hostname=[](const std::string&){return ESP_OK;};assert(bootstrap_request(prepare(),response)==ESP_ERR_INVALID_STATE&&!saves);

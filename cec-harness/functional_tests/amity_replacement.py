@@ -156,3 +156,46 @@ def test_amity_replacement_same_equipment():
             for activity in (own, playback, other, numeric):
                 _exercise(main, keyboard, activity, new, local, source=activity in (playback, other))
             review.assert_retained()
+
+
+def test_amity_replacement_same_amity():
+    """A factory reset Amity takes its own place again and keeps its name, equipment and activities."""
+    main, member = DUT("amity-dut"), DUT("amity-dut-2")
+    local = _equipment(main, 0, "Local")
+    remote = _equipment(member, 1, "Same")
+    components = (*local, *remote)
+
+    with TestBed(main, member, *components, members=(member,)):
+        with ExitStack() as resources:
+            keyboard = resources.enter_context(main.pair_ble_keyboard())
+            added = resources.enter_context(main.add_amity(member, name="amity-listed"))
+            added.assert_connected()
+            scan = main.scan_hdmi()
+            scan.assert_contains_only(*components)
+            for component in components:
+                scan.assert_on(component, component.endpoint)
+            keeper = resources.enter_context(main.create_activity(
+                "Replacement local", display=local[0], audio=local[1], source=local[2]))
+            playback = resources.enter_context(main.create_activity(
+                "Replacement playback", display=remote[0], audio=remote[1], source=remote[2],
+                switch_device=remote[1], switch_input=4))
+            _exercise(main, keyboard, playback, remote, local)
+
+            added.factory_reset()
+            # The main works on alone with its own equipment.
+            started = keeper.start()
+            for component in local:
+                component.wait_for_power(PowerState.ON, since=started)
+            local[1].wait_for_input(local[2], since=started)
+            keeper.assert_active()
+            stopped = keeper.standby()
+            for component in local:
+                component.wait_for_power(PowerState.STANDBY, since=stopped, command="standby")
+            added.replace_with_itself()
+
+            scan = main.scan_hdmi()
+            scan.assert_contains_only(*components)
+            # The member has restarted, and its equipment was found again.
+            playback.scan = scan
+            _exercise(main, keyboard, keeper, local, remote)
+            _exercise(main, keyboard, playback, remote, local)

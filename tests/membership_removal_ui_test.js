@@ -80,10 +80,10 @@ function fixture(options={}){
    system.membership.peers=system.membership.peers.filter(row=>row.octopus_id!==member);system.named_devices=system.named_devices.filter(row=>row.octopus_id!==member);
    return {stage:'applied'};
   }
-  if(path==='membership/scan'){Object.assign(admission,{scan_id:data.request_id,phase:'found',candidates:[{token:'candidate',label:'Amity 3333'}]});return {operation_id:data.request_id,stage:'complete'};}
+  if(path==='membership/scan'){Object.assign(admission,{scan_id:data.request_id,phase:'found',candidates:options.nearby||[{token:'candidate',label:'Amity 333333',previous:false}]});return {operation_id:data.request_id,stage:'complete'};}
   if(path==='membership/admission')return structuredClone(admission);
   if(path==='membership/cancel'){admission.phase='cancelled';return {stage:'complete'};}
-  if(path==='membership/add'){Object.assign(admission,{phase:'connecting',candidate_id:other});join();return {operation_id:'add-'+data.request_id,stage:'admitted'};}
+  if(path==='membership/add'){const same=options.nearby?.find(row=>row.token===data.candidate_token)?.previous;Object.assign(admission,{phase:'connecting',candidate_id:same?member:other});if(!same)join();return {operation_id:'add-'+data.request_id,stage:'admitted'};}
   if(path==='activity-editor/status')return {discovery_generation:generation,discovering:false};
   if(path==='activity-editor/discover'){generation++;system.observations=[observed()];return {stage:'complete'};}
   if(path.startsWith('operations/'))return {operation_id:path.slice('operations/'.length),stage:'complete',message:'',reset:'scheduled'};
@@ -133,6 +133,42 @@ function fixture(options={}){
  walk(joining.dialog()).find(node=>node.tag==='input'&&node.parent?._text==='Name').value='amity-replacement';await joining.click(joining.button('Add'));
  assert.deepEqual(joining.messages.at(-1),['Amity added.']);assert.equal(heading(joining.dialog()),'Replace amity-member');
  assert.match(joining.dialog().textContent,/Replacement: amity-replacement/);assert.match(joining.dialog().textContent,/DisplayAdapter 1 · DisplayFound/);
+ // Replace says which Amity it is for. That same Amity can be found after a factory reset: it
+ // keeps its name, equipment and activities, so there is nothing to type and nothing to review.
+ assert.deepEqual(joining.posts.map(([path,data])=>[path,data.previous_octopus_id]),[['membership/scan',joining.member],['membership/add',undefined]]);
+ const mine={token:'mine',label:'Amity 222222',previous:true},fresh={token:'candidate',label:'Amity 333333',previous:false};
+ for(const nearby of [[mine],[fresh,mine]]){
+  const again=fixture({nearby});await again.open();await again.click(again.button('Cancel'));const before=structuredClone(again.configuration);
+  await again.click(again.button('Replace',again.management.children[1]));
+  assert.match(again.dialog().textContent,/If you factory reset amity-member, leave it connected and add it again\.Hold the Reset button on the Amity you are adding for 3 seconds\./);
+  const name=walk(again.dialog()).find(node=>node.tag==='label'&&node._text==='Name'),select=walk(again.dialog()).find(node=>node.tag==='select');
+  if(nearby.length>1){
+   assert.deepEqual(select.children.map(option=>option.textContent),['Choose an Amity','Amity 333333','amity-member (Amity 222222)']);
+   select.value='candidate';await select.dispatch('change');await again.tick();assert.equal(name.hidden,false);assert.match(again.dialog().textContent,/then give it a name/);
+   select.value='mine';await select.dispatch('change');await again.tick();
+  }else assert.match(again.dialog().textContent,/amity-member \(Amity 222222\)/);
+  assert.equal(name.hidden,true);assert.match(again.dialog().textContent,/This is amity-member\. It keeps its name, equipment and activities\./);
+  await again.click(again.button('Add'));
+  const added=again.posts.at(-1);assert.equal(added[0],'membership/add');assert.deepEqual([added[1].candidate_token,added[1].name],['mine','amity-member']);
+  await again.tick();assert.equal(again.dialog(),undefined);assert.deepEqual(again.messages.at(-1),['amity-member was added again. Its equipment and activities are unchanged. If you had set adapter addresses for it, enter them again in its settings.']);
+  assert.deepEqual(again.configuration,before);assert.deepEqual(again.errors,[]);
+ }
+ // A full system has no room for a new Amity, so Replace does not ask to connect one.
+ for(const replacement of [false,true]){
+  const crowded=fixture({replacement,nearby:[mine]});crowded.system.capabilities={supported_octopuses:replacement?3:2};
+  await crowded.open();await crowded.click(crowded.button('Cancel'));await crowded.click(crowded.button('Replace',crowded.management.children[1]));
+  if(replacement){
+   assert.match(crowded.dialog().textContent,/The same AmityIf you factory reset amity-member, leave it connected and add it again\. Up to 3 Amity devices are supported, so a new one cannot be added\./);
+   const same=walk(crowded.dialog()).filter(node=>node.type==='radio')[1];assert.equal(same.attributes['aria-label'],'The same Amity');
+   walk(crowded.dialog()).filter(node=>node.type==='radio')[0].checked=false;same.checked=true;await same.dispatch('change');await crowded.click(crowded.button('Add'));
+  }
+  assert.match(crowded.dialog().textContent,/^Add AmityFactory reset amity-member, leave it connected and add it again\. Up to [23] Amity devices are supported, so a new one cannot be added\./);
+  assert.doesNotMatch(crowded.dialog().textContent,/Unplug/);
+ }
+ // Without a saved name it needs one.
+ const nameless=fixture({nearby:[mine]});nameless.system.named_devices=[];await nameless.open();await nameless.click(nameless.button('Cancel'));await nameless.click(nameless.button('Replace',nameless.management.children[1]));
+ const unnamed=walk(nameless.dialog()).find(node=>node.tag==='label'&&node._text==='Name');assert.equal(unnamed.hidden,false);assert.match(nameless.dialog().textContent,/This is the same Amity\. It keeps its equipment and activities\./);
+ unnamed.children.find(node=>node.tag==='input').value='bedroom';await nameless.click(nameless.button('Add'));assert.equal(nameless.posts.at(-1)[1].name,'bedroom');
  // An added Amity is offered first; the button says what happens next, and Back returns to the choice.
  const chosen=fixture({replacement:true});await chosen.open();await chosen.click(chosen.button('Cancel'));await chosen.click(chosen.button('Replace',chosen.management.children[1]));
  const radios=walk(chosen.dialog()).filter(node=>node.type==='radio');

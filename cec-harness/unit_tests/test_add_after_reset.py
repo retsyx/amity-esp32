@@ -14,7 +14,8 @@ from unit_tests.test_membership import Fixture
 from unit_tests.virtual_time import use_virtual_time
 
 GENERIC = "Adding this Amity was interrupted. Check its setup window, firmware and connection, then try again."
-EXPLAINED = "This Amity is already added as amity-listed. Remove it from the Amity devices list, then add it again."
+EXPLAINED = ("This Amity is already added as amity-listed. "
+             "To connect it again, choose Replace for amity-listed in the Amity devices list.")
 
 
 class Board(Fixture):
@@ -24,6 +25,7 @@ class Board(Fixture):
         super().__init__()
         self.clock, self.reason, self.lost_after, self.boot_seconds = clock, reason, lost_after, boot_seconds
         self.found, self.names, self.refusals, self.ready_at = found, [], 0, 0
+        self.replacing, self.refuse_itself, self.lose_equipment = None, False, False
         self.reset_mode = "offline"
         press = self.candidate.press_fw_reset
 
@@ -51,6 +53,21 @@ class Board(Fixture):
             peer.update(boot_id=None, ready=False, management_ready=False)
 
     def request(self, path, data=None, **kwargs):
+        if path == "/api/membership/scan":
+            self.replacing = data.get("previous_octopus_id")
+            for candidate in self.candidates:
+                candidate["previous"] = self.replacing == self.candidate.identity.device_id
+        if path == "/api/membership/add" and self.replacing and not self.refuse_itself:
+            self.calls.append((path, dict(data)))
+            self.names.append(data["name"])
+            self.member().update(boot_id="8" * 32, hostname=data["name"], ready=True, management_ready=True)
+            self.member_boot = self.settings_boot = "8" * 32
+            self.reset_mode = "scheduled"
+            if self.lose_equipment:
+                self.config["octopuses"].pop()
+            self.bump()
+            self.admission.update(phase="complete", candidate_id=self.candidate.identity.device_id)
+            return self.operation(data["request_id"], "admitted")
         if path == "/api/membership/add":
             self.names.append(data["name"])
             if self.member() is not None:
@@ -89,7 +106,7 @@ class AddAfterResetTests(unittest.TestCase):
 
     def test_scenario_fails_on_a_reason_that_does_not_lead_to_the_old_entry(self):
         board = Board(self.clock, reason=GENERIC)
-        with self.assertRaisesRegex(AssertionError, "amity-listed has to be removed first: 'Adding this Amity was interrupted"):
+        with self.assertRaisesRegex(AssertionError, "Replace connects amity-listed again: 'Adding this Amity was interrupted"):
             self.run_scenario(board)
         # Cleanup still removed the entry and reset the board.
         self.assertIsNone(board.member())
@@ -118,6 +135,31 @@ class AddAfterResetTests(unittest.TestCase):
         board.foreign_scan = True
         with self.assertRaisesRegex(MembershipConflict, "search changed"):
             member.add_again("amity-again")
+
+    def test_a_reset_member_takes_its_own_place_again(self):
+        def reset(**changes):
+            board = Board(self.clock)
+            vars(board).update(changes)
+            member = board.added(name="amity-listed").create()
+            member.factory_reset()
+            board.clock.sleep(10)
+            return board, member
+
+        board, member = reset()
+        member.replace_with_itself()
+        self.assertEqual(board.posts("scan")[-1]["previous_octopus_id"], board.candidate.identity.device_id)
+        self.assertEqual((board.names, board.refusals, board.posts("remove")), (["amity-listed"] * 2, 0, []))
+        member.assert_connected()
+        member.close()
+        # It is connected, so removing it resets the board without another hold.
+        self.assertEqual(([data["expected_target_boot_id"] for data in board.posts("remove")], board.presses),
+                         (["8" * 32], [3.5, 10.5, 3.5]))
+        board, member = reset(refuse_itself=True)
+        with self.assertRaisesRegex(AssertionError, "did not accept its own Amity again: 'This Amity is already added"):
+            member.replace_with_itself()
+        board, member = reset(lose_equipment=True)
+        with self.assertRaisesRegex(AssertionError, "changed \\['octopuses'\\]"):
+            member.replace_with_itself()
 
     def test_factory_reset_waits_until_the_main_has_lost_the_member(self):
         board = Board(self.clock, lost_after=19)
