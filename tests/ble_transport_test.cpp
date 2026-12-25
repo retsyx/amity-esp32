@@ -120,7 +120,11 @@ std::vector<ble_addr_t> privacy_removals, bond_removals, accept_list;
 unsigned recursive_depth, positive_keys, key_releases, disconnects;
 // Key and disconnect callbacks: the link index with the key, or 0xffff for a disconnect.
 std::vector<std::tuple<uint8_t, uint16_t, bool>> events;
-struct Conn { uint16_t handle; int device; ble_gap_event_fn *callback; void *token; ble_gap_conn_desc descriptor; };
+struct Conn {
+    uint16_t handle; int device; ble_gap_event_fn *callback; void *token; ble_gap_conn_desc descriptor;
+    uint16_t mtu = 23; // A notification carries at most three bytes less.
+    bool mtu_asked = false;
+};
 std::vector<Conn> conns;
 ble_gap_event_fn *scan_callback;
 void *scan_token;
@@ -134,6 +138,21 @@ constexpr uint8_t report_map[] = {
     0x19, 0x04, 0x29, 0x0b, 0x15, 0x00, 0x25, 0x01,
     0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xc0
 };
+// A second HID service with one bit for each of 224 keys: a report of 28 bytes.
+constexpr uint8_t long_report_map[] = {
+    0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x05, 0x07,
+    0x19, 0x00, 0x29, 0xdf, 0x15, 0x00, 0x25, 0x01,
+    0x75, 0x01, 0x95, 0xe0, 0x81, 0x02, 0xc0
+};
+bool long_reports;
+// The remotes raise the MTU themselves, as soon as they connect.
+bool remotes_raise_mtu;
+// How they answer a request for a larger MTU, and how often the main made one.
+// A key can be pressed while an answer is awaited.
+enum class MtuAnswer { Granted, Refused, None } mtu_answer = MtuAnswer::Granted;
+unsigned mtu_requests;
+bool key_during_mtu_request;
+std::vector<uint16_t> subscribed_mtus; // The MTU at each subscription.
 
 bool same(const ble_addr_t &a, const ble_addr_t &b) { return (a.type & 1) == (b.type & 1) && !memcmp(a.val, b.val, 6); }
 int device_of(const ble_addr_t &address) {
@@ -288,6 +307,8 @@ void complete_connect(int status, const Connect &attempt, uint16_t handle, int d
         entry.descriptor.peer_id_addr = devices[device].address;
         entry.descriptor.peer_id_addr.type &= 1;
         entry.descriptor.sec_state.bonded = true;
+        if (remotes_raise_mtu) entry.mtu = 247;
+        entry.mtu_asked = remotes_raise_mtu;
         conns.push_back(entry);
         if (remotes_ask_first) encryption = {now + encryption_us, !devices[device].host_bond, true};
     }
@@ -333,7 +354,8 @@ void lose_unreported_link(int reason, int device = 0) {
 void notify(uint16_t attribute, std::initializer_list<uint8_t> bytes, int device = 0) {
     const Conn *entry = conn_of(device);
     assert(entry);
-    const std::vector<uint8_t> data(bytes);
+    std::vector<uint8_t> data(bytes);
+    data.resize(std::min<size_t>(data.size(), entry->mtu - 3u));
     os_mbuf mbuf{data.data(), uint16_t(data.size())};
     ble_gap_event event{};
     event.type = BLE_GAP_EVENT_NOTIFY_RX;
@@ -821,6 +843,10 @@ int ble_store_iterate(int type, ble_store_iterator_fn *callback, void *cookie) {
     return 0;
 }
 int ble_att_set_preferred_mtu(uint16_t) { return 0; }
+uint16_t ble_att_mtu(uint16_t handle) {
+    const auto *entry = fake::conn(handle);
+    return entry ? entry->mtu : 0;
+}
 int ble_gattc_disc_all_svcs(uint16_t handle, ble_gatt_disc_svc_fn *callback, void *token) {
     const auto *entry = fake::conn(handle);
     if (!entry) return BLE_HS_ENOTCONN;
@@ -828,9 +854,11 @@ int ble_gattc_disc_all_svcs(uint16_t handle, ble_gatt_disc_svc_fn *callback, voi
     if (fake::disconnect_during_discovery) { fake::disconnect(BLE_HS_HCI_ERR(BLE_ERR_REM_USER_CONN_TERM), entry->device); return 0; }
     if (fake::discovery_error) return fake::discovery_error;
     const ble_gatt_error success{}, done{BLE_HS_EDONE, 0};
-    const ble_gatt_svc service{1, 10, fake::uuid(0x1812)}, gatt{11, 14, fake::uuid(0x1801)};
+    const ble_gatt_svc service{1, 10, fake::uuid(0x1812)}, gatt{11, 14, fake::uuid(0x1801)},
+        long_service{21, 30, fake::uuid(0x1812)};
     callback(handle, &success, &service, token);
     if (fake::database_hash) callback(handle, &success, &gatt, token);
+    if (fake::long_reports) callback(handle, &success, &long_service, token);
     callback(handle, &done, nullptr, token); return 0;
 }
 int ble_gattc_disc_all_chrs(uint16_t handle, uint16_t start, uint16_t end, ble_gatt_chr_fn *callback, void *token) {
@@ -842,18 +870,18 @@ int ble_gattc_disc_all_chrs(uint16_t handle, uint16_t start, uint16_t end, ble_g
         callback(handle, &success, &hash, token);
         callback(handle, &done, nullptr, token); return 0;
     }
-    assert(start == 1 && end == 10);
-    const ble_gatt_chr map{2, 3, BLE_GATT_CHR_PROP_READ, fake::uuid(0x2a4b)};
-    const ble_gatt_chr report{4, 5, BLE_GATT_CHR_PROP_NOTIFY, fake::uuid(0x2a4d)};
+    assert((start == 1 || (start == 21 && fake::long_reports)) && end == start + 9);
+    const ble_gatt_chr map{uint16_t(start + 1), uint16_t(start + 2), BLE_GATT_CHR_PROP_READ, fake::uuid(0x2a4b)};
+    const ble_gatt_chr report{uint16_t(start + 3), uint16_t(start + 4), BLE_GATT_CHR_PROP_NOTIFY, fake::uuid(0x2a4d)};
     callback(handle, &success, &map, token);
     callback(handle, &success, &report, token);
     callback(handle, &done, nullptr, token); return 0;
 }
 int ble_gattc_disc_all_dscs(uint16_t handle, uint16_t start, uint16_t end, ble_gatt_dsc_fn *callback, void *token) {
     if (!fake::conn(handle)) return BLE_HS_ENOTCONN;
-    assert(start == 5 && end == 10);
+    assert((start == 5 || (start == 25 && fake::long_reports)) && end == start + 5);
     const ble_gatt_error success{}, done{BLE_HS_EDONE, 0};
-    const ble_gatt_dsc ccc{6, fake::uuid(0x2902)}, reference{7, fake::uuid(0x2908)};
+    const ble_gatt_dsc ccc{uint16_t(start + 1), fake::uuid(0x2902)}, reference{uint16_t(start + 2), fake::uuid(0x2908)};
     callback(handle, &success, start, &ccc, token);
     callback(handle, &success, start, &reference, token);
     callback(handle, &done, start, nullptr, token); return 0;
@@ -862,9 +890,11 @@ int ble_gattc_read_long(uint16_t handle, uint16_t attr_handle, uint16_t, ble_gat
     const auto *entry = fake::conn(handle);
     if (!entry) return BLE_HS_ENOTCONN;
     constexpr uint8_t reference[] = {0, 1};
-    assert(attr_handle == 3 || attr_handle == 7 || (attr_handle == 13 && fake::database_hash));
-    os_mbuf mbuf{attr_handle == 3 ? fake::report_map : reference,
-                 uint16_t(attr_handle == 3 ? sizeof(fake::report_map) : sizeof(reference))};
+    assert(attr_handle == 3 || attr_handle == 7 || (attr_handle == 13 && fake::database_hash) ||
+           ((attr_handle == 23 || attr_handle == 27) && fake::long_reports));
+    os_mbuf mbuf{reference, sizeof(reference)};
+    if (attr_handle == 3) mbuf = {fake::report_map, sizeof(fake::report_map)};
+    if (attr_handle == 23) mbuf = {fake::long_report_map, sizeof(fake::long_report_map)};
     if (attr_handle == 13) {
         ++fake::hash_reads;
         if (fake::disconnect_on_hash_read) {
@@ -881,15 +911,26 @@ int ble_gattc_read_long(uint16_t handle, uint16_t attr_handle, uint16_t, ble_gat
 }
 int ble_gattc_write_flat(uint16_t handle, uint16_t attr, const void *value, uint16_t length,
                         ble_gatt_attr_fn *callback, void *token) {
-    if (!fake::conn(handle)) return BLE_HS_ENOTCONN;
-    assert(attr == 6 && length == 2 && static_cast<const uint8_t *>(value)[0] == 1);
+    const auto *entry = fake::conn(handle);
+    if (!entry) return BLE_HS_ENOTCONN;
+    assert((attr == 6 || (attr == 26 && fake::long_reports)) && length == 2 && static_cast<const uint8_t *>(value)[0] == 1);
     ++fake::ccc_writes;
+    fake::subscribed_mtus.push_back(entry->mtu);
     const ble_gatt_error success{};
     callback(handle, &success, nullptr, token); return 0;
 }
 int ble_gattc_write_no_rsp_flat(uint16_t, uint16_t, const void *, uint16_t) { return 0; }
 int ble_gattc_exchange_mtu(uint16_t handle, ble_gatt_mtu_fn *callback, void *token) {
-    const ble_gatt_error success{}; callback(handle, &success, 527, token); return 0;
+    auto *entry = fake::conn(handle);
+    if (!entry) return BLE_HS_ENOTCONN;
+    ++fake::mtu_requests;
+    if (std::exchange(entry->mtu_asked, true)) return BLE_HS_EALREADY; // Once per link.
+    if (fake::key_during_mtu_request) fake::notify(5, {0x01}, entry->device);
+    if (fake::mtu_answer == fake::MtuAnswer::None) return 0;
+    const bool granted = fake::mtu_answer == fake::MtuAnswer::Granted;
+    if (granted) entry->mtu = 247;
+    const ble_gatt_error result{uint16_t(granted ? 0 : BLE_HS_ATT_ERR(6)), 0};
+    callback(handle, &result, granted ? 247 : 0, token); return 0;
 }
 } // extern "C"
 
@@ -904,7 +945,7 @@ int main(int argc, char **argv) {
         scenario.rfind("pairing-remote-asks-first", 0) == 0 || scenario.rfind("pairing-key-refused", 0) == 0 ||
         scenario == "pairing-stale-result-late" || scenario == "pairing-failure-late-keys" || scenario == "pairing-mid-turn" ||
         scenario == "pairing-while-paused" || scenario == "unsaved-bond-alone" ||
-        scenario == "earlier-firmware-bond";
+        scenario == "earlier-firmware-bond" || scenario == "short-reports" || scenario.rfind("long-reports", 0) == 0;
     const bool two = scenario == "two-remotes" || scenario == "unpair-one-keeps-other" ||
         scenario == "unpair-first-order" || scenario == "unpair-beside-sleeping" || scenario == "pairing-full" ||
         scenario.rfind("unpair-during-setup", 0) == 0 ||
@@ -1461,6 +1502,88 @@ int main(int argc, char **argv) {
         assert(fake::remote().connected);
         fake::notify(5, {0x01}); // Still held after reconnecting: a new press.
         assert(fake::positive_keys == 2 && fake::key_releases == 0);
+    } else if (scenario == "short-reports" || scenario.rfind("long-reports", 0) == 0) {
+        // Only a keyboard with a report that does not fit is asked for a larger
+        // MTU, before Amity subscribes to that report: when it is paired and when
+        // it comes back with its saved layout.
+        const bool raised = scenario == "long-reports-raised";
+        fake::long_reports = scenario != "short-reports";
+        fake::remotes_raise_mtu = raised;
+        const unsigned reports = fake::long_reports ? 2 : 1, asked = fake::long_reports && !raised;
+        const uint16_t mtu = fake::long_reports ? 247 : 23;
+        const auto press = [] {
+            fake::notify(5, {0x01});
+            fake::notify(5, {0x00});
+            if (!fake::long_reports) return;
+            fake::notify(25, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0});
+            fake::notify(25, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+        };
+        fake::database_hash = fake::immediate_connect = true;
+        fake::record_keys();
+        open_peer(fake::peer);
+        press();
+        assert(fake::remote().connected && fake::mtu_requests == asked);
+        assert(fake::positive_keys == reports && fake::key_releases == reports);
+        assert(fake::subscribed_mtus.size() == reports && fake::subscribed_mtus.back() == mtu);
+        fake::disconnect();
+        fake::run_steps(1);
+        fake::complete_connect();
+        fake::run_steps(1);
+        press();
+        assert(fake::remote().connected && fake::discovery_calls == 1 && fake::mtu_requests == 2 * asked);
+        assert(fake::positive_keys == 2 * reports && fake::key_releases == 2 * reports && fake::warnings.empty());
+        assert(fake::subscribed_mtus.size() == 2 * reports && fake::subscribed_mtus[reports] == mtu);
+    } else if (scenario == "mtu-refused") {
+        // The keyboard keeps its link and its short reports. The first long one
+        // of each link is logged.
+        fake::mtu_answer = fake::MtuAnswer::Refused;
+        fake::long_reports = fake::database_hash = true;
+        fake::record_keys();
+        for (unsigned link = 1; link <= 3; ++link) {
+            fake::run_steps(1);
+            fake::complete_connect();
+            fake::run_steps(1);
+            fake::notify(5, {0x01});
+            fake::notify(5, {0x00});
+            assert(fake::warnings.size() == link - 1);
+            for (unsigned report = 0; report < 5; ++report)
+                fake::notify(25, {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
+            assert(fake::remote().connected && fake::mtu_requests == link && fake::positive_keys == link);
+            assert(fake::warnings.size() == link && fake::warnings.back().find("20 bytes") != std::string::npos);
+            assert(fake::warnings.back().find("28") != std::string::npos);
+            fake::disconnect();
+        }
+        assert(fake::discovery_calls == 1 && fake::terminations.empty());
+    } else if (scenario == "mtu-unanswered") {
+        // The returning keyboard's short reports work before any answer, and
+        // without one.
+        fake::long_reports = fake::database_hash = true;
+        fake::record_keys();
+        fake::run_steps(1);
+        fake::complete_connect();
+        fake::run_steps(1);
+        fake::disconnect();
+        fake::run_steps(1);
+        fake::mtu_answer = fake::MtuAnswer::None;
+        fake::key_during_mtu_request = true;
+        auto returned = fake::now;
+        fake::complete_connect();
+        fake::run_steps(1);
+        assert(fake::mtu_requests == 2 && fake::positive_keys == 1 && fake::now <= returned + 10000000);
+        fake::notify(5, {0x00});
+        assert(fake::remote().connected && fake::key_releases == 1);
+        assert(fake::ccc_writes == 4 && fake::terminations.empty() && fake::warnings.empty() && fake::layouts_saved == 1);
+        // So do those of a keyboard that is discovered again.
+        fake::disconnect();
+        fake::run_steps(1);
+        fake::key_during_mtu_request = false;
+        fake::hash[0] ^= 0xff;
+        returned = fake::now;
+        fake::complete_connect();
+        fake::run_steps(1);
+        assert(fake::mtu_requests == 3 && fake::now <= returned + 10000000);
+        fake::notify(5, {0x01});
+        assert(fake::remote().connected && fake::discovery_calls == 2 && fake::positive_keys == 2);
     } else if (scenario == "changed-layout") {
         fake::database_hash = true;
         fake::run_steps(1);

@@ -183,6 +183,7 @@ int ble_store_util_delete_peer(const ble_addr_t *);
 int ble_store_read_peer_sec(const struct ble_store_key_sec *, struct ble_store_value_sec *);
 int ble_store_iterate(int, ble_store_iterator_fn *, void *);
 int ble_att_set_preferred_mtu(uint16_t);
+uint16_t ble_att_mtu(uint16_t);
 int ble_gattc_disc_all_svcs(uint16_t, ble_gatt_disc_svc_fn *, void *);
 int ble_gattc_disc_all_chrs(uint16_t, uint16_t, uint16_t, ble_gatt_chr_fn *, void *);
 int ble_gattc_disc_all_dscs(uint16_t, uint16_t, uint16_t, ble_gatt_dsc_fn *, void *);

@@ -33,7 +33,7 @@ KCONFIG.update(SM_LVL=0, SM_SC_ONLY=0, EATT_CHAN_NUM=0, L2CAP_COC_MAX_NUM=0, WHI
 # Nothing here may reach these.
 UNUSED = '''
 ble_att_set_preferred_mtu ble_gap_conn_active ble_gap_connect ble_gap_disc
-ble_gap_disc_cancel ble_gap_wl_set ble_gattc_disc_all_chrs
+ble_gap_disc_cancel ble_gap_wl_set ble_att_mtu ble_gattc_disc_all_chrs
 ble_gattc_disc_all_dscs ble_gattc_disc_all_svcs ble_gattc_exchange_mtu ble_gattc_read_long ble_gattc_write_flat
 ble_gattc_write_no_rsp_flat ble_hs_adv_parse_fields ble_hs_id_copy_addr ble_uuid_u16
 ble_gap_passkey_event ble_gap_repeat_pairing_event ble_hs_conn_exists ble_hs_hci_cmd_tx ble_hs_hci_util_rand

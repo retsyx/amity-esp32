@@ -148,6 +148,17 @@ void HidKeyboard::dispatch(const std::vector<uint32_t> &before, const std::vecto
     for (auto key : after) if (!contains(before, key)) callback_(key >> 16, key & 0xffff, true, context_);
 }
 
+size_t HidKeyboard::report_size(uint8_t map, uint8_t id) const {
+    for (const auto &report : reports_) if (report.map == map && report.id == id) return (report.bits + 7U) / 8;
+    return 0;
+}
+
+size_t HidKeyboard::longest_report() const {
+    size_t longest = 0;
+    for (const auto &report : reports_) longest = std::max<size_t>(longest, (report.bits + 7U) / 8);
+    return longest;
+}
+
 bool HidKeyboard::input(uint8_t map, uint8_t id, const uint8_t *data, size_t length) {
     auto report = std::find_if(reports_.begin(), reports_.end(), [&](const Report &r) { return r.map == map && r.id == id; });
     if (report == reports_.end() || !data || length < (report->bits + 7U) / 8) return false;

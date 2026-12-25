@@ -116,6 +116,7 @@ struct Link {
     bool encrypted = false, ready = false;
     bool forgetting = false;  // Its remote is being unpaired; its input is ignored.
     bool disconnect_reported = false;
+    bool short_report_logged = false;
     ble_addr_t peer{};        // A saved remote's identity.
     Profile profile;
     // Link timing and signal strength for the link up/down log lines and status.
@@ -899,6 +900,12 @@ int on_gap_event(ble_gap_event *event, void *arg) {
         }
         for (const auto &report : link.profile.input_reports) if (report.handle == event->notify_rx.attr_handle) {
             uint8_t data[512];
+            const size_t size = link.profile.keyboard.report_size(report.map, report.id);
+            if (length < size && !link.short_report_logged) {
+                link.short_report_logged = true;
+                ESP_LOGW(kTag, "%s sent %u bytes of a report of %u; such reports are ignored", describe(index).c_str(),
+                         static_cast<unsigned>(length), static_cast<unsigned>(size));
+            }
             if (!os_mbuf_copydata(event->notify_rx.om, 0, length, data))
                 link.profile.keyboard.input(report.map, report.id, data, length);
             break;
@@ -921,6 +928,24 @@ int on_gap_event(ble_gap_event *event, void *arg) {
 }
 
 // Discovery and link setup run on the worker, one GATT procedure at a time.
+
+// Python negotiates 527 bytes for Siri remotes. This uses the existing shared
+// host; mbuf chains carry reports larger than an ACL fragment.
+int exchange_mtu(uint16_t handle) {
+    int err = ble_att_set_preferred_mtu(527);
+    if (err) return err;
+    void *token = begin_procedure(Procedure::Gatt, handle);
+    err = wait_procedure(ble_gattc_exchange_mtu(handle, on_mtu, token));
+    return err == BLE_HS_EALREADY ? 0 : err;
+}
+
+// A report that does not fit the link's MTU arrives cut off. Only a keyboard
+// with such a report is asked for a larger MTU: NimBLE ends the link of a remote
+// that does not answer within 30 s. One that refuses keeps its short reports.
+void fit_reports(uint16_t handle, size_t longest) {
+    if (longest + 3 > ble_att_mtu(handle)) exchange_mtu(handle);
+}
+
 int discover_hid(uint16_t handle, const std::vector<ble_gatt_svc> &found_services, bool siri, Profile &profile,
                  ble::GattLayout &layout) {
     void *token;
@@ -945,6 +970,7 @@ int discover_hid(uint16_t handle, const std::vector<ble_gatt_svc> &found_service
             if ((err = read_attribute(handle, map->val_handle))) return err;
             if (!profile.keyboard.add_map(map_index, read_value.data(), read_value.size())) return BLE_HS_ENOTSUP;
             layout.maps.push_back(read_value);
+            fit_reports(handle, profile.keyboard.longest_report()); // Before its reports are subscribed to.
         }
         for (size_t c = 0; c < chars.size(); ++c) {
             const auto &chr = chars[c];
@@ -1020,16 +1046,6 @@ int discover_hid(uint16_t handle, const std::vector<ble_gatt_svc> &found_service
     return siri || !profile.input_reports.empty() ? 0 : BLE_HS_ENOENT;
 }
 
-// Python negotiates 527 bytes for these models. This uses the existing
-// shared host; mbuf chains carry reports larger than an ACL fragment.
-int exchange_siri_mtu(uint16_t handle) {
-    int err = ble_att_set_preferred_mtu(527);
-    if (err) return err;
-    void *token = begin_procedure(Procedure::Gatt, handle);
-    err = wait_procedure(ble_gattc_exchange_mtu(handle, on_mtu, token));
-    return err == BLE_HS_EALREADY ? 0 : err;
-}
-
 // Apple's firmware-specific report setup, repeated on every connection.
 int start_siri_reports(uint16_t handle, const ble::SiriProfile &siri) {
     int err;
@@ -1102,7 +1118,7 @@ int discover_remote(uint16_t handle, ble::SiriGeneration advertised, Profile &pr
     if (advertised_siri && !supported_siri) return BLE_HS_ENOTSUP;
     if (supported_siri) {
         if (!have_firmware) return BLE_HS_EBADDATA;
-        if ((err = exchange_siri_mtu(handle))) return err;
+        if ((err = exchange_mtu(handle))) return err;
         profile.siri_profile = ble::siri_profile(firmware);
         profile.siri = true;
         snprintf(profile.name, sizeof(profile.name), "Siri Remote, Gen %u", product == 0x0314 ? 2 : 3);
@@ -1158,7 +1174,7 @@ bool restore_remote(uint16_t handle, const ble_addr_t &identity, Profile &profil
     profile.siri = layout.siri;
     if (!layout.siri) return true;
     profile.siri_profile = ble::siri_profile(layout.siri_firmware);
-    int err = exchange_siri_mtu(handle);
+    int err = exchange_mtu(handle);
     if (!err) err = start_siri_reports(handle, profile.siri_profile);
     if (err && att_error(err)) erase_layout(identity);
     return !err;
@@ -1168,6 +1184,12 @@ bool restore_remote(uint16_t handle, const ble_addr_t &identity, Profile &profil
 // Paired remotes keep their subscriptions, so input can arrive before this ends.
 int complete_restore(int index, uint32_t serial, uint16_t handle, const ble::GattLayout &layout) {
     int err;
+    size_t longest = 0;
+    {
+        Guard lock;
+        if (const Link *link = live(index, serial)) longest = link->profile.keyboard.longest_report();
+    }
+    fit_reports(handle, longest);
     if (layout.protocol_mode) {
         const uint8_t mode = 1;
         err = layout.protocol_mode_without_response

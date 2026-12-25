@@ -227,7 +227,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             unsaved-bond unsaved-bond-alone unsaved-bond-advertising saved-bonds-at-start
             stop-pairing-storing-keys stop-pairing-storing-keys-matter stop-pairing-saved storing-keys-beside-sleeping
             stop-pairing-search stop-pairing-connect stop-pairing-security stop-pairing-closing-reasons saved-layout disconnect-held-key
-            changed-layout lost-layout-validation layout-without-hash two-remotes unpair-one-keeps-other
+            changed-layout lost-layout-validation layout-without-hash short-reports long-reports long-reports-raised
+            mtu-refused mtu-unanswered two-remotes unpair-one-keeps-other
             unpair-beside-sleeping unpair-first-order pairing-full pairing-while-connected
             pairing-resumes-background restart-order earlier-firmware-bond remote-backoff unpair-while-searching reconnect-setup-loss
             reconnect-remote-asks-first reconnect-encryption-fails reconnect-encryption-stuck

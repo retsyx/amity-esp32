@@ -22,6 +22,9 @@ public:
         : callback_(callback), context_(context) {}
     bool add_map(uint8_t map_index, const uint8_t *descriptor, size_t length);
     bool input(uint8_t map_index, uint8_t report_id, const uint8_t *data, size_t length);
+    // The bytes that input() needs for this report; zero if no map has it.
+    size_t report_size(uint8_t map_index, uint8_t report_id) const;
+    size_t longest_report() const;
     // Forget every map and held key without reporting releases. The link owner
     // cancels held input when it loses the remote.
     void clear() { reports_.clear(); }
