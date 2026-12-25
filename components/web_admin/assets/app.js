@@ -601,7 +601,7 @@ async function poll(){
  }
 }
 async function enter(){
- state={};standbyFrom=null;configurationUnreadable=false;
+ state={};standbyFrom=null;configurationUnreadable=false;$('hostnameLink').hidden=true;
  try{config=await readActivities();}
  catch(error){
   if(error.code!=='configuration_unavailable')throw error;
@@ -896,29 +896,35 @@ function hostnameReady(health,flow){
  return !!health&&health.device_id===flow.deviceId&&health.hostname===flow.hostname&&
   health.boot_id===flow.bootId&&health.ready===true;
 }
-async function probeHostnameReconnect(flow){
- if(hostnameReconnect!==flow)return;
- if(Date.now()-flow.startedAt>=120000){
-  message('Still reconnecting. Check Amity’s power and Wi-Fi, or open the new address below if your browser requires certificate approval.');
- }
+// Whether the renamed Amity is ready at this address.
+async function hostnameAnswers(origin,flow){
  const abort=new AbortController();flow.abort=abort;
  flow.timeout=setTimeout(()=>abort.abort(),2000);
  try{
   // This is public health only: never send the old origin's login token or
   // cookies to another hostname, or accept an opaque/redirected response.
-  const response=await fetch(flow.origin+'/api/ready',{mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:abort.signal});
-  if(response.ok&&response.type!=='opaque'){
-   const health=await response.json();
-   if(hostnameReconnect===flow&&hostnameReady(health,flow)){
-    stopHostnameReconnect();message('Amity is ready. Opening its new address…');location.replace(flow.origin);return;
-   }
-  }
+  const response=await fetch(origin+'/api/ready',{mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:abort.signal});
+  if(!response.ok||response.type==='opaque')return false;
+  const health=await response.json();return hostnameReconnect===flow&&hostnameReady(health,flow);
  }catch{
   // Browsers report DNS, offline, CORS and certificate failures alike. Keep
   // checking and leave the new address available for certificate approval.
+  return false;
  }finally{
   clearTimeout(flow.timeout);flow.timeout=null;
   if(flow.abort===abort)flow.abort=null;
+ }
+}
+async function probeHostnameReconnect(flow){
+ if(hostnameReconnect!==flow)return;
+ if(Date.now()-flow.startedAt>=120000){
+  message('Still reconnecting. Check Amity’s power and Wi-Fi, or open the new address below if your browser requires certificate approval.'+(flow.inUse?' You can also reload this page.':''));
+ }
+ if(await hostnameAnswers(flow.origin,flow)){
+  stopHostnameReconnect();message('Amity is ready. Opening its new address…');location.replace(flow.origin);return;
+ }
+ if(flow.inUse&&hostnameReconnect===flow&&await hostnameAnswers(flow.inUse,flow)){
+  stopHostnameReconnect();$('login').hidden=false;message('Amity is ready. Log in at this address, or open the new one below.');return;
  }
  if(hostnameReconnect===flow)flow.timer=setTimeout(()=>{flow.timer=null;probeHostnameReconnect(flow);},2000);
 }
@@ -927,7 +933,10 @@ function startHostnameReconnect({hostname,bootId,deviceId}){
  if(typeof hostname!=='string'||!/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(hostname)||
     typeof bootId!=='string'||!bootId||typeof deviceId!=='string'||!deviceId)
   throw Error('Could not read Amity’s reconnect details. Open its new address to reconnect.');
- const flow={origin:`https://${hostname}.local`,hostname,bootId,deviceId,startedAt:Date.now(),timer:null,timeout:null,abort:null};
+ // Some computers cannot find .local names. The page then goes on at the
+ // address it was opened by, except the old .local name, which goes away.
+ const inUse=location.hostname.endsWith('.local')?null:location.origin;
+ const flow={origin:`https://${hostname}.local`,inUse,hostname,bootId,deviceId,startedAt:Date.now(),timer:null,timeout:null,abort:null};
  hostnameReconnect=flow;renderHostname(hostname);showLogin();$('login').hidden=true;
  const link=$('hostnameLink');link.href=flow.origin;link.textContent=`Open ${hostname}.local`;link.hidden=false;
  message(`Reconnecting to ${hostname}.local… If your browser requires certificate approval, open the link below.`);

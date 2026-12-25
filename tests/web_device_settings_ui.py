@@ -25,7 +25,7 @@ OUTPUT.mkdir(parents=True,exist_ok=True)
 MAIN,MEMBER=(f'{n:032x}' for n in (1,2))
 BOOT,REMOTE_BOOT,RENAMED_BOOT='a'*32,'b'*32,'c'*32
 fixture=dict(hostname='amity-dut',boot_id=BOOT,hostname_probes=0,hostname_ready=False,early_navigation=False,determined=None,calls=[],gets=[],fail=False,
-             settings_fail=False,settings_outcome='applied',settings_http500=False,hostname_fail=False,hostname_http500=False,hostname_after_adapter=None,remote_status='ready',named=True,operations={},next_id=100)
+             address_ready=False,settings_fail=False,settings_outcome='applied',settings_http500=False,hostname_fail=False,hostname_http500=False,hostname_after_adapter=None,remote_status='ready',named=True,operations={},next_id=100)
 editor=dict(version=1,activities=[],device_choices=[],expected_config_revision='1',expected_presentation_revision='1')
 configuration=dict(version=4,controller_octopus_id=MAIN,config_revision='1',presentation_revision='1',activities=[],
                    octopuses=[dict(octopus_id=MAIN,supported_tentacles=4),dict(octopus_id=MEMBER,supported_tentacles=4)])
@@ -46,7 +46,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers();self.wfile.write(data)
     def do_GET(self):
         fixture['gets'].append(self.path)
-        if self.path=='/api/ready':return self.reply(dict(device_id=MAIN,boot_id=fixture['boot_id'],hostname=fixture['hostname'],ready=True),headers={'Access-Control-Allow-Origin':'*','Cache-Control':'no-store'})
+        if self.path=='/api/ready':return self.reply(dict(device_id=MAIN,boot_id=fixture['boot_id'],hostname=fixture['hostname'],ready=fixture['address_ready']),headers={'Access-Control-Allow-Origin':'*','Cache-Control':'no-store'})
         status=dict(version='0.1.73',hostname=fixture['hostname'],front_physical_address='1.0.0.0',determined_front_physical_address=fixture['determined'],
                     hardware='Amity',ready=True,current_activity=-1,front_address=4,back_address=0,devices=[],device_choices=[],expected_boot_id=fixture['boot_id'],expected_state_revision='1')
         system=dict(octopus_id=MAIN,hostname=fixture['hostname'],named_devices=[dict(octopus_id=MAIN,hostname=fixture['hostname'])],
@@ -158,7 +158,15 @@ def main():
             assert settings[MAIN]['settings_revision']=='1' and settings[MAIN]['hostname_revision']=='2'
             assert not any(path=='/api/hostname' for path,_ in fixture['calls'])
             passed('main rename uses device settings without restart, waits for unchanged-boot identity/readiness and opens the new origin without sending old credentials')
-            enter();expect(page.locator('#frontPhysicalAddress')).to_have_count(0);expect(page.locator('#changeFrontPhysicalAddress')).to_have_count(0)
+            # A computer that cannot find .local names goes on at the address it uses.
+            enter();address=page.url;page.route('https://den.local/**',lambda route:route.abort('namenotresolved'));fixture['address_ready']=True
+            d=open_settings(0);d.get_by_role('textbox',name='Hostname',exact=True).fill('den');d.get_by_role('button',name='Save',exact=True).click()
+            expect(page.locator('#login')).to_be_visible();expect(page.locator('#message')).to_contain_text('Log in at this address');expect(page.locator('h1')).to_have_text('den')
+            expect(page.locator('#hostnameLink')).to_have_attribute('href','https://den.local');expect(page.locator('#hostnameLink')).to_be_visible();assert page.url==address
+            page.locator('#password').fill('test');page.locator('#password').press('Enter');expect(page.locator('#admin')).to_be_visible();expect(page.locator('#hostnameLink')).to_be_hidden();expect(page.locator('#message')).to_be_empty()
+            passed('main rename goes on at the address in use when the new name cannot be found')
+            fixture['hostname']=settings[MAIN]['hostname']='living-room';settings[MAIN]['hostname_revision']='2'
+            page.reload();expect(page.locator('#admin')).to_be_visible();page.locator('[data-tab=advanced]').click();expect(page.locator('#frontPhysicalAddress')).to_have_count(0);expect(page.locator('#changeFrontPhysicalAddress')).to_have_count(0)
             expect(page.locator('#diagnostics')).to_contain_text('Firmware 0.1.73');expect(page.locator('#diagnostics')).to_contain_text('Remote Not paired')
             expect(page.locator('#advanced')).not_to_contain_text('Front physical address');passed('global address control moved out of Advanced; firmware and remote diagnostics retained')
             before=deepcopy(fixture['calls']);d=open_settings(0);expect(d.locator('h3')).to_have_text('living-room settings')

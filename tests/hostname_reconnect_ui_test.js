@@ -23,14 +23,14 @@ class Element {
  reset(){this.value='';}
 }
 const flush=async()=>{for(let n=0;n<10;n++)await new Promise(resolve=>setImmediate(resolve));};
-function makeFixture({scenarios=[],holdOldStatus=false}={}){
+function makeFixture({scenarios=[],holdOldStatus=false,page='https://amity-dut.local',inUse=()=>({error:'browser'})}={}){
  const elements=new Map(),windowListeners={},storage=new Map(),calls=[],navigation=[],heldBodies=[],heldStatus=[];
  const get=id=>{if(!elements.has(id)){const element=new Element('div');element.id=id;elements.set(id,element);}return elements.get(id);};
  const document={getElementById:get,querySelectorAll:()=>[],querySelector:()=>null,createElement:tag=>new Element(tag),createElementNS:(_ns,tag)=>new Element(tag),addEventListener(){},activeElement:null,title:''};
  let now=0,nextTimer=0,probeActive=0,maxProbeActive=0,aborts=0,adapterCloses=0;
  const timers=new Map();
  const timer=(callback,delay,repeat=false)=>{const id=++nextTimer;timers.set(id,{callback,at:now+delay,delay,repeat});return id;};
- const location={origin:'https://amity-dut.local',href:'https://amity-dut.local/',replace:url=>navigation.push(url),reload:()=>navigation.push('reload')};
+ const location={origin:page,hostname:new URL(page).hostname,href:page+'/',replace:url=>navigation.push(url),reload:()=>navigation.push('reload')};
  const ready=(extra={})=>({device_id:DEVICE,boot_id:OLD_BOOT,hostname:'living-room',ready:true,...extra});
  const response=(value,status=200)=>new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}});
  const fetch=async(url,options={})=>{
@@ -40,7 +40,7 @@ function makeFixture({scenarios=[],holdOldStatus=false}={}){
   if(String(url).startsWith('https://')&&String(url).endsWith('/api/ready')){
    probeActive++;maxProbeActive=Math.max(maxProbeActive,probeActive);let done=false;const finish=()=>{if(!done){done=true;probeActive--;}};
    options.signal?.addEventListener('abort',()=>{aborts++;finish();});
-   const action=scenarios.shift()??{error:'browser'};
+   const action=url===page+'/api/ready'?inUse():scenarios.shift()??{error:'browser'};
    if(action.error){finish();throw new TypeError('Failed to fetch');} // DNS/TLS/CORS are intentionally indistinguishable.
    if(action.timeout)return new Promise((_resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('The operation was aborted.','AbortError'))));
    if(action.opaque){finish();return {ok:true,type:'opaque',json:async()=>{throw Error('An opaque response must never be read');}};}
@@ -83,5 +83,26 @@ function makeFixture({scenarios=[],holdOldStatus=false}={}){
  const cancelled=makeFixture({scenarios:[{timeout:true}]});await cancelled.initialize();await cancelled.submit();assert.equal(cancelled.probes().length,1);await cancelled.hide();assert.equal(cancelled.aborts,1);assert.equal(cancelled.timeouts().length,0);await cancelled.advance(10000);assert.equal(cancelled.probes().length,1);assert.deepEqual(cancelled.navigation,[]);
  const superseded=makeFixture({scenarios:[{holdBody:true},{}]});await superseded.initialize();await superseded.submit();assert.equal(superseded.heldBodies.length,1);superseded.evaluate("startHostnameReconnect({hostname:'den',bootId:'"+OLD_BOOT+"',deviceId:'"+DEVICE+"'})");await flush();assert.equal(superseded.probes().length,2);assert.deepEqual(superseded.navigation,[]);superseded.heldBodies[0](superseded.ready());await flush();assert.deepEqual(superseded.navigation,[]);superseded.scenarios.push({health:superseded.ready({hostname:'den'})});await superseded.advance(2000);assert.equal(superseded.navigation.length,1);assert.equal(new URL(superseded.navigation[0]).origin,'https://den.local');
  for(const status of [200,401]){const stale=makeFixture({holdOldStatus:true});await stale.initialize();const old=stale.evaluate('refresh()');await flush();assert.equal(stale.heldStatus.length,1);await stale.submit();stale.heldStatus[0](new Response(JSON.stringify(status===200?{hostname:'amity-dut',expected_boot_id:OLD_BOOT,current_activity:-1,devices:[]}:{}),{status,headers:{'Content-Type':'application/json'}}));try{await old;}catch(error){assert.equal(status,401);assert.equal(error.silent,true);}await flush();assert.equal(stale.get('deviceName').textContent,'living-room');assert.match(stale.get('message').textContent,/Reconnecting/);assert.equal(stale.get('login').hidden,true);await stale.hide();}
+ // A computer that opened the page by another address may not find .local
+ // names. That address still reaches Amity, so the page goes on there. The old
+ // .local name goes away with the rename and is never tried.
+ for(const page of ['https://192.168.1.20','https://amity-dut','https://[fd00::20]']){
+  let answers=[{error:'browser'},{health:{device_id:DEVICE,boot_id:OLD_BOOT,hostname:'amity-dut',ready:true}},{health:{device_id:'9'.repeat(32),boot_id:OLD_BOOT,hostname:'living-room',ready:true}},{}];
+  const other=makeFixture({page,inUse:()=>answers.shift()});await other.initialize();await other.submit();
+  assert.deepEqual(other.probes().map(call=>call.url),['https://living-room.local/api/ready',page+'/api/ready']);
+  for(let round=1;round<4;round++){assert.equal(other.get('login').hidden,true,'Only this Amity under its new name may ask for the password');await other.advance(2000);}
+  assert.equal(other.get('login').hidden,false);assert.equal(other.get('admin').hidden,true);assert.deepEqual(other.navigation,[]);assert.equal(other.maxProbeActive,1);
+  assert.match(other.get('message').textContent,/this address/);assert.equal(other.get('hostnameLink').hidden,false);assert.equal(other.get('hostnameLink').href,'https://living-room.local');
+  assert.equal(other.timeouts().length,0);const count=other.probes().length;await other.advance(10000);assert.equal(other.probes().length,count);
+  for(const {options} of other.probes()){assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');assert.equal(new Headers(options.headers).has('Authorization'),false);}
+  other.evaluate("window.amityInterface.project=value=>value;enter().catch(()=>{})");assert.equal(other.get('hostnameLink').hidden,true,'The link ends with the next session');
+ }
+ const both=makeFixture({page:'https://192.168.1.20',scenarios:[{}],inUse:()=>({})});await both.initialize();await both.submit();
+ assert.deepEqual(both.navigation,['https://living-room.local'],'The new name is opened where it can be found');assert.equal(both.get('login').hidden,true);
+ const waiting=makeFixture({page:'https://192.168.1.20'});await waiting.initialize();await waiting.submit();await waiting.advance(130000);
+ assert.match(waiting.get('message').textContent,/reload this page/);assert.doesNotMatch(blocked.get('message').textContent,/reload/,'The old .local name does not work after the rename');
+ const left=makeFixture({page:'https://192.168.1.20',scenarios:[{timeout:true}],inUse:()=>({})});await left.initialize();await left.submit();await left.hide();await left.advance(10000);
+ assert.equal(left.probes().length,1);assert.equal(left.get('login').hidden,true);
+
  console.log('PASS shipped hostname reconnect UI: live rename/session cleanup, DNS and timeout retry, unchanged boot and exact identity/readiness, safe cross-origin fetch, continuous TLS/CORS fallback, cancellation/supersession and stale old-session replies');
 })().catch(error=>{console.error(error);process.exitCode=1;});
