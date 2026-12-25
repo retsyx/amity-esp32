@@ -308,6 +308,9 @@ static void incoming_pairing() {
     CHECK(!pairing_request(1));
     ble_hs_cfg.sm_sec_lvl=MYNEWT_VAL(BLE_SM_LVL);
 }
+static bool only_saved_key() {
+    return key_of(saved)==0xa1&&records(BLE_STORE_OBJ_TYPE_OUR_SEC)==1&&records(BLE_STORE_OBJ_TYPE_PEER_SEC)==1;
+}
 static void full_store() {
     // With the handler that Matter sets, one more key or subscription removes the saved remote's key.
     CHECK(ble_hs_cfg.store_status_cb==ble_store_util_status_rr);
@@ -327,13 +330,24 @@ static void full_store() {
     const ble_addr_t added=address(9);
     pairs_with_component(nullptr,added,9);
     CHECK(!key_of(added)&&key_of(saved)==0xa1&&key_of(address(2))==2&&records(BLE_STORE_OBJ_TYPE_OUR_SEC)==4);
-    // Pair makes room first, with the oldest key that no saved remote needs.
-    CHECK(!retry_bond_cleanup()&&key_of(saved)==0xa1&&!key_of(address(2))&&key_of(address(3))==3);
-    CHECK(records(BLE_STORE_OBJ_TYPE_OUR_SEC)==3&&records(BLE_STORE_OBJ_TYPE_PEER_SEC)==3);
-    CHECK(!retry_bond_cleanup()&&records(BLE_STORE_OBJ_TYPE_PEER_SEC)==3);
+    // Pair makes room first. Only the saved remote needs its key.
+    CHECK(!retry_bond_cleanup()&&only_saved_key());
+    CHECK(!retry_bond_cleanup()&&only_saved_key());
     pairs_with_component(nullptr,added,9);
     CHECK(key_of(added)==9&&key_of(saved)==0xa1&&address_kept());
-    CHECK(!remove_peer(added)&&!key_of(added)&&!address_kept());
+    // The new remote is saved under the identity of its link, whose type says
+    // that it was resolved from a private address. Its stored key is still its own.
+    Remote paired_remote;
+    paired_remote.address=added;paired_remote.address.type=BLE_ADDR_RANDOM_ID;
+    remotes.push_back(paired_remote);
+    CHECK(!retry_bond_cleanup()&&key_of(added)==9&&key_of(saved)==0xa1);
+    remotes.pop_back();
+    CHECK(!retry_bond_cleanup()&&only_saved_key()&&!address_kept());
+    for(const uint8_t i:{3,4}) {
+        ble_store_value value{};
+        value.sec.peer_addr=address(i);value.sec.ltk_present=1;memset(value.sec.ltk,i,sizeof value.sec.ltk);
+        CHECK(!store_write(BLE_STORE_OBJ_TYPE_OUR_SEC,&value)&&!store_write(BLE_STORE_OBJ_TYPE_PEER_SEC,&value));
+    }
 }
 static bool three_keys() {return records(BLE_STORE_OBJ_TYPE_OUR_SEC)==3&&records(BLE_STORE_OBJ_TYPE_PEER_SEC)==3;}
 static void claimed_identity() {
@@ -360,9 +374,11 @@ static void claimed_identity() {
 }
 // NimBLE takes any identity that a device sends. These two are not an address of a device.
 static void invalid_identity() {
-    Remote second;
-    second.address=address(3);
-    remotes.push_back(second);
+    for(const uint8_t i:{3,4}) {
+        Remote other;
+        other.address=address(i);
+        remotes.push_back(other);
+    }
     const auto unchanged=[] {return key_of(saved)==0xa2&&key_of(address(3))==3&&key_of(address(4))==4&&three_keys();};
     CHECK(unchanged());
     // To NimBLE's store, an all-zero address is the first peer, or every peer.
@@ -378,7 +394,7 @@ static void invalid_identity() {
         CHECK(!retry_bond_cleanup());
     }
     CHECK(unchanged());
-    remotes.pop_back();
+    remotes.resize(1);
 }
 static int matter_syncs;
 static void host_restart() {

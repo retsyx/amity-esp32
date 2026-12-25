@@ -180,6 +180,9 @@ bool attempt_cleanup_failed;
 // could not be saved. The next Pair retries them before it searches.
 std::vector<ble_addr_t> stale_bonds;
 bool remotes_unsaved, retry_cleanup;
+// The store can hold a bond that no saved remote needs. The worker looks once
+// the radio is idle; until then it does not listen for remotes.
+bool bonds_unchecked;
 // The controller refused Unpair its part of a bond while Matter setup or Add
 // Amity advertised. The worker retries it once neither does.
 bool revocation_refused;
@@ -502,18 +505,14 @@ int add_peer(int, ble_store_value *value, void *peers) {
     return 0;
 }
 
-// Caller holds the remote mutex, with no GAP procedure running. Keeps a place
-// in NimBLE's key store free for the remote about to be paired. Only paired
-// remotes need their keys, so any other key can go.
-int make_key_room() {
+// Caller holds the remote mutex. Only saved remotes need their keys. Any other
+// key would take a place in NimBLE's small store for good.
+int find_stale_bonds() {
     for (const int type : {BLE_STORE_OBJ_TYPE_OUR_SEC, BLE_STORE_OBJ_TYPE_PEER_SEC}) {
         std::vector<ble_addr_t> peers;
-        int err = ble_store_iterate(type, add_peer, &peers);
-        if (!err && peers.size() >= MYNEWT_VAL(BLE_STORE_MAX_BONDS)) {
-            const auto unused = std::find_if(peers.begin(), peers.end(), [](const ble_addr_t &peer) { return !find_remote(peer); });
-            if (unused != peers.end()) err = remove_peer(*unused);
-        }
+        const int err = ble_store_iterate(type, add_peer, &peers);
         if (err) return err;
+        for (const auto &peer : peers) if (!find_remote(peer)) add_stale_bond(peer);
     }
     return 0;
 }
@@ -847,6 +846,8 @@ int on_gap_event(ble_gap_event *event, void *arg) {
         Link &link = links[index];
         if (!key_refused(index)) log_link_down(describe(index), reason, &link);
         if (link.setup) {
+            // Keys that arrived after the worker cleaned up are stored by now.
+            bonds_unchecked = true;
             setup_peer = event->disconnect.conn.peer_id_addr;
             // Preserve a failed pairing's Security Manager error when its
             // cleanup disconnect arrives; it is more useful than "locally terminated".
@@ -1484,14 +1485,13 @@ int on_scan_event(ble_gap_event *event, void *) {
 // changes are illegal while scanning or initiating. A stale bond would make
 // security reuse a key its remote discarded.
 int retry_bond_cleanup() {
-    int err = 0;
+    int err = find_stale_bonds();
     while (!err && !stale_bonds.empty()) {
         // An unpaired remote is listed until its link is down.
         const Remote *remote = find_remote(stale_bonds.back());
         if (!remote || remote->unpair == Unpair::Cleaned) err = remove_peer(stale_bonds.back());
         if (!err) stale_bonds.pop_back();
     }
-    if (!err) err = make_key_room();
     if (!err && remotes_unsaved) {
         err = persist_remotes();
         if (!err) remotes_unsaved = false;
@@ -1585,7 +1585,7 @@ void open_peer(const ble_addr_t &address, int32_t connect_ms = ble::pairing_conn
 // Caller holds the remote mutex. Listening for paired remotes yields the GAP
 // procedure to pairing, Unpair's bond removal, and other setup workflows.
 bool background_allowed() {
-    return state.ready && !radio_paused.load() && !setup_active() && !unpair_waiting();
+    return state.ready && !radio_paused.load() && !setup_active() && !unpair_waiting() && !bonds_unchecked;
 }
 bool sleeping(const Remote &remote) { return remote.unpair == Unpair::None && remote.link < 0; }
 
@@ -1712,8 +1712,10 @@ void clean_up_remotes() {
     remotes.erase(std::remove_if(remotes.begin(), remotes.end(), [](const Remote &remote) {
         return remote.unpair == Unpair::Cleaned && remote.link < 0;
     }), remotes.end());
-    if (revocation_refused && gap_idle && !ble_gap_adv_active())
+    if ((bonds_unchecked || revocation_refused) && gap_idle && !ble_gap_adv_active()) {
+        bonds_unchecked = false;
         revocation_refused = retry_bond_cleanup() == kRevocationRefused;
+    }
 }
 
 void worker(void *) {
