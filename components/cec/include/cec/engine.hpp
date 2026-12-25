@@ -37,7 +37,7 @@ enum class LineErrorReason : uint8_t { None, TickGap, LowLine, BeginRejected };
 struct TxDiagnostic {
     uint64_t at_us = 0, tick_gap_us = 0;
     uint32_t elapsed_us = 0;
-    // -1 is the start bit; -2 means a delay beyond the frame's data slots.
+    // -1 is the start bit; -2 means after the frame's last slot.
     int16_t slot = -1;
     uint16_t within_us = 0;
     LineErrorReason reason = LineErrorReason::None;

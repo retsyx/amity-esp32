@@ -180,13 +180,18 @@ bool Engine::tick(uint64_t now, bool high) {
     const auto data_elapsed = static_cast<uint32_t>(elapsed - 4500);
     const auto slot = static_cast<int>(data_elapsed / 2400);
     const auto within = data_elapsed % 2400;
-    if (slot >= tx_.size * 10) {
+    const auto bit = slot % 10;
+    const auto byte = slot / 10;
+    if (slot != tx_slot_) {
+        // A device may take long to end its acknowledgement. The line only has
+        // to be high again when the next bit begins or the frame is over.
+        if (bit == 0 && byte && !high) { line_error(LineErrorReason::LowLine, now, gap, high); return false; }
+        tx_slot_ = slot; tx_sampled_ = false;
+    }
+    if (byte >= tx_.size) {
         fail(TxResult::Success);
         return ack_drive_;
     }
-    if (slot != tx_slot_) { tx_slot_ = slot; tx_sampled_ = false; }
-    const auto bit = slot % 10;
-    const auto byte = slot / 10;
     const bool one = bit < 8 ? ((tx_.data[byte] >> (7 - bit)) & 1) :
                      bit == 8 ? byte + 1 == tx_.size : true;
     if (within >= 1050 && !tx_sampled_) {
@@ -203,9 +208,9 @@ bool Engine::tick(uint64_t now, bool high) {
             return false;
         }
     }
-    // Every bit must return high by 1.75 ms, including ACK. Detect a stuck
-    // line before proceeding to the next slot.
-    if (within >= 1800 && !high) {
+    // Every other bit must return high by 1.75 ms. Detect a stuck line before
+    // proceeding to the next slot.
+    if (bit != 9 && within >= 1800 && !high) {
         // In the header a line that did go high and fell again is the next bit
         // of a device with a faster clock that started together with this one.
         // It goes on, and this frame was not sent.

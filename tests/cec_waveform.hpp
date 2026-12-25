@@ -67,6 +67,10 @@ public:
     int64_t engine_released = 0, engine_fell = 0, device_fell = 0, device_ended = 0;
     unsigned engine_pulls = 0;
 
+    bool engine_send(const cec::Frame &out, cec::FreeTime free_time = cec::FreeTime::NewFrame) {
+        // The next tick may have taken its time already.
+        return engine.begin(out, static_cast<uint64_t>(std::max<int64_t>(now - clock_age, 0)), free_time);
+    }
     void send(const cec::Frame &out, int64_t at) { out_ = out; tries_ = 0; sent = Sent::No; begin(at); }
     // Pulls the line low whatever the others do.
     void noise(int64_t at, int64_t length) { noise_.push_back({at, at + length}); }
@@ -92,7 +96,8 @@ public:
 
 private:
     struct Pulse { int64_t from, to; };
-    static constexpr int output_delay = 15; // The interrupt reads first, then drives.
+    static constexpr int clock_age = 3;     // The interrupt takes the time, then reads the line
+    static constexpr int output_delay = 15; // and drives it last.
 
     bool any_low() const { return engine_low_ || device_low_ || hold_ || noise_low_; }
     bool high_at(int64_t time) const { return !low_ && time >= released_ + rise; }
@@ -113,8 +118,7 @@ private:
     }
 
     void tick() {
-        // The interrupt takes the time, then reads the line.
-        const bool low = engine.tick(static_cast<uint64_t>(now - random.between(0, 3)), high_at(now));
+        const bool low = engine.tick(static_cast<uint64_t>(now - random.between(0, clock_age)), high_at(now));
         cec::Frame got;
         if (engine.take_received(got)) engine_received.push_back(got);
         const auto result = engine.take_result();
