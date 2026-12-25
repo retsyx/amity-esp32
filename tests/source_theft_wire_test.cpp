@@ -221,6 +221,27 @@ static void switch_ahead_of_an_adapter(){
         require_silence(t,"switch ahead of an adapter");
     }
 }
+// The same switch, but the console is on a second receiver behind adapter B, with
+// the first one's name. If the scan missed the switch's name, the start looks for
+// it on B's Display side only.
+static void switch_shares_its_name(){
+    for(const auto owners:any_owners)for(const bool missed_name:{false,true}){
+        auto wired=theater(false);wired[console_line].devices[0].physical=0x1210;wired[console_line].devices.push_back({"Receiver",5,0x1200,5});
+        wired[receiver_line].device("Receiver").answers_name=!missed_name;
+        Theater t(std::move(wired));add_amities(t,owners);auto &receiver=lines[receiver_line].device("Receiver"),&other=lines[console_line].device("Receiver");
+        t.configure({{"Vinyl","tv","","","receiver",5}},{{"tv",on_a(t,owners,m::Side::front,"TV")},{"receiver",on_b(t,owners,m::Side::front,"Receiver")}});
+        t.boot();if(missed_name)t.run_ms(121000);
+        receiver.answers_name=true;passed.clear();t.select(0);if(missed_name)t.boot();
+        const auto scanned=[](int gpio){return std::any_of(passed.begin(),passed.end(),[&](const Passed& sent){return sent.gpio==gpio&&sent.frame.data[1]==0x83;});};
+        const auto right_one=[&]{return in_place(turntable)&&!other.on&&count(5,{0x44,0x69,0x05})==1&&!count(6,{0x44,0x69,0x05})&&!count(6,{0x44,0x6d});};
+        EXPECT(right_one()&&scanned(5)==missed_name&&!scanned(1)&&!scanned(2)&&!scanned(6),"owners=%d missed_name=%d start",static_cast<int>(owners),missed_name);
+        for(const auto* name:{"Streamer","Console"}){
+            auto& thief=device(name);passed.clear();announce(thief);t.run_ms(2500);
+            EXPECT(right_one()&&!thief.on&&standbys()==1,"owners=%d missed_name=%d thief=%s",static_cast<int>(owners),missed_name,name);
+        }
+        require_silence(t,"switch shares its name");
+    }
+}
 // Two players with the same name, each behind its own adapter on the display.
 // One name on two wires is two devices.
 static void same_name_on_another_wire(){
@@ -869,7 +890,7 @@ static void source_without_an_address(){
 
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"one-theft",one_theft},{"two-thieves",two_thieves},{"adapters-without-ids",adapters_without_ids},
-        {"source-heard-twice",source_heard_twice},{"path-through-two-adapters",path_through_two_adapters},{"display-is-the-switch",display_is_the_switch},{"switch-ahead-of-an-adapter",switch_ahead_of_an_adapter},
+        {"source-heard-twice",source_heard_twice},{"path-through-two-adapters",path_through_two_adapters},{"display-is-the-switch",display_is_the_switch},{"switch-ahead-of-an-adapter",switch_ahead_of_an_adapter},{"switch-shares-its-name",switch_shares_its_name},
         {"same-name-on-another-wire",same_name_on_another_wire},{"display-shows-something-else",display_shows_something_else},
         {"displays-on-one-receiver",displays_on_one_receiver},{"adapter-takes-over-an-address",adapter_takes_over_an_address},{"two-players-on-one-input",two_players_on_one_input},
         {"receiver-announces-itself",receiver_announces_itself},{"switch-box-announces-itself",switch_box_announces_itself},

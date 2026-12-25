@@ -99,7 +99,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES ${hub_includes}
         LIBS amity_model
         SCENARIOS one-theft two-thieves adapters-without-ids source-heard-twice path-through-two-adapters display-is-the-switch
-            switch-ahead-of-an-adapter same-name-on-another-wire display-shows-something-else
+            switch-ahead-of-an-adapter switch-shares-its-name same-name-on-another-wire display-shows-something-else
             displays-on-one-receiver adapter-takes-over-an-address two-players-on-one-input receiver-announces-itself
             receiver-announces-its-power-on receiver-announces-itself-in-a-scan amities-named-like-equipment
             scan-with-such-names request-from-the-last-activity everything-answers-the-switch
