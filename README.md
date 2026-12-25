@@ -12,7 +12,7 @@ This version runs on the Amity ESP32 board. The [original Amity](https://github.
 
 * An [Amity ESP32 board](hw/README.md) and a USB-C power supply.
 * An extra HDMI cable. Amity uses two cables in place of the one connecting your receiver to your TV.
-* A remote control. [Couch Clicker Atomic](https://github.com/retsyx/CouchClickerAtomic), [Couch Clicker Atomic 2](https://github.com/retsyx/CouchClickerAtomic2) or a Gen 2/3/4 Siri Remote.
+* A remote control. [Couch Clicker Atomic](https://github.com/retsyx/CouchClickerAtomic), [Couch Clicker Atomic 2](https://github.com/retsyx/CouchClickerAtomic2) or a generation 2 or 3 Siri Remote.
 * A Matter compatible home automation system.
 
 ## Amity is a flexible HDMI-CEC Controller (Not a Universal Remote)
