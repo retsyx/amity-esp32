@@ -26,7 +26,8 @@ import (
 )
 
 func validPassword(password string) bool {
-	return len(password) > 0 && len(password) <= 128 && utf8.ValidString(password) && !strings.ContainsRune(password, 0)
+	// A browser's password field drops line breaks, so nobody could log in with one.
+	return len(password) > 0 && len(password) <= 128 && utf8.ValidString(password) && !strings.ContainsAny(password, "\x00\r\n")
 }
 func passwordRecord(password string, salt [16]byte) string {
 	// Match the firmware's existing ASCII-hex salt and PBKDF2-HMAC-SHA256 format.
@@ -104,7 +105,7 @@ func preparePassword(explicit string, provided, generate, prompt bool, out io.Wr
 		}
 	}
 	if !validPassword(password) {
-		return "", "", fmt.Errorf("password must contain 1..128 UTF-8 bytes and no NUL")
+		return "", "", fmt.Errorf("password must contain 1..128 UTF-8 bytes, with no NUL and no line break (CR or LF)")
 	}
 	var salt [16]byte
 	if _, err = io.ReadFull(rand.Reader, salt[:]); err != nil {

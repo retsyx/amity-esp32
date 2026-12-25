@@ -40,12 +40,13 @@ func TestInitialPassword(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Fatal("PBKDF2 or v3 record does not match independent Python fixture")
 	}
-	for _, p := range []string{"", strings.Repeat("a", 129), "a\x00b", string([]byte{0xff})} {
+	for _, p := range []string{"", strings.Repeat("a", 129), "a\x00b", string([]byte{0xff}), "hunter22\r", "hunter22\n", "a\r\nb"} {
 		if validPassword(p) {
 			t.Fatal("accepted invalid password")
 		}
 	}
-	for _, p := range []string{"a", "password", strings.Repeat("a", 128), "שלום"} {
+	// A browser's password field keeps every other character, even other separators.
+	for _, p := range []string{"a", "password", strings.Repeat("a", 128), "שלום", " a b ", "a\tb", "a\u0085b", "a\u2028b"} {
 		if !validPassword(p) {
 			t.Fatal("rejected valid password")
 		}
@@ -134,6 +135,26 @@ func TestInitialPassword(t *testing.T) {
 		}
 		if bytes.Contains(record, []byte(password)) || strings.Contains(out.String(), password+"\n") {
 			t.Fatal("plaintext leaked")
+		}
+	}
+}
+
+func TestPasswordWithLineBreakIsRefused(t *testing.T) {
+	m, files := fixture()
+	bundle := writeBundle(t, m, files, true, false)
+	// The first one is what "$(cat file)" leaves of a file with Windows line ends.
+	for _, password := range []string{"hunter22\r", "hunter22\n", "hunter\r\n22"} {
+		dir := filepath.Join(t.TempDir(), "device")
+		var out bytes.Buffer
+		err := run([]string{"--out", dir, "--password", password, bundle}, &out)
+		if err == nil || !strings.Contains(err.Error(), "line break") {
+			t.Fatalf("password %q: got error %v", password, err)
+		}
+		if strings.Contains(err.Error()+out.String(), "hunter") {
+			t.Fatal("refused password was output")
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatal("output directory created for a refused password")
 		}
 	}
 }

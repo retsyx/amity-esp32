@@ -100,7 +100,8 @@ An initial **admin password** is optional. Choose exactly one method:
 ./amity-provision --password 'your chosen password' --out living-room amity-firmware.zip
 ```
 
-Passwords accept 1–128 UTF-8 bytes, excluding NUL. Secure prompting requires an
+Passwords accept 1–128 UTF-8 bytes, excluding NUL and line breaks (CR, LF).
+Secure prompting requires an
 interactive terminal, disables echo and restores terminal settings on cancellation.
 Only a salted PBKDF2-HMAC-SHA256 hash is embedded in the firmware image.
 Only auto-generated passwords appear in the setup-card PNG, pairing text and
