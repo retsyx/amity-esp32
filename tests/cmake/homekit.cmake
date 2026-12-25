@@ -74,7 +74,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES "${T}/hap_http_fakes" "${HAP}/esp_hap_core/src/priv_includes")
     set_target_properties(hap_http_test PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
     add_library(homekit_platform_httpd OBJECT "${HAP}/esp_hap_platform/src/hap_platform_httpd.c")
-    target_include_directories(homekit_platform_httpd PRIVATE "${T}/homekit_platform_fakes" "${HAP}/esp_hap_core/include")
+    target_include_directories(homekit_platform_httpd PRIVATE "${T}/homekit_platform_fakes" "${HAP}/esp_hap_core/include"
+        "${C}/web/include")
     target_compile_options(homekit_platform_httpd PRIVATE -Wno-unused-function)
     target_link_libraries(homekit_platform_httpd PRIVATE strict)
     set_target_properties(homekit_platform_httpd PROPERTIES C_STANDARD 11 C_EXTENSIONS OFF)
@@ -86,7 +87,7 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         amity_test(homekit_platform_test_${encryption} PTHREAD
             SOURCES "${HAP}/esp_hap_platform/src/hap_platform_keystore.cpp" "${T}/homekit_platform_test.cpp"
                 $<TARGET_OBJECTS:homekit_platform_httpd>
-            INCLUDES "${T}/homekit_platform_fakes" "${HAP}/esp_hap_platform/include"
+            INCLUDES "${T}/homekit_platform_fakes" "${HAP}/esp_hap_platform/include" "${C}/web/include"
             DEFINES ${defines})
     endforeach()
     amity_python_tests(
@@ -122,32 +123,31 @@ elseif(AMITY_TEST_TIER STREQUAL sdk)
         VERBATIM)
     set(homekit_http "${homekit_idf}/components/esp_http_server")
     set(homekit_connections_includes "${T}/homekit_connections_fakes" "${T}/homekit_fakes" "${T}/core_fakes"
-        "${T}" "${homekit_http}/include" "${homekit_idf}/components/http_parser"
+        "${T}" "${homekit_http}/include" "${homekit_http}/src" "${homekit_http}/src/util"
+        "${homekit_http}/src/port/esp32" "${homekit_idf}/components/http_parser" "${C}/web" "${C}/web/include"
         "${HAP}/esp_hap_core/src/priv_includes" "${HAP}/esp_hap_core/include" "${HAP}/esp_hap_platform/include"
         "${ROOT}/managed_components/espressif__libsodium/libsodium/src/libsodium/include")
+    amity_guarded_httpd(homekit homekit_httpd INCLUDES ${homekit_connections_includes} DEFINES ${homekit_limits})
     add_library(homekit_connections_sdk OBJECT
-        "${homekit_http}/src/httpd_main.c" "${homekit_http}/src/httpd_parse.c" "${homekit_http}/src/httpd_sess.c"
-        "${homekit_http}/src/httpd_txrx.c" "${homekit_http}/src/httpd_uri.c" "${homekit_http}/src/util/ctrl_sock.c"
-        "${homekit_idf}/components/http_parser/http_parser.c"
         "${HAP}/esp_hap_platform/src/hap_platform_httpd.c" "${HAP}/esp_hap_core/src/amity_hap.c"
         "${HAP}/esp_hap_core/src/esp_hap_controllers.c" "${HAP}/esp_hap_core/src/esp_hap_network_io.c"
         "${HAP}/esp_hap_core/src/esp_hap_pair_common.c" "${HAP}/esp_hap_core/src/esp_hap_pair_verify.c"
         "${HAP}/esp_hap_core/src/esp_hap_pairings.c" "${HAP}/esp_hap_core/src/byte_convert.c"
         "${homekit_ip_services}")
-    target_include_directories(homekit_connections_sdk PRIVATE ${homekit_connections_includes}
-        "${homekit_http}/src" "${homekit_http}/src/util" "${homekit_http}/src/port/esp32")
+    target_include_directories(homekit_connections_sdk PRIVATE ${homekit_connections_includes})
     target_compile_definitions(homekit_connections_sdk PRIVATE ${homekit_limits})
     # The SDK's formats and comparisons assume the target's 32-bit types.
     target_compile_options(homekit_connections_sdk PRIVATE -Wno-format -Wno-pointer-bool-conversion)
     target_link_libraries(homekit_connections_sdk PRIVATE sanitized)
     amity_test(homekit_connections_test PTHREAD
-        SOURCES "${T}/homekit_connections_test.cpp"
+        SOURCES "${T}/homekit_connections_test.cpp" "${C}/web/stall.cpp"
         INCLUDES ${homekit_connections_includes}
-        LIBS homekit_connections_sdk core_fakes
+        LIBS homekit_connections_sdk ${homekit_httpd} core_fakes
         DEFINES ${homekit_limits}
         REGISTRY
         SCENARIOS idle-strangers oldest-stranger place-of-older pipelined-stranger quietest-controller
-            home-removed controller-removed closed-requests queue-full place-reused unread-response)
+            home-removed controller-removed closed-requests queue-full place-reused unread-response
+            slow-heads slow-controller)
 
     amity_python_tests(
         homekit_crypto_test.py

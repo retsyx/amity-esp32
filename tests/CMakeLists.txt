@@ -173,6 +173,48 @@ function(amity_host_compile name)
     target_link_libraries(${name} PRIVATE strict)
 endfunction()
 
+# amity_guarded_httpd(<prefix> <libraries> INCLUDES ... [DEFINES ...])
+# The pinned SDK's whole HTTP server, calling the functions components/web/
+# stall.cpp wraps. The linker's --wrap only reaches calls that cross source
+# files, and macOS has none, so each SDK file is compiled with the wrapped
+# functions renamed: __real_ in the file that defines them, __wrap_ in the
+# others. Sets <libraries> to its object libraries, for a test to link.
+function(amity_guarded_httpd prefix libraries)
+    cmake_parse_arguments(PARSE_ARGV 2 A "" "" "INCLUDES;DEFINES")
+    amity_require_tier(${prefix})
+    set(idf "$ENV{IDF_PATH}")
+    if(NOT idf)
+        set(idf "$ENV{HOME}/.espressif/v6.1/esp-idf")
+    endif()
+    set(http "${idf}/components/esp_http_server")
+    set(defined_httpd_sess httpd_sess_new httpd_sess_process httpd_sess_close_lru)
+    set(defined_httpd_parse httpd_req_new httpd_req_delete)
+    set(defined_httpd_uri httpd_uri)
+    set(objects)
+    foreach(source IN ITEMS httpd_main httpd_sess httpd_parse httpd_uri httpd_txrx)
+        add_library(${prefix}_${source} OBJECT "${http}/src/${source}.c")
+        foreach(function IN LISTS defined_httpd_sess defined_httpd_parse defined_httpd_uri)
+            if(function IN_LIST defined_${source})
+                target_compile_definitions(${prefix}_${source} PRIVATE ${function}=__real_${function})
+            else()
+                target_compile_definitions(${prefix}_${source} PRIVATE ${function}=__wrap_${function})
+            endif()
+        endforeach()
+        list(APPEND objects ${prefix}_${source})
+    endforeach()
+    add_library(${prefix}_http_support OBJECT "${http}/src/util/ctrl_sock.c"
+        "${idf}/components/http_parser/http_parser.c")
+    list(APPEND objects ${prefix}_http_support)
+    foreach(library IN LISTS objects)
+        target_include_directories(${library} PRIVATE ${A_INCLUDES} "${T}/fakes")
+        target_compile_definitions(${library} PRIVATE ${A_DEFINES})
+        # The SDK's formats and comparisons assume the target's 32-bit types.
+        target_compile_options(${library} PRIVATE -Wno-format -Wno-pointer-bool-conversion)
+        target_link_libraries(${library} PRIVATE sanitized)
+    endforeach()
+    set(${libraries} ${objects} PARENT_SCOPE)
+endfunction()
+
 function(amity_command_test name)
     amity_require_tier(${name})
     add_test(NAME ${name} COMMAND ${ARGN} WORKING_DIRECTORY "${ROOT}")

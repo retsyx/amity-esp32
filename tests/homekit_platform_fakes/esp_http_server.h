@@ -39,8 +39,6 @@ enum {HTTP_GET, HTTP_POST, HTTP_PUT, HTTP_DELETE};
 #ifdef __cplusplus
 extern "C" {
 #endif
-esp_err_t httpd_start(httpd_handle_t *handle, const httpd_config_t *config);
-esp_err_t httpd_stop(httpd_handle_t handle);
 esp_err_t httpd_get_client_list(httpd_handle_t handle, size_t *fds, int *client_fds);
 void *httpd_sess_get_ctx(httpd_handle_t handle, int sockfd);
 void *httpd_sess_get_transport_ctx(httpd_handle_t handle, int sockfd);

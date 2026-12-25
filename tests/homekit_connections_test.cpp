@@ -178,6 +178,12 @@ public:
         return recv(fd_, &byte, 1, MSG_PEEK) <= 0;
     }
 
+    // Whether something arrives within the time.
+    bool answered(std::chrono::milliseconds wait) const {
+        pollfd ready{fd_, POLLIN, 0};
+        return poll(&ready, 1, int(wait.count())) == 1;
+    }
+
     // The body of the response, or nothing once the server closed the connection.
     std::optional<std::string> request(const std::string &path, const std::string &body) {
         send_all(post(path, body));
@@ -240,12 +246,14 @@ public:
         return reply && reply->substr(0, 3) == tlv(kTLVType_State, "\x02");
     }
 
-    void send_all(const std::string &text) {
-        std::string bytes = text;
-        if (secure_) {
-            CHECK(text.size() <= 1024);
-            bytes = std::string{char(text.size() & 0xff), char(text.size() >> 8)} + text + std::string(16, '\0');
-        }
+    void send_all(const std::string &text) { send_bytes(sealed(text)); }
+    // The text as it goes over the network: one record once the connection is encrypted.
+    std::string sealed(const std::string &text) const {
+        if (!secure_) return text;
+        CHECK(text.size() <= 1024);
+        return std::string{char(text.size() & 0xff), char(text.size() >> 8)} + text + std::string(16, '\0');
+    }
+    void send_bytes(const std::string &bytes) {
         // A closed connection is found when reading the response.
         for (size_t sent = 0; sent < bytes.size();) {
 #ifdef MSG_NOSIGNAL
@@ -668,6 +676,70 @@ void unread_response() {
     CHECK(tablet->controls());
 }
 
+// Sends bytes, one each second, until the controller's request is answered.
+// Returns how many seconds that took.
+int drip_until_answered(Connection &slow, const std::string &bytes, const Connection &controller) {
+    int seconds = 0;
+    while (!controller.answered(std::chrono::milliseconds(50))) {
+        CHECK(size_t(seconds) < bytes.size());
+        slow.send_bytes(bytes.substr(seconds++, 1));
+        amity_fake::advance_ms(1000);
+    }
+    return seconds;
+}
+
+// Returns once the server has begun to read a request head.
+void wait_for_head() {
+    const auto reading = [] {
+        const auto timers = amity_fake::timers();
+        return std::any_of(timers.begin(), timers.end(), [](const auto &timer) { return timer.armed; });
+    };
+    const auto deadline = std::chrono::steady_clock::now() + patience;
+    while (!reading()) {
+        CHECK(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+// A request head that never ends holds the controllers for five seconds and
+// loses its connection, whether it comes from a stranger or a controller.
+void slow_heads() {
+    Server server;
+    pair(0, "phone");
+    pair(1, "tablet");
+    const auto phone = server.open("phone"), tablet = server.open("tablet"), stranger = server.open();
+    const std::string head = "GET /accessories HTTP/1.1\r\nPadding: " + std::string(200, 'x');
+    for (Connection *slow : {stranger.get(), tablet.get()}) {
+        const auto bytes = slow->sealed(head);
+        slow->send_bytes(bytes.substr(0, 1));
+        wait_for_head();
+        phone->send_all(pairings_request(HAP_METHOD_LIST_PAIRINGS));
+        CHECK(drip_until_answered(*slow, bytes.substr(1, 20), *phone) >= 5);
+        CHECK(phone->response() && slow->closed(patience) && phone->controls());
+    }
+    CHECK(server.sessions() == 1 && server.clients().size() == 1);
+}
+
+// Only the time that a head takes counts, not the time between requests: a
+// controller may stay quiet for hours, and send a request in pieces.
+void slow_controller() {
+    Server server;
+    pair(0, "phone");
+    const auto phone = server.open("phone"), stranger = server.open();
+    for (int request = 0; request < 3; ++request) {
+        amity_fake::advance_ms(5 * 3600 * 1000);
+        const auto bytes = phone->sealed(pairings_request(HAP_METHOD_LIST_PAIRINGS));
+        for (size_t sent = 0; sent < bytes.size(); sent += 30) {
+            phone->send_bytes(bytes.substr(sent, 30));
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            amity_fake::advance_ms(1000);
+        }
+        CHECK(phone->response() && !stranger->closed());
+    }
+    stranger->verify("phone");
+    CHECK(stranger->controls() && server.sessions() == 2);
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -683,5 +755,7 @@ int main(int argc, char **argv) {
         {"queue-full", queue_full},
         {"place-reused", place_reused},
         {"unread-response", unread_response},
+        {"slow-heads", slow_heads},
+        {"slow-controller", slow_controller},
     });
 }

@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -16,6 +16,8 @@ from amity_harness.homekit_devices import DeviceError, HomeDevice, HomeDevices
 from amity_harness.homekit_home import HomeKitHome, switch_activity
 from amity_harness.testbed import _CONTROL_OBSERVATION_FIELDS, _select
 from functional_tests import homekit_devices as scenario
+from functional_tests import homekit_stalled as stalled
+from virtual_time import use_virtual_time
 
 PAIRING = {"AccessoryIP": "192.168.7.20", "AccessoryIPs": ["192.168.7.20", "fd00::20"],
            "AccessoryPort": 51826, "iOSPairingId": "test-home"}
@@ -184,6 +186,33 @@ class HomeDevicesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(home.report()["idle"], {"open": 0, "closed": 0, "refused": 0})
         self.assertEqual(len(accepted), 3)
 
+    async def test_a_slow_request_sends_single_bytes_until_amity_closes_it(self):
+        received, enough = [], asyncio.Event()
+
+        async def serve(reader, writer):
+            while len(received) < 5:
+                received.append(await reader.read(100))
+            writer.close()
+            enough.set()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        self.addAsyncCleanup(server.wait_closed)
+        self.addCleanup(server.close)
+        home = self.home(Accessory())
+        await home.open(1)
+        connection = home.device(1).connection
+        connection.connected_host, connection.port = server.sockets[0].getsockname()
+        with patch.object(homekit_devices, "SLOW_SECONDS", .02):
+            report = await home.open_idle(1, slow=True)
+            self.assertEqual(report["idle"], {"open": 1, "closed": 0, "refused": 0})
+            await asyncio.wait_for(enough.wait(), 2)
+            await asyncio.sleep(.1)
+        self.assertEqual(received, [b"G", b"E", b"T", b" ", b"/"])
+        self.assertEqual(home.report()["idle"], {"open": 0, "closed": 1, "refused": 0})
+        # Neither a whole head nor a byte too late for one read.
+        self.assertNotIn(b"\r\n\r\n", homekit_devices.SLOW_HEAD)
+        self.assertLess(homekit_devices.SLOW_SECONDS, 5)
+
     async def test_unanswered_idle_connections_are_counted_not_raised(self):
         home = self.home(Accessory())
         await home.open(1)
@@ -321,6 +350,40 @@ class HomeKitHomeTests(unittest.TestCase):
         with self.assertRaises(HomeKitError):
             home.open_idle(4)
 
+    def test_a_slow_request_must_not_delay_or_disconnect_a_device(self):
+        _, worker, home = self.home(1)
+        opened = devices(True) | {"idle": {"open": 1, "closed": 0, "refused": 0}}
+        worker.replies["home_open_idle"] = opened
+        home.open_slow_request()
+        self.assertEqual(worker.calls[-1], ("home_open_idle", {"count": 1, "slow": True}))
+        worker.replies["home_report"] = opened
+        self.assert_fails(home, "kept a connection whose request", home.assert_slow_request_closed)
+        worker.replies["home_report"] = devices(True) | {"idle": {"open": 0, "closed": 1, "refused": 0}}
+        home.assert_slow_request_closed()
+        worker.replies["home_open_idle"] = devices(False)
+        self.assert_fails(home, "disconnected home device 1 for a request", home.open_slow_request)
+        worker.replies["home_open_idle"] = devices(True) | {"idle": {"open": 0, "closed": 0, "refused": 1}}
+        with self.assertRaises(HomeKitError):
+            home.open_slow_request()
+
+    def test_a_key_must_be_answered_in_time(self):
+        clock = use_virtual_time(self)
+        _, worker, home = self.home(1)
+        self.assertEqual(home.send_key_in_time(1, 7, 2, "in time"), 0)
+        self.assertEqual(worker.calls[-1], ("send_key", {"value": 7, "device": 1}))
+
+        def late(operation, arguments=None):
+            clock.sleep(4)
+            return 0
+
+        def unanswered(operation, arguments=None):
+            raise HomeKitError("failed")
+
+        for answer, reason in ((late, r"answered home device 1 only after 4\.0 seconds beside another"),
+                               (unanswered, "did not answer home device 1 beside another")):
+            with self.subTest(reason=reason), patch.object(worker, "rpc", answer):
+                self.assert_fails(home, reason, home.send_key_in_time, 1, 7, 2, "beside another")
+
     def test_every_device_but_the_sender_must_be_told(self):
         _, worker, home = self.home(3)
         worker.replies["home_notified"] = {"1": 12.5, "3": 14.0}
@@ -387,6 +450,55 @@ class HomeScenarioTests(unittest.TestCase):
                 self.assertLess(used.index(("reopen", count)), used.index(("switch", 1)))
                 self.assertEqual(after[-1], ("remove",))
         self.assertIn(8, [count for count, _ in scenario.HOMES])
+
+
+class StalledConnectionScenarioTests(unittest.TestCase):
+    """The steps of the scenario against prepared answers of the home and the equipment."""
+
+    def run_with(self, test, **failing):
+        calls = []
+
+        def record(name):
+            def call(*arguments, **options):
+                calls.append((name, *arguments))
+                if name in failing:
+                    raise failing[name]
+            return call
+
+        home = Mock(unsafe=True)
+        home.__enter__ = Mock(return_value=home)
+        home.__exit__ = Mock(return_value=False)
+        for name in ("open_devices", "open_slow_request", "assert_slow_request_closed", "assert_connected",
+                     "send_key_in_time"):
+            getattr(home, name).side_effect = record(name)
+        activity = MagicMock(activity_id="one")
+        activity.__enter__.return_value = activity
+        main = MagicMock()
+        main.create_activity.return_value = activity
+        main.scan_hdmi.return_value = Mock(unsafe=True)
+        with patch.multiple(stalled, DUT=Mock(return_value=main), TestBed=MagicMock(), TvComponent=MagicMock(),
+                            PlaybackComponent=MagicMock(), HomeKitHome=Mock(return_value=home),
+                            _input_slots=Mock(return_value={"one": 3}), _select=Mock(side_effect=record("select")),
+                            _key=lambda *arguments: arguments[-1](), _standby=Mock(side_effect=record("standby"))), \
+                patch.object(stalled, "time", SimpleNamespace(sleep=record("sleep"))):
+            try:
+                test()
+            finally:
+                home.__exit__.assert_called_once()
+        return [call for call in calls if call[0] not in ("select", "standby")], calls
+
+    def test_a_key_is_pressed_beside_the_slow_request_and_after_a_quiet_period(self):
+        steps, calls = self.run_with(stalled.test_homekit_slow_request)
+        self.assertEqual(calls[0][0], "select")
+        self.assertEqual(calls[-1][0], "standby")
+        self.assertEqual([step[:4] for step in steps], [
+            ("open_devices", 1), ("send_key_in_time", 1, stalled.RIGHT, 2), ("open_slow_request",),
+            ("send_key_in_time", 1, stalled.RIGHT, 7), ("sleep", 6), ("assert_slow_request_closed",),
+            ("send_key_in_time", 1, stalled.RIGHT, 2), ("assert_connected", "while another connection stalled")])
+
+    def test_an_unanswered_key_ends_the_scenario(self):
+        with self.assertRaisesRegex(AssertionError, "not answered"):
+            self.run_with(stalled.test_homekit_slow_request, send_key_in_time=AssertionError("not answered"))
 
 
 if __name__ == "__main__":

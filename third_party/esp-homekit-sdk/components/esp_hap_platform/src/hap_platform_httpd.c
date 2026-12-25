@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <lwip/sockets.h>
 #include "amity_hap.h"
+#include "web_stall.h"
 
 /* When the newest connection takes the last place, shut down another one: the
  * longest open one of those that have not proven a pairing, else the paired
@@ -97,7 +98,7 @@ int hap_platform_httpd_start(httpd_handle_t *handle)
     config.send_wait_timeout  = 5;
     config.open_fn            = hap_platform_httpd_open;
 
-    esp_err_t err =  httpd_start(handle, &config);
+    esp_err_t err = web_stall_start_homekit(handle, &config);
     if (err == ESP_OK) {
         int_handle = handle;
     }
@@ -106,7 +107,7 @@ int hap_platform_httpd_start(httpd_handle_t *handle)
 
 int hap_platform_httpd_stop(httpd_handle_t *handle)
 {
-    esp_err_t err = httpd_stop(*handle);
+    esp_err_t err = web_stall_stop_homekit(*handle);
     if (err == ESP_OK) {
         int_handle = NULL;
     }

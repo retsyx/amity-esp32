@@ -7,6 +7,7 @@
  */
 
 #include "stall.hpp"
+#include "web_stall.h"
 #include "esp_httpd_priv.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -16,35 +17,50 @@
 #include <utility>
 namespace web::stall {
 namespace {
-std::atomic<httpd_data *> secure{nullptr};
-esp_timer_handle_t timer=nullptr;
-std::atomic<int> watched{-1};
+std::atomic<httpd_data *> secure{nullptr},homekit{nullptr};
 // The HTTPS server task while it runs a handler.
 std::atomic<TaskHandle_t> responder{nullptr};
-void expire(void *) {shutdown(watched.load(),SHUT_RDWR);}
+// Each server runs its phases on its own task, so each has its own deadline.
+class Deadline {
+public:
+    esp_err_t prepare(const char *name) {
+        if(timer)return ESP_OK;
+        esp_timer_create_args_t args{};
+        args.callback=expire;args.arg=this;args.name=name;
+        return esp_timer_create(&args,&timer);
+    }
+    void arm(int socket,uint64_t timeout_us) {
+        if(!timer)return;
+        watched.store(socket);
+        esp_timer_start_once(timer,timeout_us);
+    }
+    void disarm() {
+        if(!timer)return;
+        // Waits for a running expiry, so it never reaches a socket HTTPD reuses.
+        esp_timer_stop_blocking(timer,portMAX_DELAY);
+        watched.store(-1);
+    }
+private:
+    static void expire(void *self) {shutdown(static_cast<Deadline *>(self)->watched.load(),SHUT_RDWR);}
+    esp_timer_handle_t timer=nullptr;
+    std::atomic<int> watched{-1};
+};
+Deadline secure_deadline,homekit_deadline;
+// The deadline for request heads on this server; none on any other.
+Deadline *head_deadline(const httpd_data *server) {
+    if(server==secure.load())return &secure_deadline;
+    if(server==homekit.load())return &homekit_deadline;
+    return nullptr;
 }
-esp_err_t prepare() {
-    if(timer)return ESP_OK;
-    esp_timer_create_args_t args{};
-    args.callback=expire;args.name="https_stall";
-    return esp_timer_create(&args,&timer);
 }
+esp_err_t prepare() {return secure_deadline.prepare("https_stall");}
 void serve(httpd_handle_t server) {secure.store(static_cast<httpd_data *>(server));}
 void release(httpd_handle_t server) {
     auto *expected=static_cast<httpd_data *>(server);
     secure.compare_exchange_strong(expected,nullptr);
 }
-void arm(int socket,uint64_t timeout_us) {
-    if(!timer)return;
-    watched.store(socket);
-    esp_timer_start_once(timer,timeout_us);
-}
-void disarm() {
-    if(!timer)return;
-    // Waits for a running expiry, so it never reaches a socket HTTPD reuses.
-    esp_timer_stop_blocking(timer,portMAX_DELAY);
-    watched.store(-1);
-}
+void arm(int socket,uint64_t timeout_us) {secure_deadline.arm(socket,timeout_us);}
+void disarm() {secure_deadline.disarm();}
 Response::Response(httpd_req_t *request,size_t size) {
     if(static_cast<httpd_data *>(request->handle)!=secure.load()||responder.load()!=xTaskGetCurrentTaskHandle())return;
     arm(httpd_req_to_sockfd(request),transfer_us(size));
@@ -53,8 +69,21 @@ Response::Response(httpd_req_t *request,size_t size) {
 Response::~Response() {if(armed_)disarm();}
 }
 
+extern "C" esp_err_t web_stall_start_homekit(httpd_handle_t *server,const httpd_config_t *config) {
+    auto result=web::stall::homekit_deadline.prepare("homekit_stall");
+    if(result==ESP_OK)result=httpd_start(server,config);
+    if(result==ESP_OK)web::stall::homekit.store(static_cast<httpd_data *>(*server));
+    return result;
+}
+extern "C" esp_err_t web_stall_stop_homekit(httpd_handle_t server) {
+    const auto result=httpd_stop(server);
+    if(result==ESP_OK)web::stall::homekit.store(nullptr);
+    return result;
+}
+
 // The SDK calls each of these across source files, so the linker routes
-// those calls here. Other HTTPD servers pass through unchanged.
+// those calls here. HomeKit's server has only its request heads bounded, and
+// other HTTPD servers pass through unchanged.
 extern "C" {
 esp_err_t __real_httpd_sess_new(httpd_data *server,int socket);
 esp_err_t __real_httpd_sess_process(httpd_data *server,sock_db *session);
@@ -89,17 +118,18 @@ esp_err_t __wrap_httpd_sess_close_lru(httpd_data *server) {
 }
 // From the session's first received byte until its head is routed.
 esp_err_t __wrap_httpd_req_new(httpd_data *server,sock_db *session) {
-    if(server!=web::stall::secure.load())return __real_httpd_req_new(server,session);
-    web::stall::arm(session->fd,web::stall::head_us);
+    auto *const deadline=web::stall::head_deadline(server);
+    if(!deadline)return __real_httpd_req_new(server,session);
+    deadline->arm(session->fd,web::stall::head_us);
     const auto result=__real_httpd_req_new(server,session);
-    web::stall::disarm();
+    deadline->disarm();
     return result;
 }
 // Routing ends the head. Handlers bound their own body reads; their
 // responses are bounded by web::stall::Response.
 esp_err_t __wrap_httpd_uri(httpd_data *server) {
+    if(auto *const deadline=web::stall::head_deadline(server))deadline->disarm();
     if(server!=web::stall::secure.load())return __real_httpd_uri(server);
-    web::stall::disarm();
     web::stall::responder.store(xTaskGetCurrentTaskHandle());
     const auto result=__real_httpd_uri(server);
     web::stall::responder.store(nullptr);

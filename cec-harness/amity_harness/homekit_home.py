@@ -88,6 +88,19 @@ class HomeKitHome(HomeKitAccessory):
             self._fail(f"Amity did not admit home device {len(step['devices']) + 1}", failed=step["failed"])
         self.controls = tuple(HomeDeviceControl(self, number) for number in range(1, count + 1))
 
+    def send_key_in_time(self, number, key, seconds, when):
+        """Send a key from one device; Amity must answer it within ``seconds``."""
+        started = time.monotonic()
+        try:
+            status = self.device(number).send_key(key)
+        except HomeKitError:
+            self._fail(f"Amity did not answer home device {number} {when}")
+        took = round(time.monotonic() - started, 3)
+        self._note("answered", number=number, seconds=took)
+        if took > seconds:
+            self._fail(f"Amity answered home device {number} only after {took:.1f} seconds {when}")
+        return status
+
     def assert_connected(self, when):
         self._require_connected(self._step("checked", "home_report"), when)
 
@@ -97,6 +110,17 @@ class HomeKitHome(HomeKitAccessory):
         self._require_connected(step, "for connections that never proved a pairing")
         if step["idle"]["open"] + step["idle"]["closed"] + step["idle"]["refused"] != count:
             raise HomeKitError("The harness did not open its idle connections")
+
+    def open_slow_request(self):
+        """Open one more connection, whose request arrives a byte at a time and never proves a pairing."""
+        step = self._step("slow_request_opened", "home_open_idle", {"count": 1, "slow": True})
+        self._require_connected(step, "for a request that arrives slowly")
+        if step["idle"]["open"] != 1:
+            raise HomeKitError("The harness did not open its slow connection")
+
+    def assert_slow_request_closed(self):
+        if self._step("checked", "home_report")["idle"]["closed"] != 1:
+            self._fail("Amity kept a connection whose request did not arrive in time")
 
     def close_idle(self):
         self._require_connected(self._step("idle_closed", "home_close_idle"), "as idle connections closed")

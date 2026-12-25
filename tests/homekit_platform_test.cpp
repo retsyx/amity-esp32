@@ -2,6 +2,7 @@
 #include "nvs_flash.h"
 #include "esp_http_server.h"
 #include "hap_platform_keystore.h"
+#include "web_stall.h"
 #include <algorithm>
 #include <cassert>
 #include <cerrno>
@@ -101,14 +102,15 @@ esp_err_t nvs_erase_key(nvs_handle handle, const char *key) {
 esp_err_t nvs_erase_all(nvs_handle handle) { check_handle(handle); return operation("erase_all"); }
 void nvs_close(nvs_handle handle) { check_handle(handle); operation("close"); }
 
-esp_err_t httpd_start(httpd_handle_t *handle, const httpd_config_t *config) {
+// components/web/stall.cpp starts and stops the server; web_stall_test.cpp runs it.
+esp_err_t web_stall_start_homekit(httpd_handle_t *handle, const httpd_config_t *config) {
     server_config = *config;
     // Reproduce the soak's fragmented internal heap: enough total RAM remains,
     // but its largest block cannot hold the full 12 KiB HTTP stack.
     if ((config->task_caps & MALLOC_CAP_INTERNAL) && config->stack_size > 11264) return ESP_FAIL;
     *handle = reinterpret_cast<void *>(1); return ESP_OK;
 }
-esp_err_t httpd_stop(httpd_handle_t handle) { assert(handle == reinterpret_cast<void *>(1)); return ESP_OK; }
+esp_err_t web_stall_stop_homekit(httpd_handle_t handle) { assert(handle == reinterpret_cast<void *>(1)); return ESP_OK; }
 // The server here is never full; homekit_connections_test.cpp fills the real one.
 esp_err_t httpd_get_client_list(httpd_handle_t handle, size_t *fds, int *) {
     assert(handle == reinterpret_cast<void *>(1) && *fds == 10);

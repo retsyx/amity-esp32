@@ -11,5 +11,5 @@ endif()
 idf_component_register(SRCS ${srcs}
                         INCLUDE_DIRS "include"
                         REQUIRES esp_http_server
-                        PRIV_REQUIRES ${priv_req} mbedtls nvs_flash mdns esp_hap_core config_store)
+                        PRIV_REQUIRES ${priv_req} mbedtls nvs_flash mdns esp_hap_core config_store web)
 component_compile_options(-Wno-unused-function)

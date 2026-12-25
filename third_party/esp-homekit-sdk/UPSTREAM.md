@@ -18,8 +18,9 @@ Local adaptations:
 - Recursive mutex serializes worker, event loop, HTTP, notification, timer and
   secure-session cleanup access. Setup timeout validates the live context.
 - Request bodies are capped and read with an absolute deadline before taking
-  the HAP mutex. Pairing restarts publish replacement session contexts; pairing
-  TLVs and characteristic identifiers are validated before use.
+  the HAP mutex. Amity's web component bounds the request heads. Pairing
+  restarts publish replacement session contexts; pairing TLVs and characteristic
+  identifiers are validated before use.
 - Written string values are decoded from their JSON escapes with cJSON.
 - Services that share a write callback get a request's consecutive writes in one
   call, so that Amity can save them together.

@@ -26,15 +26,15 @@
       "id": "stub-expire-return",
       "check": "stub: early return from expire()",
       "file": "components/web/stall.cpp",
-      "find": "void expire(void *) {",
-      "replace": "void expire(void *) {return;"
+      "find": "static void expire(void *self) {",
+      "replace": "static void expire(void *self) {(void)self;return;"
     },
     {
       "id": "expire-write-side-only",
       "check": "expiry shuts the socket down for receiving",
       "file": "components/web/stall.cpp",
-      "find": "shutdown(watched.load(),SHUT_RDWR);",
-      "replace": "shutdown(watched.load(),SHUT_WR);"
+      "find": "->watched.load(),SHUT_RDWR);",
+      "replace": "->watched.load(),SHUT_WR);"
     },
     {
       "id": "stub-prepare-error",
@@ -61,8 +61,8 @@
       "id": "prepare-timer-name",
       "check": "the deadline timer is named https_stall",
       "file": "components/web/stall.cpp",
-      "find": "args.name=\"https_stall\";",
-      "replace": "args.name=\"stall\";"
+      "find": "secure_deadline.prepare(\"https_stall\")",
+      "replace": "secure_deadline.prepare(\"stall\")"
     },
     {
       "id": "stub-serve-return",
@@ -89,7 +89,7 @@
       "id": "stub-arm-return",
       "check": "stub: early return from arm()",
       "file": "components/web/stall.cpp",
-      "find": "void arm(int socket,uint64_t timeout_us) {",
+      "find": "void arm(int socket,uint64_t timeout_us) { if(!timer)return;",
       "replace": "void arm(int socket,uint64_t timeout_us) {return;"
     },
     {
@@ -97,7 +97,7 @@
       "check": "arm does nothing before prepare",
       "file": "components/web/stall.cpp",
       "find": "void arm(int socket,uint64_t timeout_us) { if(!timer)return;",
-      "replace": "void arm(int socket,uint64_t timeout_us) { if(!timer&&prepare()!=ESP_OK)return;"
+      "replace": "void arm(int socket,uint64_t timeout_us) { if(!timer&&prepare(\"https_stall\")!=ESP_OK)return;"
     },
     {
       "id": "arm-watches-nothing",
@@ -110,7 +110,7 @@
       "id": "stub-disarm-return",
       "check": "stub: early return from disarm()",
       "file": "components/web/stall.cpp",
-      "find": "void disarm() {",
+      "find": "void disarm() { if(!timer)return;",
       "replace": "void disarm() {return;"
     },
     {
@@ -188,28 +188,28 @@
       "id": "head-any-server",
       "check": "other servers parse heads unguarded",
       "file": "components/web/stall.cpp",
-      "find": "if(server!=web::stall::secure.load())return __real_httpd_req_new(server,session);",
-      "replace": ""
+      "find": "return nullptr; } }",
+      "replace": "return &secure_deadline; } }"
     },
     {
       "id": "head-deadline-plus-one",
       "check": "a request head is bounded by head_us",
       "file": "components/web/stall.cpp",
-      "find": "web::stall::arm(session->fd,web::stall::head_us);",
-      "replace": "web::stall::arm(session->fd,web::stall::head_us+1);"
+      "find": "deadline->arm(session->fd,web::stall::head_us);",
+      "replace": "deadline->arm(session->fd,web::stall::head_us+1);"
     },
     {
       "id": "head-other-socket",
       "check": "the head deadline watches the session socket",
       "file": "components/web/stall.cpp",
-      "find": "web::stall::arm(session->fd,web::stall::head_us);",
-      "replace": "web::stall::arm(-1,web::stall::head_us);(void)session;"
+      "find": "deadline->arm(session->fd,web::stall::head_us);",
+      "replace": "deadline->arm(-1,web::stall::head_us);(void)session;"
     },
     {
       "id": "head-not-disarmed",
       "check": "nothing stays armed after a head",
       "file": "components/web/stall.cpp",
-      "find": "const auto result=__real_httpd_req_new(server,session); web::stall::disarm();",
+      "find": "const auto result=__real_httpd_req_new(server,session); deadline->disarm();",
       "replace": "const auto result=__real_httpd_req_new(server,session);"
     },
     {
@@ -223,8 +223,8 @@
       "id": "routing-keeps-head-deadline",
       "check": "handlers run unarmed",
       "file": "components/web/stall.cpp",
-      "find": "web::stall::disarm(); web::stall::responder.store(xTaskGetCurrentTaskHandle());",
-      "replace": "web::stall::responder.store(xTaskGetCurrentTaskHandle());"
+      "find": "if(auto *const deadline=web::stall::head_deadline(server))deadline->disarm();",
+      "replace": ""
     },
     {
       "id": "routing-no-responder",
@@ -239,6 +239,48 @@
       "file": "components/web/stall.cpp",
       "find": "web::stall::responder.store(nullptr); return result;",
       "replace": "return result;"
+    },
+    {
+      "id": "homekit-not-bounded",
+      "check": "HomeKit's server has its request heads bounded",
+      "file": "components/web/stall.cpp",
+      "find": "if(server==homekit.load())return &homekit_deadline;",
+      "replace": ""
+    },
+    {
+      "id": "homekit-shares-deadline",
+      "check": "HomeKit's server has a deadline of its own",
+      "file": "components/web/stall.cpp",
+      "find": "if(server==homekit.load())return &homekit_deadline;",
+      "replace": "if(server==homekit.load())return &secure_deadline;"
+    },
+    {
+      "id": "homekit-start-hides-timer-failure",
+      "check": "HomeKit's server does not start without its timer",
+      "file": "components/web/stall.cpp",
+      "find": "if(result==ESP_OK)result=httpd_start(server,config);",
+      "replace": "result=httpd_start(server,config);"
+    },
+    {
+      "id": "homekit-start-failure-bounded",
+      "check": "a server that did not start is not bounded",
+      "file": "components/web/stall.cpp",
+      "find": "if(result==ESP_OK)web::stall::homekit.store(static_cast<httpd_data *>(*server));",
+      "replace": "web::stall::homekit.store(static_cast<httpd_data *>(*server));"
+    },
+    {
+      "id": "homekit-stop-keeps-bounding",
+      "check": "a stopped server is no longer bounded",
+      "file": "components/web/stall.cpp",
+      "find": "if(result==ESP_OK)web::stall::homekit.store(nullptr);",
+      "replace": ""
+    },
+    {
+      "id": "homekit-stop-failure-releases",
+      "check": "a server that did not stop stays bounded",
+      "file": "components/web/stall.cpp",
+      "find": "if(result==ESP_OK)web::stall::homekit.store(nullptr);",
+      "replace": "web::stall::homekit.store(nullptr);"
     },
     {
       "id": "stub-__wrap_httpd_req_delete-error",

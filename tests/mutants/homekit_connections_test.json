@@ -124,6 +124,13 @@
       "replace": ""
     },
     {
+      "id": "heads-not-bounded",
+      "check": "a slow request head holds the controllers for five seconds only",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_platform/src/hap_platform_httpd.c",
+      "find": "esp_err_t err = web_stall_start_homekit(handle, &config);",
+      "replace": "esp_err_t err = httpd_start(handle, &config);"
+    },
+    {
       "id": "failed-send-continues",
       "check": "a response stops at the first record that was not sent",
       "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_network_io.c",

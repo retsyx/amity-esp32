@@ -16,6 +16,10 @@ CONNECT_SECONDS = 2
 PAUSE_SECONDS = .25
 # A device that left tries again this often, as a phone would.
 RETRY_SECONDS = 1
+# A slow request sends its next byte before a server's usual time limit for one
+# read, and goes on for longer than a home device waits for an answer.
+SLOW_HEAD = b"GET /accessories HTTP/1.1\r\n"
+SLOW_SECONDS = 2
 
 
 class DeviceError(RuntimeError):
@@ -110,6 +114,19 @@ class IdleConnection(asyncio.Protocol):
         self.closed_ns = time.monotonic_ns()
 
 
+class SlowRequest(IdleConnection):
+    """A connection that proves no pairing and sends a request one byte at a time."""
+
+    def connection_made(self, transport):
+        super().connection_made(transport)
+        self._send(0)
+
+    def _send(self, position):
+        if self.closed_ns is None and position < len(SLOW_HEAD):
+            self.transport.write(SLOW_HEAD[position:position + 1])
+            asyncio.get_running_loop().call_later(SLOW_SECONDS, self._send, position + 1)
+
+
 class HomeDevices:
     """Every connection of one paired home, and the idle ones beside them.
 
@@ -174,13 +191,13 @@ class HomeDevices:
                 await asyncio.sleep(RETRY_SECONDS)
         return {**self.report(), "attempts": attempts, "seconds": round(time.monotonic() - started, 3)}
 
-    async def open_idle(self, count):
-        """Open connections that stay idle, only to the address a device verified."""
+    async def open_idle(self, count, slow=False):
+        """Open connections that stay idle or send slowly, only to the address a device verified."""
         connection = next(device.connection for device in self.devices.values() if device.connected)
         for _ in range(count):
             try:
                 _, idle = await asyncio.wait_for(asyncio.get_running_loop().create_connection(
-                    IdleConnection, connection.connected_host, connection.port), CONNECT_SECONDS)
+                    SlowRequest if slow else IdleConnection, connection.connected_host, connection.port), CONNECT_SECONDS)
                 self.idle.append(idle)
             except (OSError, asyncio.TimeoutError):
                 self.refused += 1

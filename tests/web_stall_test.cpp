@@ -12,6 +12,7 @@
 // functions the linker routes through the guard, and native socket pairs show
 // when an expiry shuts a session's socket down.
 #include "stall.hpp"
+#include "web_stall.h"
 #include "core_fakes.hpp"
 #include "esp_httpd_priv.h"
 #include "esp_timer.h"
@@ -20,6 +21,8 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -77,20 +80,28 @@ struct Server {
     httpd_req_t *request() { return &data.hd_req; }
 };
 
-Server secure_server, other_server;
+Server secure_server, homekit_server, other_server;
 httpd_data *guarded = &secure_server.data;  // the server the SDK stand-ins expect deadlines for
 std::string events;
 bool fail_head = false, expire_head = false, expire_purge = false;
 int head_socket = -1;
-std::function<void()> handler_work;
+esp_err_t started = ESP_OK, stopped = ESP_OK;
+std::function<void()> head_work, handler_work;
 
-// The guard's one timer.
-amity_fake::Timer timer() {
-    const auto timers = amity_fake::timers();
-    CHECK(timers.size() == 1);
-    return timers.front();
+// The guard's timer for the HTTPS server, or for HomeKit's.
+amity_fake::Timer timer(const std::string &name = "https_stall") {
+    std::vector<amity_fake::Timer> found;
+    for (const auto &each : amity_fake::timers())
+        if (each.name == name) found.push_back(each);
+    CHECK(found.size() == 1);
+    return found.front();
 }
-bool armed() { return !amity_fake::timers().empty() && timer().armed; }
+bool armed(const std::string &name = "https_stall") {
+    for (const auto &each : amity_fake::timers())
+        if (each.name == name && each.armed) return true;
+    return false;
+}
+bool homekit_armed() { return armed("homekit_stall"); }
 bool armed_for(uint64_t timeout_us) {
     const auto current = timer();
     return current.armed && current.deadline_us == amity_fake::now_us() + int64_t(timeout_us);
@@ -129,11 +140,23 @@ esp_err_t httpd_sess_update_lru_counter(httpd_handle_t, int) {
     events += "used,";
     return ESP_OK;
 }
+// HomeKit's server.
+esp_err_t httpd_start(httpd_handle_t *handle, const httpd_config_t *config) {
+    CHECK(timer("homekit_stall").starts == 0);
+    events += config->open_fn ? "start-open," : "start,";
+    *handle = &homekit_server.data;
+    return started;
+}
+esp_err_t httpd_stop(httpd_handle_t handle) {
+    CHECK(handle == &homekit_server.data);
+    events += "stop,";
+    return stopped;
+}
 // The SDK parses a head, routes it, then runs the handler.
 esp_err_t __real_httpd_uri(httpd_data *server) {
     // Handlers run without the head deadline.
-    CHECK(!armed());
-    CHECK(server == &secure_server.data || server == &other_server.data);
+    CHECK(server == &homekit_server.data ? !homekit_armed() : !armed());
+    CHECK(server == &secure_server.data || server == &homekit_server.data || server == &other_server.data);
     events += "handler,";
     if (handler_work) handler_work();
     return ESP_OK;
@@ -141,9 +164,10 @@ esp_err_t __real_httpd_uri(httpd_data *server) {
 esp_err_t __real_httpd_req_new(httpd_data *server, sock_db *session) {
     if (server == guarded)
         CHECK(armed_for(head_us) && session->fd == head_socket);
-    else
+    else if (server != &homekit_server.data)
         CHECK(!armed());
     events += "head,";
+    if (head_work) std::exchange(head_work, nullptr)();
     if (fail_head) return ESP_FAIL;
     if (expire_head) {
         expire_now();
@@ -176,7 +200,7 @@ void before_prepare() {
     CHECK(amity_fake::timers().empty());
     CHECK(web::stall::prepare() == ESP_OK);
     CHECK(web::stall::prepare() == ESP_OK);
-    CHECK(timer().name == "https_stall" && !timer().armed && timer().period_us == 0);
+    CHECK(amity_fake::timers().size() == 1 && !timer().armed && timer().period_us == 0);
 }
 
 void request_head() {
@@ -264,7 +288,7 @@ void handler_response() {
 
 void other_server_passes() {
     prepare_and_serve();
-    // Another HTTPD server, such as HomeKit's, passes through unchanged.
+    // Another HTTPD server passes through unchanged.
     Pair pair;
     sock_db session{};
     session.fd = pair.fds[0];
@@ -292,6 +316,85 @@ void other_server_passes() {
     CHECK(__wrap_httpd_req_new(&secure_server.data, &session) == ESP_OK);
     CHECK(__wrap_httpd_req_delete(&secure_server.data) == ESP_OK);
     CHECK(events == "head,handler,delete," && !pair.ended());
+}
+
+// HomeKit's server starts with a deadline of its own.
+void homekit_start() {
+    httpd_config_t config{};
+    config.open_fn = [](httpd_handle_t, int) { return ESP_OK; };
+    httpd_handle_t server = nullptr;
+    amity_fake::fail_timer_creations(1);
+    CHECK(web_stall_start_homekit(&server, &config) == ESP_ERR_NO_MEM && events.empty());
+    // A server that did not start is not bounded, and may start later.
+    sock_db session{};
+    started = ESP_FAIL;
+    CHECK(web_stall_start_homekit(&server, &config) == ESP_FAIL && events == "start-open,");
+    head_work = [] { CHECK(!homekit_armed()); };
+    CHECK(__wrap_httpd_req_new(&homekit_server.data, &session) == ESP_OK && !head_work);
+    started = ESP_OK;
+    events.clear();
+    CHECK(web_stall_start_homekit(&server, &config) == ESP_OK && server == &homekit_server.data);
+    CHECK(events == "start-open," && amity_fake::timers().size() == 1);
+    // It is bounded until it has stopped.
+    const auto bounded = [&] {
+        bool result = false;
+        head_work = [&] { result = homekit_armed(); };
+        CHECK(__wrap_httpd_req_new(&homekit_server.data, &session) == ESP_OK);
+        return result;
+    };
+    stopped = ESP_FAIL;
+    CHECK(web_stall_stop_homekit(server) == ESP_FAIL && bounded());
+    stopped = ESP_OK;
+    CHECK(web_stall_stop_homekit(server) == ESP_OK && !bounded());
+}
+
+// The two servers run on different tasks, so one's requests never touch the
+// other's deadline. Only the request heads of HomeKit's server are bounded.
+void homekit_requests() {
+    httpd_handle_t server = nullptr;
+    const httpd_config_t config{};
+    CHECK(web_stall_start_homekit(&server, &config) == ESP_OK);
+    prepare_and_serve();
+    // While one server waits for a head, another begins on the other server.
+    // Only the first one's deadline passes.
+    const auto overlap = [](Server &first, Server &second) {
+        Pair late, timely;
+        sock_db late_session{}, timely_session{};
+        late_session.fd = late.fds[0];
+        timely_session.fd = timely.fds[0];
+        head_socket = (&first == &secure_server ? late : timely).fds[0];
+        head_work = [&] {
+            amity_fake::advance_ms(1000);
+            head_work = [&] {
+                amity_fake::advance_us(int64_t(head_us) - 1000001);
+                CHECK(armed() && homekit_armed() && !late.ended());
+                amity_fake::advance_us(1);
+                CHECK(armed() != homekit_armed() && late.ended());
+            };
+            CHECK(__wrap_httpd_req_new(&second.data, &timely_session) == ESP_OK);
+            fail_head = true;
+        };
+        CHECK(__wrap_httpd_req_new(&first.data, &late_session) == ESP_FAIL);
+        fail_head = false;
+        CHECK(!armed() && !homekit_armed() && !timely.ended());
+    };
+    overlap(homekit_server, secure_server);
+    overlap(secure_server, homekit_server);
+    // Its handlers, unread bodies and sessions pass through.
+    handler_work = [] {
+        web::stall::Response bound(homekit_server.request(), 68696);
+        CHECK(!armed() && !homekit_armed());
+    };
+    events.clear();
+    sock_db session{};
+    homekit_server.data.hd_req_aux.remaining_len = 4096;
+    CHECK(__wrap_httpd_req_new(&homekit_server.data, &session) == ESP_OK);
+    CHECK(__wrap_httpd_req_delete(&homekit_server.data) == ESP_OK && !homekit_armed());
+    homekit_server.data.config.open_fn = [](httpd_handle_t, int) { return ESP_OK; };
+    CHECK(__wrap_httpd_sess_new(&homekit_server.data, 7) == ESP_OK);
+    CHECK(__wrap_httpd_sess_process(&homekit_server.data, &homekit_server.session) == ESP_OK);
+    CHECK(__wrap_httpd_sess_close_lru(&homekit_server.data) == ESP_OK);
+    CHECK(events == "head,handler,delete,new-open,process,close-queued,");
 }
 
 // The HTTPS server opens a session once it has something to read;
@@ -353,6 +456,8 @@ int main(int argc, char **argv) {
                             {"unread-body", unread_body},
                             {"handler-response", handler_response},
                             {"other-server", other_server_passes},
+                            {"homekit-start", homekit_start},
+                            {"homekit-requests", homekit_requests},
                             {"session-opening", session_opening},
                             {"handshake", handshake}});
 }

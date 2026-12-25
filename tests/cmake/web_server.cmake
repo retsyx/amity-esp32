@@ -39,7 +39,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES "${T}/core_fakes" "${T}/web_server_fakes" "${T}/web_request_fakes" "${C}/web" "${C}/web/include"
         LIBS web_stall core_fakes web_server_fakes
         REGISTRY
-        SCENARIOS before-prepare request-head unread-body handler-response other-server session-opening handshake)
+        SCENARIOS before-prepare request-head unread-body handler-response other-server homekit-start
+            homekit-requests session-opening handshake)
     amity_host_compile(web_redirect
         SOURCES "${C}/web/redirect.cpp"
         INCLUDES "${T}/core_fakes" "${T}/web_server_fakes" "${T}/web_request_fakes" "${C}/web/include")
@@ -90,48 +91,20 @@ elseif(AMITY_TEST_TIER STREQUAL sdk)
         SCENARIOS bounded-records body-sizes short-and-want-writes write-errors zero-progress dma-failure
             bounded-write)
     # The HTTPS server's connections: Amity's configuration and deadline guard
-    # over the pinned SDK's whole HTTP server. The linker's --wrap only reaches
-    # calls that cross source files, and macOS has none, so each SDK file is
-    # compiled with the wrapped functions renamed: __real_ in the file that
-    # defines them, __wrap_ in the others.
+    # over the pinned SDK's whole HTTP server.
     set(web_http "${web_idf}/components/esp_http_server")
     set(web_connection_includes "${T}/web_connection_fakes" "${T}/core_fakes" "${T}"
         "${web_http}/include" "${web_http}/src" "${web_http}/src/util" "${web_http}/src/port/esp32"
         "${web_idf}/components/http_parser" "${T}/web_server_fakes" "${T}/homekit_connections_fakes"
         "${T}/homekit_fakes" "${C}/web" "${C}/web/include")
-    set(web_defined_httpd_sess httpd_sess_new httpd_sess_process httpd_sess_close_lru)
-    set(web_defined_httpd_parse httpd_req_new httpd_req_delete)
-    set(web_defined_httpd_uri httpd_uri)
-    set(web_wrapped ${web_defined_httpd_sess} ${web_defined_httpd_parse} ${web_defined_httpd_uri})
-    set(web_connection_sdk)
-    foreach(source IN ITEMS httpd_main httpd_sess httpd_parse httpd_uri httpd_txrx)
-        add_library(web_${source} OBJECT "${web_http}/src/${source}.c")
-        foreach(function IN LISTS web_wrapped)
-            if(function IN_LIST web_defined_${source})
-                target_compile_definitions(web_${source} PRIVATE ${function}=__real_${function})
-            else()
-                target_compile_definitions(web_${source} PRIVATE ${function}=__wrap_${function})
-            endif()
-        endforeach()
-        list(APPEND web_connection_sdk web_${source})
-    endforeach()
-    add_library(web_http_support OBJECT "${web_http}/src/util/ctrl_sock.c"
-        "${web_idf}/components/http_parser/http_parser.c")
-    list(APPEND web_connection_sdk web_http_support)
-    foreach(library IN LISTS web_connection_sdk)
-        target_include_directories(${library} PRIVATE ${web_connection_includes} "${T}/fakes")
-        # The SDK's formats and comparisons assume the target's 32-bit types.
-        target_compile_options(${library} PRIVATE -Wno-format -Wno-pointer-bool-conversion)
-        target_link_libraries(${library} PRIVATE sanitized)
-    endforeach()
+    amity_guarded_httpd(web web_connection_sdk INCLUDES ${web_connection_includes})
     amity_test(web_silent_connection_test PTHREAD
         SOURCES "${T}/web_silent_connection_test.cpp" "${C}/web/web.cpp" "${C}/web/stall.cpp"
         INCLUDES ${web_connection_includes}
         LIBS ${web_connection_sdk} core_fakes web_credentials_seams
         REGISTRY
         SCENARIOS opened-in-turn late-hello opened-together late-hello-in-use partial-hello failed-handshakes)
-    foreach(name IN ITEMS http connection_includes wrapped defined_httpd_sess defined_httpd_parse defined_httpd_uri
-            connection_sdk)
+    foreach(name IN ITEMS http connection_includes connection_sdk)
         unset(web_${name})
     endforeach()
     unset(web_idf)

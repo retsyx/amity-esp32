@@ -118,6 +118,9 @@ typedef struct httpd_uri {
     void *user_ctx;
 } httpd_uri_t;
 
+// The test that needs these defines them.
+esp_err_t httpd_start(httpd_handle_t *handle, const httpd_config_t *config);
+esp_err_t httpd_stop(httpd_handle_t handle);
 // Recorded per server handle; amity_fake::uri_handlers() lists them.
 esp_err_t httpd_register_uri_handler(httpd_handle_t handle, const httpd_uri_t *uri_handler);
 // A strict seam: install a behaviour with amity_seam::install.

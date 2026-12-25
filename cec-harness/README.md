@@ -209,6 +209,10 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/homekit_devices.py` (`--test homekit_devices`): eight devices
   of one HomeKit home use Amity at the same time; see
   [Several HomeKit devices](#several-homekit-devices).
+- `functional_tests/homekit_stalled.py` (`--test homekit_stalled`): a home device
+  presses a key while an unpaired connection sends its request one byte every two
+  seconds. Amity must answer within seven seconds, pass the key on and close the
+  slow connection. The home device's own connection must stay when it is quiet.
 - `functional_tests/homekit_power_input.py` (`--test homekit_power_input`): turns
   the TV on and selects the second activity's input in one HomeKit request, with
   either value first. The first activity has its own TV and player, as in another
@@ -1767,6 +1771,7 @@ on the new board, or twice on the old one,
 `--test matter_pairing` for Matter pairing and setup at boot beside paired remotes (needs both Bluetooth adapters),
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,
 `--test homekit_devices` for eight simultaneous devices of one HomeKit home,
+`--test homekit_stalled` for a HomeKit home beside a request that arrives slowly,
 `--test homekit_power_input` for one HomeKit request that turns on and selects an input,
 `--test homekit_names` for inputs and the TV renamed in a HomeKit app, and for several input edits in one request,
 `--test volume_steps` for the receiver's volume presses after volume steps from home apps,

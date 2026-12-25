@@ -14,6 +14,7 @@
 // head, response and leftover-body purge bounds how long one slow client can
 // hold all others. Expiry shuts the socket down, ending its blocked transfer.
 // A connection that has sent nothing holds none: its handshake has not begun.
+// HomeKit's server is bounded through web_stall.h.
 namespace web::stall {
 constexpr uint64_t handshake_us=5000000,head_us=5000000;
 // A response or unread body of known size gets a base allowance plus time at
@@ -27,7 +28,7 @@ esp_err_t prepare();
 // Bounds the request heads and purges of this server only.
 void serve(httpd_handle_t server);
 void release(httpd_handle_t server);
-// Used only by the HTTPS server task, one phase at a time.
+// The HTTPS server's deadline, used only by its task, one phase at a time.
 void arm(int socket,uint64_t timeout_us);
 void disarm();
 // Bounds one response sent by an HTTPS handler on the server task. Elsewhere,
