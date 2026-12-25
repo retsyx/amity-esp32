@@ -268,11 +268,7 @@ window.amityInterface=(()=>{
   });
   const reload=button('Refresh',()=>load()),cancel=button('Cancel',()=>d.close()),actions=document.createElement('div');save.disabled=true;save.className='primary';cancel.className='quiet';
   actions.className='actions';actions.append(reload,cancel,save);d.append(actions);
-  d.addEventListener('click',event=>{
-   if(event.target!==d)return;
-   const bounds=d.getBoundingClientRect();
-   if(event.clientX<bounds.left||event.clientX>=bounds.right||event.clientY<bounds.top||event.clientY>=bounds.bottom)cancel.click();
-  });
+  cancelOnBackdrop(d,()=>d.close());
   async function load(afterSave=false){
    if(loading||(busy&&!afterSave))return;loading=true;reload.disabled=true;save.disabled=true;if(!afterSave)dismissError(d);
    try{

@@ -190,6 +190,12 @@ def main():
             expect(d.locator('[data-adapter-id="2"]')).to_contain_text('Not configured');expect(input_for(d,2)).to_be_disabled()
             close(d);settings[MEMBER]['adapters'][2]['configured']=True;d=open_settings()
             expect(input_for(d,2)).to_be_enabled();passed('four stable socket numbers; configured wires editable without a sensor; unconfigured defaults read only; observed and saved values separated')
+            # Selecting text can end outside the dialog; only a press on the backdrop closes it.
+            start=len(settings_posts());input_for(d,3).fill('2.3.0.0');field=input_for(d,3).bounding_box();page.mouse.move(field['x']+field['width']/2,field['y']+field['height']/2)
+            page.mouse.down();page.mouse.move(5,5,steps=5);page.mouse.up();expect(d).to_be_visible();expect(input_for(d,3)).to_have_value('2.3.0.0')
+            box=d.bounding_box();page.mouse.click(box['x']+5,box['y']+5);expect(d).to_be_visible()
+            page.mouse.click(5,5);expect(d).to_have_count(0);assert len(settings_posts())==start;d=open_settings();expect(input_for(d,3)).to_have_value('A.B.0.0')
+            passed('dragging a text selection out of Settings keeps the edits; the backdrop closes it without saving')
             save=d.get_by_role('button',name='Save',exact=True);start=len(settings_posts())
             for invalid in ('1.0.1.0','F.F.F.F','invalid'):
                 input_for(d,3).fill(invalid);save.click();assert len(settings_posts())==start
