@@ -69,13 +69,17 @@ function transportError(error){
  if(!(error instanceof TypeError))return error;
  const lost=Error('Amity could not be reached. Check its power and Wi-Fi connection.');transportErrors.add(lost);return lost;
 }
+// A reply belongs to the session that sent the request. After that session has
+// ended, no request is sent and a failure changes nothing on the page.
 async function request(path,data,raw=false,signal){
+ const session=token,silent=Object.assign(Error(),{silent:true}),failure=error=>token===session?error:silent;
+ if(!session&&path!=='setup'&&path!=='login')throw silent;
  const headers={Authorization:`Bearer ${token}`};if(data!==undefined)headers['Content-Type']='application/json';
  const options={method:data===undefined?'GET':'POST',headers,body:data===undefined?undefined:JSON.stringify(data)};
  if(signal)options.signal=signal;
- let response;try{response=await fetch('/api/'+path,options);}catch(error){throw transportError(error);}
- if(response.status===401&&path!=='login'){if(!firmwareUpdating&&!hostnameReconnect){await showWelcome();if(!hostnameReconnect)message('');}throw Object.assign(Error(),{silent:true});}
- if(!response.ok){let e=await response.json().catch(()=>({error:'Request failed'}));const error=Error(e.error||e.message||'Request failed');error.status=response.status;error.code=e.code;error.retryAfter=Math.max(0,Math.min(60,Number(response.headers.get('Retry-After'))||0));throw error;}
+ let response;try{response=await fetch('/api/'+path,options);}catch(error){throw failure(transportError(error));}
+ if(response.status===401&&path!=='login'){if(token===session)await showWelcome();throw silent;}
+ if(!response.ok){let e=await response.json().catch(()=>({error:'Request failed'}));const error=Error(e.error||e.message||'Request failed');error.status=response.status;error.code=e.code;error.retryAfter=Math.max(0,Math.min(60,Number(response.headers.get('Retry-After'))||0));throw failure(error);}
  return raw?response:readResponseJSON(response);
 }
 function run(action){return async event=>{try{await action(event);}catch(e){reportError(e);}};}
@@ -560,13 +564,13 @@ async function refreshHomekit(){
  if(!token||homekitPolling||firmwareUpdating)return;
  homekitPolling=true;try{const state=await request('homekit');if(token&&!firmwareUpdating)renderHomekit(state);}finally{homekitPolling=false;}
 }
-async function refresh(){if(!token||polling||firmwareUpdating||hostnameReconnect)return;polling=true;try{
+async function refresh(){if(!token||polling||firmwareUpdating||hostnameReconnect)return;polling=true;const session=token,ended=()=>token!==session||firmwareUpdating||hostnameReconnect;try{
  if(configurationUnreadable){renderRemotes(await request('remotes'));return true;}
- const latest=await readStatus();if(firmwareUpdating||hostnameReconnect)return;
+ const latest=await readStatus();if(ended())return;
  state=latest;if(state.activity_error!==reportedActivityError){reportedActivityError=state.activity_error;if(state.activity_error)message(state.activity_error,true);}renderHostname(state.hostname);
  // HDMI startup failures last until restart; keep them on the Activities tab.
  setText($('hardwareError'),state.hardware_error||'');$('hardwareError').hidden=!state.hardware_error;if(state.current_activity!==standbyFrom)standbyFrom=null;updateActivityButtons();$('standby').hidden=!(state.current_activity>=0);
- await refreshPeerSignals();if(firmwareUpdating||hostnameReconnect)return;
+ await refreshPeerSignals();if(ended())return;
  renderDiagnostics();
  renderDeviceNames();
  if(scanAfter!==null){
@@ -608,7 +612,7 @@ async function enter(){
 }
 async function showWelcome(){
  if(firmwareUpdating||hostnameReconnect)return;
- const setup=await request('setup');if(hostnameReconnect)return;renderHostname(setup.hostname);showLogin();
+ const session=token,setup=await request('setup');if(hostnameReconnect||token!==session)return;renderHostname(setup.hostname);showLogin();message('');
  if(setup.required){$('login').hidden=true;$('onboarding').hidden=false;}
 }
 $('setupForm').addEventListener('submit',run(async e=>{

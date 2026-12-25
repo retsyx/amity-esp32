@@ -274,6 +274,39 @@ function fixture({adapter=false,faults:initial=[]}={}){
  signals.values.remotes.remotes[0].rssi=null;await signals.tick();assert.deepEqual(rows()[9],['Siri Remote, Gen 3',' · ','','','80% battery']);
  signals.fail('system');await signals.tick();assert.deepEqual(rows().filter((_,index)=>index%2===0),['Firmware ','Wi-Fi ','Remote ']);
  assert.deepEqual(signals.message(),{text:'',error:false},'A diagnostics read failure is not a polling failure');
+ // A reply belongs to the session that sent the request. Once that session has
+ // ended, it neither replaces what the page says nor leads to more requests.
+ const reset='Factory reset started. Add the device to your home again using its original Matter code.';
+ const refusal=status=>ui=>ui.response(status===401?{error:'Login required'}:{error:'Factory reset is pending. Restarting.'},status);
+ const settled=ui=>ui.response(ui.status);
+ for(const [id,event,route,text] of [['reboot','click','reboot','Restarting Amity.'],['changePassword','submit','password','Password changed.'],['factoryReset','click','factory-reset',reset]]){
+  for(const reply of [settled,refusal(401),refusal(503)]){
+   const ending=fixture();await ending.initialize();ending.values[route]={ok:true};
+   let answer;ending.faults.set('activity-editor/status',()=>new Promise(resolve=>{answer=resolve;}));await ending.tick();
+   await ending.get(id).listeners[event][0]({preventDefault(){}});assert.deepEqual(ending.message(),{text,error:false});
+   const sent=ending.calls.length;answer(reply(ending));await flush();
+   assert.deepEqual(ending.message(),{text,error:false},'A late reply must not replace: '+text);
+   assert.equal(ending.get('login').hidden,id==='factoryReset');
+   assert.equal(ending.calls.length,sent,'An ended session sends no more requests');
+  }
+ }
+ // The poll can also be refused before the page has read the reply that ends
+ // the session. The login form it asks for then arrives after that reply.
+ const crossed=fixture();await crossed.initialize();let accepted,described;
+ crossed.faults.set('password',()=>new Promise(resolve=>{accepted=resolve;}));crossed.faults.set('setup',()=>new Promise(resolve=>{described=resolve;}));
+ crossed.faults.set('activity-editor/status',()=>refusal(401)(crossed));
+ const changing=crossed.get('changePassword').listeners.submit[0]({preventDefault(){}});await crossed.tick();assert.ok(described);
+ accepted(crossed.response({ok:true}));await changing;described(crossed.response(crossed.values.setup));await flush();
+ assert.deepEqual(crossed.message(),{text:'Password changed.',error:false});assert.equal(crossed.get('login').hidden,false);
+ // Nor does it end the session that has begun since. Its own refusal does.
+ const again=fixture();await again.initialize();let old;
+ again.faults.set('activity-editor/status',()=>new Promise(resolve=>{old=resolve;}));await again.tick();
+ again.evaluate("showLogin();token='next';$('login').hidden=true;$('admin').hidden=false;message('Saved.');");
+ old(refusal(401)(again));await flush();
+ assert.equal(again.evaluate('token'),'next');assert.equal(again.get('admin').hidden,false);assert.deepEqual(again.message(),{text:'Saved.',error:false});
+ again.faults.set('activity-editor/status',()=>refusal(401)(again));await again.tick();
+ assert.equal(again.evaluate('token'),'');assert.equal(again.get('login').hidden,false);assert.deepEqual(again.message(),{text:'',error:false});
+
  // A lost connection and a file that is not a backup are explained in plain
  // words, not in the browser's own.
  const unreachable='Amity could not be reached. Check its power and Wi-Fi connection.';
