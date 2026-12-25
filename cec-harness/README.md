@@ -1450,7 +1450,7 @@ remote does: the main must list it as disconnected and both must keep its last
 level for three seconds. With no remote paired, both publish a full battery
 that is not charging. Each wait first requires the main's remote list to show
 the expected earliest remote, connection and level, and allows the main's
-30-second battery poll.
+25-second battery poll.
 
 `--test stopped_search` needs a main that has no time for a search when Pair and
 Stop are pressed. `with keyboard.wake_slowly():` wakes a sleeping keyboard but

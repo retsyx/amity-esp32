@@ -228,7 +228,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             stop-pairing-storing-keys stop-pairing-storing-keys-matter stop-pairing-saved storing-keys-beside-sleeping
             stop-pairing-search stop-pairing-connect stop-pairing-security stop-pairing-closing-reasons saved-layout disconnect-held-key
             changed-layout lost-layout-validation layout-without-hash short-reports long-reports long-reports-raised
-            mtu-refused mtu-unanswered two-remotes unpair-one-keeps-other
+            mtu-refused mtu-unanswered idle-link idle-link-battery-read idle-link-battery-notified
+            two-remotes unpair-one-keeps-other
             unpair-beside-sleeping unpair-first-order pairing-full pairing-while-connected
             pairing-resumes-background restart-order earlier-firmware-bond remote-backoff unpair-while-searching reconnect-setup-loss
             reconnect-remote-asks-first reconnect-encryption-fails reconnect-encryption-stuck

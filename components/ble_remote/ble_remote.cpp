@@ -121,7 +121,7 @@ struct Link {
     Profile profile;
     // Link timing and signal strength for the link up/down log lines and status.
     int64_t connect_started_us = 0, link_up_us = 0, next_rssi_sample = 0, rssi_sampled_us = 0;
-    int64_t next_battery_read = 0;
+    int64_t next_read = 0;
     int8_t last_rssi = 0;
     bool have_rssi = false;
 };
@@ -658,8 +658,9 @@ void log_link_up(int index, uint32_t serial) {
              static_cast<long long>((link->link_up_us - link->connect_started_us) / 1000), rssi);
 }
 
-// NimBLE logs several lines for every attempt to connect. The log is small, so
-// attempts repeated after a refused key are kept out of it.
+// NimBLE logs several lines for every attempt to connect and one for every
+// read. The log is small, so attempts repeated after a refused key and the
+// regular reads are kept out of it.
 class QuietHost {
 public:
     explicit QuietHost(bool repeated) : quiet(repeated) {
@@ -1856,21 +1857,29 @@ void worker(void *) {
             if (serial) sample_rssi(int(i), serial);
         }
         // Read-only characteristics (or failed subscriptions) still get refreshed.
+        // A remote's controller that receives nothing encrypted for 30 s asks for
+        // it, and that delays the remote's reports. So every remote is read, if
+        // only for the traffic: an unpolled value is older than its last report.
         for (size_t i = 0; i < kMaxRemotes; ++i) {
             uint32_t serial = 0;
             uint16_t handle = kNoLink;
-            std::vector<BatteryCharacteristic> battery_reads;
+            std::vector<BatteryCharacteristic> reads;
             {
                 Guard lock;
                 Link &link = links[i];
-                if (link.serial && link.ready && !link.forgetting && esp_timer_get_time() >= link.next_battery_read) {
-                    battery_reads = link.profile.batteries;
-                    link.next_battery_read = esp_timer_get_time() + 30000000;
+                if (link.serial && link.ready && !link.forgetting && esp_timer_get_time() >= link.next_read) {
+                    const Profile &profile = link.profile;
+                    for (const auto &entry : profile.batteries) if (entry.poll) reads.push_back(entry);
+                    if (reads.empty() && !profile.batteries.empty()) reads.push_back(profile.batteries.front());
+                    if (reads.empty() && !profile.input_reports.empty())
+                        reads.push_back({profile.input_reports.front().handle, 0, false});
+                    link.next_read = esp_timer_get_time() + 25000000;
                     serial = link.serial;
                     handle = link.handle;
                 }
             }
-            for (const auto &entry : battery_reads) if (entry.poll && !read_attribute(handle, entry.handle)) {
+            const QuietHost quiet(!reads.empty());
+            for (const auto &entry : reads) if (!read_attribute(handle, entry.handle) && entry.poll) {
                 Guard lock;
                 Link *link = live(int(i), serial);
                 if (link && link->ready && !link->forgetting)

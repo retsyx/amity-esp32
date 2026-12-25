@@ -12,7 +12,7 @@ from .trace import event
 
 
 # The main reads a remote's battery when the remote connects and on each
-# notification, and polls it every 30 seconds.
+# notification, and polls it every 25 seconds.
 SETTLE_SECONDS = 40
 # Hold an unchanged observation this long after another remote's change.
 HOLD_SECONDS = 3

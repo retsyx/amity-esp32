@@ -124,6 +124,9 @@ struct Conn {
     uint16_t handle; int device; ble_gap_event_fn *callback; void *token; ble_gap_conn_desc descriptor;
     uint16_t mtu = 23; // A notification carries at most three bytes less.
     bool mtu_asked = false;
+    // When the host last sent a request, and the longest time without one. After
+    // 30 s without anything encrypted the remote's controller asks for something.
+    int64_t requested_at = 0, longest_silence = 0;
 };
 std::vector<Conn> conns;
 ble_gap_event_fn *scan_callback;
@@ -153,6 +156,11 @@ enum class MtuAnswer { Granted, Refused, None } mtu_answer = MtuAnswer::Granted;
 unsigned mtu_requests;
 bool key_during_mtu_request;
 std::vector<uint16_t> subscribed_mtus; // The MTU at each subscription.
+// A Battery Service, if any: its level can be read, and perhaps notified.
+enum class Battery { None, ReadOnly, Notified } battery = Battery::None;
+uint8_t battery_level = 100;
+// A key pressed and released while the answer to a read is awaited.
+bool key_during_read;
 
 bool same(const ble_addr_t &a, const ble_addr_t &b) { return (a.type & 1) == (b.type & 1) && !memcmp(a.val, b.val, 6); }
 int device_of(const ble_addr_t &address) {
@@ -261,6 +269,13 @@ Conn *conn(uint16_t handle) {
     for (auto &entry : conns) if (entry.handle == handle) return &entry;
     return nullptr;
 }
+// The host sends a request on an encrypted link.
+Conn *request(uint16_t handle) {
+    Conn *entry = conn(handle);
+    if (!entry) return nullptr;
+    entry->longest_silence = std::max(entry->longest_silence, now - std::exchange(entry->requested_at, now));
+    return entry;
+}
 Conn *conn_of(int device) {
     for (auto &entry : conns) if (entry.device == device) return &entry;
     return nullptr;
@@ -303,6 +318,7 @@ void complete_connect(int status, const Connect &attempt, uint16_t handle, int d
                                [&](const ble_addr_t &a) { return same(a, devices[device].address); }));
         else assert(device_of(attempt.target) == device);
         Conn entry{handle, device, attempt.callback, attempt.token, {}};
+        entry.requested_at = now;
         entry.descriptor.conn_handle = handle;
         entry.descriptor.peer_id_addr = devices[device].address;
         entry.descriptor.peer_id_addr.type &= 1;
@@ -456,7 +472,7 @@ void refused_link() {
 }
 size_t log_lines() { return warnings.size() + infos.size() + host_log_calls; }
 
-// NimBLE logs each of its GAP procedures at INFO.
+// NimBLE logs each of its GAP procedures and GATT reads at INFO.
 void host_log() { if (host_log_level >= ESP_LOG_INFO) ++host_log_calls; }
 
 // The retries a pairing search started, from their log lines.
@@ -855,9 +871,10 @@ int ble_gattc_disc_all_svcs(uint16_t handle, ble_gatt_disc_svc_fn *callback, voi
     if (fake::discovery_error) return fake::discovery_error;
     const ble_gatt_error success{}, done{BLE_HS_EDONE, 0};
     const ble_gatt_svc service{1, 10, fake::uuid(0x1812)}, gatt{11, 14, fake::uuid(0x1801)},
-        long_service{21, 30, fake::uuid(0x1812)};
+        battery{15, 18, fake::uuid(0x180f)}, long_service{21, 30, fake::uuid(0x1812)};
     callback(handle, &success, &service, token);
     if (fake::database_hash) callback(handle, &success, &gatt, token);
+    if (fake::battery != fake::Battery::None) callback(handle, &success, &battery, token);
     if (fake::long_reports) callback(handle, &success, &long_service, token);
     callback(handle, &done, nullptr, token); return 0;
 }
@@ -870,6 +887,14 @@ int ble_gattc_disc_all_chrs(uint16_t handle, uint16_t start, uint16_t end, ble_g
         callback(handle, &success, &hash, token);
         callback(handle, &done, nullptr, token); return 0;
     }
+    if (start == 15) {
+        assert(end == 18);
+        const bool notified = fake::battery == fake::Battery::Notified;
+        const ble_gatt_chr level{16, 17, uint8_t(BLE_GATT_CHR_PROP_READ | (notified ? BLE_GATT_CHR_PROP_NOTIFY : 0)),
+                                 fake::uuid(0x2a19)};
+        callback(handle, &success, &level, token);
+        callback(handle, &done, nullptr, token); return 0;
+    }
     assert((start == 1 || (start == 21 && fake::long_reports)) && end == start + 9);
     const ble_gatt_chr map{uint16_t(start + 1), uint16_t(start + 2), BLE_GATT_CHR_PROP_READ, fake::uuid(0x2a4b)};
     const ble_gatt_chr report{uint16_t(start + 3), uint16_t(start + 4), BLE_GATT_CHR_PROP_NOTIFY, fake::uuid(0x2a4d)};
@@ -879,18 +904,30 @@ int ble_gattc_disc_all_chrs(uint16_t handle, uint16_t start, uint16_t end, ble_g
 }
 int ble_gattc_disc_all_dscs(uint16_t handle, uint16_t start, uint16_t end, ble_gatt_dsc_fn *callback, void *token) {
     if (!fake::conn(handle)) return BLE_HS_ENOTCONN;
-    assert((start == 5 || (start == 25 && fake::long_reports)) && end == start + 5);
     const ble_gatt_error success{}, done{BLE_HS_EDONE, 0};
+    if (start == 17) {
+        const ble_gatt_dsc ccc{18, fake::uuid(0x2902)};
+        if (fake::battery == fake::Battery::Notified) callback(handle, &success, start, &ccc, token);
+        callback(handle, &done, start, nullptr, token); return 0;
+    }
+    assert((start == 5 || (start == 25 && fake::long_reports)) && end == start + 5);
     const ble_gatt_dsc ccc{uint16_t(start + 1), fake::uuid(0x2902)}, reference{uint16_t(start + 2), fake::uuid(0x2908)};
     callback(handle, &success, start, &ccc, token);
     callback(handle, &success, start, &reference, token);
     callback(handle, &done, start, nullptr, token); return 0;
 }
 int ble_gattc_read_long(uint16_t handle, uint16_t attr_handle, uint16_t, ble_gatt_attr_fn *callback, void *token) {
-    const auto *entry = fake::conn(handle);
+    const auto *entry = fake::request(handle);
     if (!entry) return BLE_HS_ENOTCONN;
+    fake::host_log();
+    if (fake::key_during_read) {
+        assert(!fake::recursive_depth); // The host task delivers the key at once.
+        fake::notify(5, {0x01}, entry->device);
+        fake::notify(5, {0x00}, entry->device);
+    }
     constexpr uint8_t reference[] = {0, 1};
-    assert(attr_handle == 3 || attr_handle == 7 || (attr_handle == 13 && fake::database_hash) ||
+    assert(attr_handle == 3 || attr_handle == 5 || attr_handle == 7 || (attr_handle == 13 && fake::database_hash) ||
+           (attr_handle == 17 && fake::battery != fake::Battery::None) ||
            ((attr_handle == 23 || attr_handle == 27) && fake::long_reports));
     os_mbuf mbuf{reference, sizeof(reference)};
     if (attr_handle == 3) mbuf = {fake::report_map, sizeof(fake::report_map)};
@@ -904,6 +941,7 @@ int ble_gattc_read_long(uint16_t handle, uint16_t attr_handle, uint16_t, ble_gat
         }
         mbuf = {fake::hash, sizeof(fake::hash)};
     }
+    if (attr_handle == 17) mbuf = {&fake::battery_level, 1};
     ble_gatt_attr attr{attr_handle, 0, &mbuf};
     const ble_gatt_error success{}, done{BLE_HS_EDONE, 0};
     callback(handle, &success, &attr, token);
@@ -911,9 +949,11 @@ int ble_gattc_read_long(uint16_t handle, uint16_t attr_handle, uint16_t, ble_gat
 }
 int ble_gattc_write_flat(uint16_t handle, uint16_t attr, const void *value, uint16_t length,
                         ble_gatt_attr_fn *callback, void *token) {
-    const auto *entry = fake::conn(handle);
+    const auto *entry = fake::request(handle);
     if (!entry) return BLE_HS_ENOTCONN;
-    assert((attr == 6 || (attr == 26 && fake::long_reports)) && length == 2 && static_cast<const uint8_t *>(value)[0] == 1);
+    assert((attr == 6 || (attr == 26 && fake::long_reports) ||
+            (attr == 18 && fake::battery == fake::Battery::Notified)) && length == 2 &&
+           static_cast<const uint8_t *>(value)[0] == 1);
     ++fake::ccc_writes;
     fake::subscribed_mtus.push_back(entry->mtu);
     const ble_gatt_error success{};
@@ -1502,6 +1542,32 @@ int main(int argc, char **argv) {
         assert(fake::remote().connected);
         fake::notify(5, {0x01}); // Still held after reconnecting: a new press.
         assert(fake::positive_keys == 2 && fake::key_releases == 0);
+    } else if (scenario.rfind("idle-link", 0) == 0) {
+        // Amity asks a connected remote for something at least every 28 s, so
+        // that the remote's controller never has to, which delays its reports.
+        if (scenario == "idle-link-battery-read") fake::battery = fake::Battery::ReadOnly;
+        else if (scenario == "idle-link-battery-notified") fake::battery = fake::Battery::Notified;
+        fake::record_keys();
+        fake::run_steps(1);
+        fake::complete_connect();
+        fake::run_steps(1);
+        assert(fake::remote().connected && fake::positive_keys == 0);
+        assert(fake::remote().battery_percent == (fake::battery == fake::Battery::None ? -1 : 100));
+        if (fake::battery == fake::Battery::Notified) fake::notify(17, {80});
+        fake::battery_level = 60;
+        const auto start = fake::now;
+        const auto lines = fake::log_lines();
+        fake::key_during_read = true;
+        fake::run_steps(400);
+        assert(fake::now >= start + 180000000);
+        const auto *link = fake::conn_of(0);
+        assert(link && std::max(link->longest_silence, fake::now - link->requested_at) <= 28000000);
+        assert(fake::positive_keys && fake::key_releases == fake::positive_keys);
+        // The reads stay out of the small log, and a level that the remote
+        // reports itself is never replaced.
+        assert(fake::log_lines() == lines && fake::host_log_level == ESP_LOG_INFO);
+        assert(fake::remote().battery_percent == (fake::battery == fake::Battery::None ? -1 :
+                                                 fake::battery == fake::Battery::ReadOnly ? 60 : 80));
     } else if (scenario == "short-reports" || scenario.rfind("long-reports", 0) == 0) {
         // Only a keyboard with a report that does not fit is asked for a larger
         // MTU, before Amity subscribes to that report: when it is paired and when
