@@ -10,6 +10,8 @@
 // What the functions cut from esp_hap_ip_services.c use, and their
 // declarations: the handlers lose their static there.
 #include "sdkconfig.h"
+#include "esp_hap_acc.h"
+#include "esp_hap_controllers.h"
 #include "esp_hap_database.h"
 #include "esp_hap_main.h"
 #include "esp_hap_network_io.h"
@@ -35,6 +37,7 @@ int hap_httpd_get_data(httpd_req_t *req, char *buffer, int len);
 int hap_http_pair_verify_handler(httpd_req_t *req);
 int hap_http_pairings_handler(httpd_req_t *req);
 int hap_http_get_accessories(httpd_req_t *req);
+int hap_http_post_identify(httpd_req_t *req);
 void hap_http_send_notif(void);
 // The transport with the server's size_t, which is unsigned on the target.
 static inline int encrypted_send(httpd_handle_t hd, int sockfd, const char *buf, size_t buf_len, int flags) {

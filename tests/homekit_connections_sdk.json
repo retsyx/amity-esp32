@@ -22,6 +22,11 @@
     },
     {
       "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
+      "name": "hap_http_post_identify",
+      "replace": [["static int hap_http_post_identify", "int hap_http_post_identify"]]
+    },
+    {
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
       "name": "hap_http_json_flush_chunk"
     },
     {

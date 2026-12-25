@@ -143,6 +143,20 @@
       "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_network_io.c",
       "find": "\tif (session && (session->state == STATE_INVALID))\n\t\treturn HAP_FAIL;\n",
       "replace": ""
+    },
+    {
+      "id": "unread-identify-kept-paired",
+      "check": "a stranger that does not read its answers is closed on a paired Amity",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
+      "find": "\t\treturn httpd_resp_send(req, buf, strlen(buf));\n\t} else {",
+      "replace": "\t\thttpd_resp_send(req, buf, strlen(buf));\n\t} else {"
+    },
+    {
+      "id": "unread-identify-kept-unpaired",
+      "check": "a stranger that does not read its answers is closed on an unpaired Amity",
+      "file": "third_party/esp-homekit-sdk/components/esp_hap_core/src/esp_hap_ip_services.c",
+      "find": "\t\tif (httpd_send(req, buf, strlen(buf)) != (int)strlen(buf))\n\t\t\treturn HAP_FAIL;\n",
+      "replace": "\t\thttpd_send(req, buf, strlen(buf));\n"
     }
   ]
 }

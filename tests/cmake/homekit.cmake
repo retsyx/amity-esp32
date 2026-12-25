@@ -145,9 +145,9 @@ elseif(AMITY_TEST_TIER STREQUAL sdk)
         LIBS homekit_connections_sdk ${homekit_httpd} core_fakes
         DEFINES ${homekit_limits}
         REGISTRY
-        SCENARIOS idle-strangers oldest-stranger place-of-older pipelined-stranger quietest-controller
-            home-removed controller-removed closed-requests queue-full place-reused unread-response
-            slow-heads slow-controller)
+        SCENARIOS idle-strangers oldest-stranger place-of-older pipelined-stranger pipelined-controller
+            quietest-controller home-removed controller-removed closed-requests queue-full place-reused
+            unread-response unread-identify-paired unread-identify-unpaired slow-heads slow-controller)
 
     amity_python_tests(
         homekit_crypto_test.py

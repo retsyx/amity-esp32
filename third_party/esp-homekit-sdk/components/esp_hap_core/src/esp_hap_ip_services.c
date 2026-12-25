@@ -1337,17 +1337,22 @@ static struct httpd_uri hap_pairings = {
 static int hap_http_post_identify(httpd_req_t *req)
 {
 	char buf[100];
+	/* Any device on the network may send this request. If it does not take the
+	 * answer, a failure closes its connection. Otherwise each further request
+	 * would hold every controller for the send timeout again.
+	 */
 	if (is_accessory_paired()) {
 		httpd_resp_set_status(req, HTTPD_400);
 		httpd_resp_set_type(req, "application/hap+json");
 		snprintf(buf, sizeof(buf),"{\"status\":-70401}");
-		httpd_resp_send(req, buf, strlen(buf));
+		return httpd_resp_send(req, buf, strlen(buf));
 	} else {
 		hap_acc_t *ha = hap_get_first_acc();
         __hap_acc_t *_ha = (__hap_acc_t *)ha;
 		_ha->identify_routine(ha);
 		snprintf(buf, sizeof(buf), "HTTP/1.1 %s\r\n\r\n", HTTPD_204);
-		httpd_send(req, buf, strlen(buf));
+		if (httpd_send(req, buf, strlen(buf)) != (int)strlen(buf))
+			return HAP_FAIL;
 	}
 	return HAP_SUCCESS;
 }

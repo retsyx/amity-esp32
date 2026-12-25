@@ -38,6 +38,7 @@ void hap_disable_all_char_notif(int index);
 #include <condition_variable>
 #include <csignal>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <netinet/tcp.h>
@@ -55,10 +56,10 @@ hap_priv_t hap_priv;
 namespace {
 std::atomic<unsigned> notifications{0};
 std::vector<std::string> disconnected;
-// The accessories are sent in this many parts of 999 bytes, more than the
-// buffers of a connection that nobody reads can hold.
-constexpr int accessories_parts = 1024;
-std::atomic<bool> sending_accessories{false};
+// The accessories are sent in this many parts of 999 bytes. A connection that
+// nobody reads can hold fewer.
+int accessories_parts = 1024;
+std::atomic<int> accessories_requests{0};
 }
 
 // Cryptography: ciphertext is plaintext, and every signature is valid.
@@ -118,9 +119,14 @@ void hap_disable_all_char_notif(int) {}
 void hap_send_notification_unlocked(void *) { ++notifications; }
 int hap_prepare_json_database(char *, int, void (*flush)(char *, void *), httpd_req_t *req) {
     std::string part(999, 'a');
-    sending_accessories = true;
+    ++accessories_requests;
     for (int i = 0; i < accessories_parts; ++i) flush(part.data(), req);
     return HAP_SUCCESS;
+}
+hap_acc_t *hap_get_first_acc(void) {
+    static __hap_acc_t accessory;
+    accessory.identify_routine = [](hap_acc_t *) { return HAP_SUCCESS; };
+    return reinterpret_cast<hap_acc_t *>(&accessory);
 }
 
 namespace {
@@ -307,7 +313,7 @@ uint16_t free_port(int type) {
 
 using Handler = int (*)(httpd_req_t *);
 Handler verify_handler = hap_http_pair_verify_handler, pairings_handler = hap_http_pairings_handler,
-        accessories_handler = hap_http_get_accessories;
+        accessories_handler = hap_http_get_accessories, identify_handler = hap_http_post_identify;
 // Reads the body and takes the HAP lock, as hap_locked_request() does.
 esp_err_t locked_request(httpd_req_t *req) {
     std::string bytes(req->content_len, '\0');
@@ -326,15 +332,13 @@ esp_err_t locked_request(httpd_req_t *req) {
     return result;
 }
 
-// Ignores that the answer did not reach a closed connection, as
-// hap_http_post_identify() does.
 std::atomic<int> identified{0};
 std::function<void()> on_first_identify;
 esp_err_t identify_request(httpd_req_t *req) {
-    if (++identified == 1) on_first_identify();
-    httpd_resp_send(req, nullptr, 0);
-    return ESP_OK;
+    if (++identified == 1 && on_first_identify) on_first_identify();
+    return locked_request(req);
 }
+const std::string already_paired = "{\"status\":-70401}";
 // Several requests that arrive together, without waiting for the answers.
 std::string identify_requests(int count, size_t padding = 0) {
     std::string text;
@@ -363,7 +367,7 @@ public:
         const httpd_uri_t verify{"/pair-verify", HTTP_POST, locked_request, &verify_handler};
         const httpd_uri_t pairings{"/pairings", HTTP_POST, locked_request, &pairings_handler};
         const httpd_uri_t accessories{"/accessories", HTTP_GET, locked_request, &accessories_handler};
-        const httpd_uri_t identify{"/identify", HTTP_POST, identify_request, nullptr};
+        const httpd_uri_t identify{"/identify", HTTP_POST, identify_request, &identify_handler};
         CHECK(httpd_register_uri_handler(hap_priv.server, &verify) == ESP_OK &&
               httpd_register_uri_handler(hap_priv.server, &pairings) == ESP_OK &&
               httpd_register_uri_handler(hap_priv.server, &accessories) == ESP_OK &&
@@ -375,23 +379,24 @@ public:
         task_.join();
     }
 
-    // The client ports of the connections the server holds.
-    std::set<uint16_t> clients() {
+    // The client port and the server's socket of each connection it holds.
+    std::map<uint16_t, int> clients() {
         struct Snapshot {
             std::mutex mutex;
             std::condition_variable done;
-            std::optional<std::set<uint16_t>> ports;
+            std::optional<std::map<uint16_t, int>> ports;
         } snapshot;
         const auto take = [](void *argument) {
             auto &result = *static_cast<Snapshot *>(argument);
             int sockets[places];
             size_t count = places;
             CHECK(httpd_get_client_list(hap_priv.server, &count, sockets) == ESP_OK);
-            std::set<uint16_t> ports;
+            std::map<uint16_t, int> ports;
             for (size_t i = 0; i < count; ++i) {
                 sockaddr_in peer{};
                 socklen_t size = sizeof(peer);
-                if (!getpeername(sockets[i], reinterpret_cast<sockaddr *>(&peer), &size)) ports.insert(ntohs(peer.sin_port));
+                if (!getpeername(sockets[i], reinterpret_cast<sockaddr *>(&peer), &size))
+                    ports.emplace(ntohs(peer.sin_port), sockets[i]);
             }
             const std::lock_guard lock(result.mutex);
             result.ports = std::move(ports);
@@ -510,9 +515,9 @@ void place_of_older() {
     CHECK(controller->controls());
 }
 
-// A stranger that was shut down keeps its place until the requests that it sent
-// together are served. Connections that wait meanwhile cost no controller its
-// connection, and get in afterwards.
+// A stranger that sent several requests together and was shut down before all
+// were served leaves with the first answer that cannot be sent. Connections that
+// wait meanwhile cost no controller its connection, and get in afterwards.
 void pipelined_stranger() {
     Server server;
     pair(0, "phone");
@@ -525,10 +530,39 @@ void pipelined_stranger() {
         last = std::make_unique<Connection>();
     };
     stranger->send_all(identify_requests(4));
-    CHECK(stranger->response() == "");
+    CHECK(stranger->response() == already_paired);
     server.settle();
     server.wait_for(*last);
-    CHECK(identified > 2);  // The third finds the server full.
+    CHECK(identified == 3);  // The third finds the server full.
+    for (const auto &controller : controllers) CHECK(!controller->closed() && controller->controls());
+    CHECK(server.sessions() == required && server.clients().size() == size_t(most));
+}
+
+// The quietest controller, once shut down, keeps its place until a request that
+// it sent before is served. Connections that wait meanwhile cost no other
+// controller its connection, and get in afterwards.
+void pipelined_controller() {
+    Server server;
+    pair(0, "phone");
+    accessories_parts = 1;
+    Connections controllers;
+    for (int i = 0; i <= required; ++i) controllers.push_back(server.open("phone"));
+    const auto quietest = std::move(controllers.front());
+    controllers.erase(controllers.begin());
+    std::unique_ptr<Connection> next, last;
+    // While the first of three requests is served, the other controllers send
+    // one each and two more connections arrive.
+    on_first_identify = [&] {
+        amity_fake::advance_ms(1);
+        for (const auto &controller : controllers) controller->send_all(pairings_request(HAP_METHOD_LIST_PAIRINGS));
+        next = std::make_unique<Connection>();
+        last = std::make_unique<Connection>();
+    };
+    const std::string accessories = "GET /accessories HTTP/1.1\r\nHost: amity\r\n\r\n";
+    quietest->send_all(identify_requests(1) + accessories + accessories);
+    for (const auto &controller : controllers) CHECK(controller->response());
+    server.wait_for(*last);
+    CHECK(accessories_requests == 2);  // The second finds the server full.
     for (const auto &controller : controllers) CHECK(!controller->closed() && controller->controls());
     CHECK(server.sessions() == required && server.clients().size() == size_t(most));
 }
@@ -598,7 +632,8 @@ void controller_removed() {
 }
 
 // Requests that a controller sent together are not served once its connection
-// was closed, although they are already decrypted.
+// was closed, although they are already decrypted. The one that was being served
+// is still answered.
 void closed_requests() {
     Server server;
     pair(0, "hub");
@@ -607,11 +642,11 @@ void closed_requests() {
     on_first_identify = [] {
         hap_amity_lock();
         hap_close_sessions_of_ctrl(&hap_priv.controllers[1]);
-        hap_close_marked_sessions(nullptr);
         hap_amity_unlock();
     };
     // Each is longer than what the server reads ahead.
     phone->send_all(identify_requests(4, 200));
+    CHECK(phone->response() == already_paired);
     CHECK(phone->closed(patience) && server.sessions() == 1 && identified == 1);
     CHECK(hub->controls());
 }
@@ -665,7 +700,7 @@ void unread_response() {
     phone.verify("phone");
     CHECK(!setsockopt(hap_priv.sessions[1]->conn_identifier, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer)));
     phone.send_all("GET /accessories HTTP/1.1\r\nHost: amity\r\n\r\n");
-    while (!sending_accessories) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    while (!accessories_requests) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     const auto started = std::chrono::steady_clock::now();
     CHECK(tablet->controls());
     const auto waited = std::chrono::steady_clock::now() - started;
@@ -674,6 +709,33 @@ void unread_response() {
     CHECK(server.sessions() == 1 && phone.ends_within_a_record());
     CHECK(disconnected == std::vector<std::string>{"phone"});
     CHECK(tablet->controls());
+}
+
+// A stranger that sends requests and does not read the answers holds everyone
+// until one was not taken in time, and loses its connection although it still
+// does not read. One that took its answer stays connected.
+void unread_identify(bool paired) {
+    Server server;
+    if (paired) pair(0, "phone");
+    const auto reader = server.open();
+    reader->send_all(identify_requests(1));
+    CHECK(reader->answered(patience));
+    const int buffer = 16384;  // Keeps the system from choosing a size as it goes.
+    Connection stranger(buffer);
+    server.wait_for(stranger);
+    const int accepted = server.clients().at(stranger.port());
+    const timeval second{1, 0};
+    CHECK(!setsockopt(accepted, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer)) &&
+          !setsockopt(accepted, SOL_SOCKET, SO_SNDTIMEO, &second, sizeof(second)));
+    // Almost all that the connection can hold, as if for earlier requests.
+    const std::string answers(4096, 'a');
+    while (send(accepted, answers.data(), answers.size(), 0) > 0) {}
+    stranger.send_all(identify_requests(500));
+    const auto started = std::chrono::steady_clock::now();
+    // An answer that was taken in part gets the time twice. The rest is slack.
+    while (server.clients().count(stranger.port()))
+        CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(6));
+    CHECK(server.clients().count(reader->port()));
 }
 
 // Sends bytes, one each second, until the controller's request is answered.
@@ -748,6 +810,7 @@ int main(int argc, char **argv) {
         {"oldest-stranger", oldest_stranger},
         {"place-of-older", place_of_older},
         {"pipelined-stranger", pipelined_stranger},
+        {"pipelined-controller", pipelined_controller},
         {"quietest-controller", quietest_controller},
         {"home-removed", home_removed},
         {"controller-removed", controller_removed},
@@ -755,6 +818,8 @@ int main(int argc, char **argv) {
         {"queue-full", queue_full},
         {"place-reused", place_reused},
         {"unread-response", unread_response},
+        {"unread-identify-paired", [] { unread_identify(true); }},
+        {"unread-identify-unpaired", [] { unread_identify(false); }},
         {"slow-heads", slow_heads},
         {"slow-controller", slow_controller},
     });

@@ -31,6 +31,7 @@ Local adaptations:
   all sessions that end together, however few calls the server queues.
 - The first encrypted record that a controller does not take in time closes its
   session and drops the rest of the response, which runs under the HAP mutex.
+  An answer to /identify that is not taken in time closes its connection too.
 - HAP allocations and the HTTP task stack use PSRAM. Keystore operations use
   Amity's internal flash stack; the worker and event-loop stacks stay internal.
 - Removing HomeKit pairings targets only hap_ctrl; whole-partition erase disabled.
