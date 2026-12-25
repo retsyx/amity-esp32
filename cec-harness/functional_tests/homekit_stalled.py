@@ -1,4 +1,4 @@
-"""A HomeKit home keeps its control of Amity beside a connection that stalls."""
+"""A HomeKit home keeps its control of Amity while another connection stalls."""
 
 from contextlib import contextmanager
 import time
@@ -13,7 +13,10 @@ RIGHT = 7
 ANSWER_SECONDS = 2
 # Amity gives a request's head five seconds to arrive.
 SLOW_REQUEST_SECONDS = 5 + ANSWER_SECONDS
-# Longer than that, without any request.
+# Amity waits ten seconds for a device to take a part of an answer, and ten more
+# when the device took some of that part.
+VANISHED_SECONDS = 20 + ANSWER_SECONDS
+# Longer than a request's head may take, without any request.
 QUIET_SECONDS = 6
 
 
@@ -55,3 +58,12 @@ def test_homekit_slow_request():
         time.sleep(QUIET_SECONDS)
         home.assert_slow_request_closed()
         press(ANSWER_SECONDS, "after a quiet period")
+
+
+def test_homekit_vanished_device():
+    with _home(2) as (home, press):
+        home.vanish(2)
+        press(VANISHED_SECONDS, "after another device vanished")
+        home.assert_answer_unsent(2)
+        press(ANSWER_SECONDS, "once Amity had given up the vanished device")
+        home.reopen(2)

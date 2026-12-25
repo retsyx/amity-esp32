@@ -14,6 +14,8 @@ NOTIFY_SECONDS = 10
 # phone that comes home must not stay locked out by one.
 RETURN_SECONDS = 30
 REMOVE_SECONDS = 10
+# What Amity can send ahead without waiting for the device, rounded up.
+SENT_AHEAD_BYTES = 6000
 
 
 class HomeDeviceControl:
@@ -129,6 +131,16 @@ class HomeKitHome(HomeKitAccessory):
         """One device leaves and comes back."""
         step = self._step("device_returned", "home_reopen", {"number": number, "seconds": RETURN_SECONDS})
         self._require_connected(step, f"when device {number} came back")
+
+    def vanish(self, number):
+        """One device leaves the network while Amity sends it a long answer."""
+        self._step("device_vanished", "home_vanish", {"number": number})
+
+    def assert_answer_unsent(self, number):
+        """Check the harness itself: Amity had to wait only if it could not send its whole answer."""
+        device = self._step("checked", "home_report")["devices"][number - 1]
+        if device["taken_bytes"] + SENT_AHEAD_BYTES >= device["answer_bytes"]:
+            raise HomeKitError("The harness took the whole answer for its vanished device")
 
     def assert_notified(self, name, value, *, since, sender):
         """Every device but the sender must hear of the change on its own connection."""

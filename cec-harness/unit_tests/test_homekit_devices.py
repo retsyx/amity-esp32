@@ -186,6 +186,72 @@ class HomeDevicesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(home.report()["idle"], {"open": 0, "closed": 0, "refused": 0})
         self.assertEqual(len(accepted), 3)
 
+    async def test_a_vanished_device_takes_only_the_start_of_an_answer(self):
+        # The second is far more than a system keeps for a connection that nobody reads.
+        first, second = b"x" * 50_000, b"x" * 40_000_000
+        asked, delivered, ended = [], [], asyncio.Event()
+
+        async def serve(reader, writer):
+            writer.transport.set_write_buffer_limits(0)
+            try:
+                for answer in (first, second):
+                    asked.append(await reader.read(100))
+                    writer.write(answer)
+                    await writer.drain()
+                    delivered.append(len(answer))
+            except ConnectionError:
+                ended.set()
+            writer.close()
+
+        class Reader(asyncio.Protocol):
+            """aiohomekit's connection: answers in turn, and none after a timeout."""
+
+            transport = None
+
+            async def open(self):
+                self.pending, self.received = None, 0
+                self.transport, _ = await asyncio.get_running_loop().create_connection(
+                    lambda: self, *server.sockets[0].getsockname())
+
+            def data_received(self, data):
+                self.received += len(data)
+                if self.received == len(first):
+                    self.pending.set_result(SimpleNamespace(body=first))
+
+            async def get(self, target):
+                self.pending = asyncio.get_running_loop().create_future()
+                self.transport.write(target.encode())
+                try:
+                    return await asyncio.wait_for(self.pending, .5)
+                except BaseException:
+                    self.transport.write_eof()
+                    self.transport.close()
+                    raise
+
+            async def close(self):
+                self.transport.close()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        self.addAsyncCleanup(server.wait_closed)
+        self.addCleanup(server.close)
+        home = self.home(Accessory())
+        await home.open(2)
+        self.assertNotIn("taken_bytes", home.report()["devices"][1])
+        home.device(2).connection = Reader()
+        await home.device(2).connection.open()
+        await home.vanish(2)
+        for wait in (.2, .5):    # The second is after the request's timeout.
+            await asyncio.sleep(wait)
+            device = home.report()["devices"][1]
+            self.assertEqual(device["answer_bytes"], len(first))
+            self.assertGreater(device["taken_bytes"], 0)
+            self.assertEqual((delivered, ended.is_set()), ([len(first)], False))
+        self.assertEqual(asked, [b"/accessories"] * 2)
+        report = await home.reopen(2, 5)
+        await asyncio.wait_for(ended.wait(), 2)
+        self.assertEqual(self.states(report), {1: True, 2: True})
+        self.assertNotIn("taken_bytes", report["devices"][1])
+
     async def test_a_slow_request_sends_single_bytes_until_amity_closes_it(self):
         received, enough = [], asyncio.Event()
 
@@ -366,6 +432,18 @@ class HomeKitHomeTests(unittest.TestCase):
         with self.assertRaises(HomeKitError):
             home.open_slow_request()
 
+    def test_a_vanished_device_must_not_have_taken_the_whole_answer(self):
+        _, worker, home = self.home(2)
+        worker.replies["home_vanish"] = devices(True, True)
+        home.vanish(2)
+        self.assertEqual(worker.calls[-1], ("home_vanish", {"number": 2}))
+        worker.replies["home_report"] = report = devices(True, True)
+        report["devices"][1].update(answer_bytes=15600, taken_bytes=4000)
+        home.assert_answer_unsent(2)
+        report["devices"][1]["taken_bytes"] = 10000
+        with self.assertRaisesRegex(HomeKitError, "took the whole answer"):
+            home.assert_answer_unsent(2)
+
     def test_a_key_must_be_answered_in_time(self):
         clock = use_virtual_time(self)
         _, worker, home = self.home(1)
@@ -469,7 +547,7 @@ class StalledConnectionScenarioTests(unittest.TestCase):
         home.__enter__ = Mock(return_value=home)
         home.__exit__ = Mock(return_value=False)
         for name in ("open_devices", "open_slow_request", "assert_slow_request_closed", "assert_connected",
-                     "send_key_in_time"):
+                     "send_key_in_time", "vanish", "assert_answer_unsent", "reopen"):
             getattr(home, name).side_effect = record(name)
         activity = MagicMock(activity_id="one")
         activity.__enter__.return_value = activity
@@ -495,6 +573,14 @@ class StalledConnectionScenarioTests(unittest.TestCase):
             ("open_devices", 1), ("send_key_in_time", 1, stalled.RIGHT, 2), ("open_slow_request",),
             ("send_key_in_time", 1, stalled.RIGHT, 7), ("sleep", 6), ("assert_slow_request_closed",),
             ("send_key_in_time", 1, stalled.RIGHT, 2), ("assert_connected", "while another connection stalled")])
+
+    def test_a_key_is_pressed_while_and_after_amity_waits_for_the_vanished_device(self):
+        steps, _ = self.run_with(stalled.test_homekit_vanished_device)
+        self.assertEqual([step[:4] for step in steps], [
+            ("open_devices", 2), ("send_key_in_time", 1, stalled.RIGHT, 2), ("vanish", 2),
+            ("send_key_in_time", 1, stalled.RIGHT, 22), ("assert_answer_unsent", 2),
+            ("send_key_in_time", 1, stalled.RIGHT, 2), ("reopen", 2),
+            ("assert_connected", "while another connection stalled")])
 
     def test_an_unanswered_key_ends_the_scenario(self):
         with self.assertRaisesRegex(AssertionError, "not answered"):

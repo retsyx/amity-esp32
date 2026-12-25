@@ -35,7 +35,7 @@ _BASE_UUID = "-0000-1000-8000-0026BB765291"
 
 HAP_RESOURCE_ABSENT = -70409
 
-HOME_OPERATIONS = ("home_open", "home_reopen", "home_report", "home_open_idle", "home_close_idle",
+HOME_OPERATIONS = ("home_open", "home_reopen", "home_vanish", "home_report", "home_open_idle", "home_close_idle",
                    "home_notified", "home_remove")
 
 

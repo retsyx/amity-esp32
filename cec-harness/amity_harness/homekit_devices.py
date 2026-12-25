@@ -7,6 +7,7 @@ and records its loss. This module runs inside the private HomeKit worker.
 """
 
 import asyncio
+import socket
 import time
 
 
@@ -51,6 +52,7 @@ class HomeDevice:
         self.number, self.name = number, f"home device {number}"
         self.opened_ns = self.lost_ns = None
         self.changes = []
+        self.unread = self.answer = None
         self.connection = connection(self, pairing_data)
 
     @property
@@ -93,12 +95,39 @@ class HomeDevice:
         if reply.get(TLV.kTLVType_State) != TLV.M2 or TLV.kTLVType_Error in reply:
             raise DeviceError("Amity did not remove the pairing")
 
+    async def vanish(self):
+        """Ask for everything Amity offers, but take only the start of the answer.
+
+        For Amity the device leaves the network in the middle of that answer.
+        This keeps the socket open after aiohomekit has given up the request.
+        """
+        self.answer = len((await self.connection.get("/accessories")).body)
+        transport = self.connection.transport
+        transport.pause_reading()
+        self.unread = transport.get_extra_info("socket").dup()
+        # The least the system allows. More would hold the whole answer.
+        self.unread.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1)
+        self.request = asyncio.ensure_future(self.connection.get("/accessories"))
+
+    def taken(self):
+        """Count the bytes that arrived and nobody read."""
+        try:
+            return len(self.unread.recv(2 * self.answer, socket.MSG_PEEK))
+        except OSError:
+            return 0
+
     async def close(self):
+        if self.unread is not None:
+            self.unread.close()
+            self.unread = None
+            self.request.cancel()
+            await asyncio.gather(self.request, return_exceptions=True)
         await self.connection.close()
 
     def report(self):
         return {"number": self.number, "connected": self.connected,
-                "opened_ns": self.opened_ns, "lost_ns": self.lost_ns}
+                "opened_ns": self.opened_ns, "lost_ns": self.lost_ns,
+                **({"answer_bytes": self.answer, "taken_bytes": self.taken()} if self.unread is not None else {})}
 
 
 class IdleConnection(asyncio.Protocol):
@@ -191,6 +220,12 @@ class HomeDevices:
                 await asyncio.sleep(RETRY_SECONDS)
         return {**self.report(), "attempts": attempts, "seconds": round(time.monotonic() - started, 3)}
 
+    async def vanish(self, number):
+        """One device leaves the network in the middle of an answer, without closing its connection."""
+        await self.device(number).vanish()
+        await asyncio.sleep(PAUSE_SECONDS)
+        return self.report()
+
     async def open_idle(self, count, slow=False):
         """Open connections that stay idle or send slowly, only to the address a device verified."""
         connection = next(device.connection for device in self.devices.values() if device.connected)
@@ -253,8 +288,9 @@ class HomeDevices:
             await device.close()
 
     async def perform(self, operation, arguments):
-        operations = {"home_open": self.open, "home_reopen": self.reopen, "home_open_idle": self.open_idle,
-                      "home_close_idle": self.close_idle, "home_notified": self.notified, "home_remove": self.remove}
+        operations = {"home_open": self.open, "home_reopen": self.reopen, "home_vanish": self.vanish,
+                      "home_open_idle": self.open_idle, "home_close_idle": self.close_idle,
+                      "home_notified": self.notified, "home_remove": self.remove}
         if operation == "home_report":
             return self.report()
         return await operations[operation](**arguments)
