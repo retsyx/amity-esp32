@@ -1607,7 +1607,7 @@ empty membership. The reset acknowledgement proves durable scheduling; erased
 secondary Wi-Fi credentials prevent observing reset completion through HTTP.
 
 `--test firmware_save --firmware PATH` runs alone, with the same preparation,
-and stays outside `--test all`. It adds two secondaries, uploads the file and
+and stays outside `--test all`; the full suite runs it as a stage of its own. It adds two secondaries, uploads the file and
 saves an activity while the first secondary receives its image, after a quarter
 of it. The main tells the secondary about the saved activity right behind the
 image, so the secondary's confirmation of the image crosses it. The reported
@@ -1909,8 +1909,8 @@ from one source. The suite holds the bench lock
 `test-results/functional/amity-bench.lock`, flashes A onto every DUT, then runs
 in order: CEC responder clearing, factory reset of every DUT, `enrollment`,
 `ble_keyboard`, `all` with the upgrade to B, `consortium_four_duts_main4` with
-the upgrade to C, the soak browser test and, only if every earlier stage
-passed, the soak. A failed stage factory-resets the bench and later stages still
+the upgrade to C, `firmware_save`, the soak browser test and, only if every
+earlier stage passed, the soak. A failed stage factory-resets the bench and later stages still
 run. Standard output carries only stage results. RESULTS, under `test-results/`,
 keeps each stage's log and JSON report, the image checksums, `suite.log` (whose
 lines also record the Pi's Wi-Fi access point) and `exit`.

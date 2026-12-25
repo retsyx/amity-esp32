@@ -6,8 +6,9 @@
 # IMAGES holds amity-partition.bin (image A), amity-update-B.bin and
 # amity-update-C.bin, three distinct images built from one source. Every DUT is
 # flashed with A; the ordinary stage upgrades A -> B and the four-board stage
-# B -> C. A failed stage is recorded and the bench is factory-reset so later
-# stages still run. The soak runs last, and only if every earlier stage passed.
+# B -> C. The firmware-save stage then starts an update to B and abandons it. A
+# failed stage is recorded and the bench is factory-reset so later stages still
+# run. The soak runs last, and only if every earlier stage passed.
 #
 # Standard output carries stage results only. Stage logs, JSON evidence and
 # suite.log, whose stage lines also record the Pi's Wi-Fi access point, stay in
@@ -143,6 +144,8 @@ run_test ble-keyboard --test ble_keyboard || recover ble-keyboard
 run_test all --test all --firmware "$results/amity-update-B.bin" || recover all
 run_test consortium-main4 --test consortium_four_duts_main4 --firmware "$results/amity-update-C.bin" \
     || recover consortium-main4
+# It abandons the update that it starts, so every DUT keeps image C.
+run_test firmware-save --test firmware_save --firmware "$results/amity-update-B.bin" || recover firmware-save
 run_stage browser env PYTHONPATH=cec-harness "$python" -B cec-harness/browser_tests/soak_browser.py \
     || failed+=(browser)
 if [[ $soak -eq 0 ]]; then
