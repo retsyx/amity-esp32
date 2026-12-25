@@ -113,6 +113,10 @@ public:
     }
     uint8_t translated_key(uint8_t key) const;
     bool transmit_key(const Device&,uint8_t mapped,bool audio);
+    // The last playback press that transmit_key() submitted, and the result of
+    // a press. `press` is what last_playback_press() was right after it.
+    uint32_t last_playback_press()const{return playback_.last;}
+    void press_completed(uint32_t press,uint8_t mapped,bool delivered);
     bool transmit_release(const Device&,bool audio);
     void key_released(bool audio);
     void owner_audio_held(bool held){owner_audio_held_=held;}
@@ -248,7 +252,12 @@ private:
     enum class AddressBasis : uint8_t { Unscanned, Default, Reported, Chosen } address_basis_ = AddressBasis::Unscanned;
     uint8_t reporter_ = 15; // Who told a Reported address.
     uint16_t default_physical_ = 0xffff;
-    bool playing_ = false, owner_audio_held_ = false;
+    // Whether the source is playing, by the presses that it received. While the
+    // result of the last one is awaited, that one counts as received. Presses up
+    // to `received` change nothing: a later one was received, or they were for the
+    // source of an earlier activity.
+    struct Playback { bool playing = false, submitted = false, awaited = false; uint32_t last = 0, received = 0; } playback_;
+    bool owner_audio_held_ = false;
     bool audio_query_pending_ = false;
     uint64_t now_us_ = 0, audio_query_due_ = 0;
     // When each wire address was last asked for its OSD name, device type and

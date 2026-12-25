@@ -368,7 +368,7 @@ class RunnerTests(unittest.TestCase):
         expected = ["prepare_main", "test_hdmi_scan", "test_hdmi_scan_traffic", "test_reply_timing",
                     "test_usb_reboot", "test_http_redirect", "test_silent_connections",
                     "test_matter_accessory_local", "test_matter_accessory_remote", "test_matter_playback_state",
-                    "test_matter_setup_after_add",
+                    "test_lost_playback_press", "test_matter_setup_after_add",
                     "test_homekit_accessory_local", "test_homekit_accessory_remote", "test_homekit_devices",
                     "test_homekit_power_and_input",
                     "test_matter_volume_step_size", "test_homekit_volume_burst", "test_homekit_volume_reversal",

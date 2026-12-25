@@ -34,6 +34,7 @@ from functional_tests.matter_pairing import (test_matter_pairing_remote_asleep, 
                                              test_matter_pairing_unpair_remote, test_matter_pairing_silent_device,
                                              test_matter_setup_at_boot_paired_remote)
 from functional_tests.matter_playback import test_matter_playback_state
+from functional_tests.lost_playback_press import test_lost_playback_press
 from functional_tests.matter_setup_after_add import test_matter_setup_after_add
 from functional_tests.homekit import test_homekit_accessory_local, test_homekit_accessory_remote
 from functional_tests.homekit_devices import test_homekit_devices
@@ -76,6 +77,7 @@ if __name__ == "__main__":
                            "silent_connections": test_silent_connections,
                            "matter": (test_matter_accessory_local, test_matter_accessory_remote),
                            "matter_playback": test_matter_playback_state,
+                           "lost_playback_press": test_lost_playback_press,
                            "matter_setup_after_add": test_matter_setup_after_add,
                            "homekit": (test_homekit_accessory_local, test_homekit_accessory_remote),
                            "homekit_devices": test_homekit_devices,

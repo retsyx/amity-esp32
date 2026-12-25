@@ -44,6 +44,8 @@ bool same_switch(uint16_t own, uint16_t other) {
     const auto above = static_cast<uint16_t>(~(last | (last - 1)));
     return (other & last) && (own & above) == (other & above);
 }
+// Play, Stop or Pause.
+bool playback_key(uint8_t key) { return key >= 0x44 && key <= 0x46; }
 std::vector<std::string> names(const Activity &a) {
     std::vector<std::string> result;
     // A device can fill several roles, but each power transition applies once.
@@ -90,7 +92,7 @@ bool Hub::execute_owned(const system::OwnedIntent& intent) {
             ++activity_generation_;selected_input_={};source_at_={};source_missing_=false;
         }
         owned_generation_=intent.generation;
-        if (intent.source_changed||previous.source!=context.source||previous_source_side!=owner_source_side_) playing_ = false;
+        if (intent.source_changed||previous.source!=context.source||previous_source_side!=owner_source_side_) playback_ = {false,false,false,playback_.last,playback_.last};
         // The previous audio device's status says nothing about another one.
         if (previous.audio!=context.audio||previous_audio_side!=owner_audio_side_) {audio_status_known_=muted_=false;volume_=127;}
 #ifdef ESP_PLATFORM
@@ -301,15 +303,20 @@ std::string Hub::key_name(uint8_t key)const{
 }
 
 uint8_t Hub::translated_key(uint8_t key)const{
-    return key==0x61?(playing_?0x46:0x44):key;
+    return key==0x61?((playback_.awaited?playback_.submitted:playback_.playing)?0x46:0x44):key;
 }
 
 bool Hub::transmit_key(const Device& recipient,uint8_t mapped,bool audio){
     if(!send(recipient.bus,recipient.address,{0x44,mapped}))return false;
-    if(mapped==0x44)playing_=true;
-    else if(mapped==0x46||mapped==0x45)playing_=false;
+    if(playback_key(mapped)){playback_.submitted=mapped==0x44;playback_.awaited=true;++playback_.last;}
     if(audio)audio_status_known_=false;
     return true;
+}
+
+void Hub::press_completed(uint32_t press,uint8_t mapped,bool delivered){
+    if(!playback_key(mapped))return;
+    if(press==playback_.last)playback_.awaited=false;
+    if(delivered&&press>playback_.received){playback_.received=press;playback_.playing=mapped==0x44;}
 }
 
 bool Hub::transmit_release(const Device& recipient,bool audio){

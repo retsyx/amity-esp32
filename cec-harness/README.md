@@ -189,6 +189,10 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/matter_playback.py` (`--test matter_playback`): sends Play and
   Pause, then changes the activity or turns off. Matter must go back to Not Playing
   for a controller that reads the state and for one that subscribed to it.
+- `functional_tests/lost_playback_press.py` (`--test lost_playback_press`): the
+  player is off the wire while a home app presses Play/Pause, so nothing
+  acknowledges the press. The next press must send the lost Play, and later the
+  lost Pause, again. Received presses must alternate.
 - `functional_tests/matter_setup_after_add.py` (`--test matter_setup_after_add`):
   opens Matter pairing, presses Add on the main and cancels it. No other Amity is
   needed. The search must end the setup advertisement, the admin page must then
@@ -1752,6 +1756,7 @@ on the new board, or twice on the old one,
 `--test abandoned_search` for remotes and a new Add after a search lost its page (needs both Bluetooth adapters),
 `--test matter` for Matter accessory controls with local and member equipment,
 `--test matter_playback` for the Matter playback state after an activity change and after turning off,
+`--test lost_playback_press` for the next Play/Pause press after one that the player never received,
 `--test matter_setup_after_add` for opening Matter pairing again after a cancelled Add (needs a free Bluetooth adapter),
 `--test matter_pairing` for Matter pairing and setup at boot beside paired remotes (needs both Bluetooth adapters),
 `--test homekit` for aiohomekit input, key, audio and power controls on local/member equipment,

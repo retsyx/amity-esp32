@@ -63,7 +63,7 @@ struct HubService::Adapter : Transport {
     std::unique_ptr<WireGuards> guards{new WireGuards};
     std::atomic<uint32_t>& owned_wire_generation=guards->owned;
     std::atomic<uint32_t> (&binding_wire_generation)[2][15]=guards->bindings;
-    struct Flight {cec::TxCompletion completion;bool used=false,activity=false,received=false,cleanup=false;int key=-1;uint32_t instance=0;};
+    struct Flight {cec::TxCompletion completion;bool used=false,activity=false,received=false,cleanup=false;uint8_t mapped=0;int key=-1;uint32_t instance=0,press=0;};
     std::array<Flight,32> flights{};
     cec::Bus front,back;
     Hub hub{*this};
@@ -615,7 +615,7 @@ struct HubService::Impl : Adapter {
         const auto* previous=engine.executing_auth;engine.executing_auth=nullptr;
         const bool sent=engine.hub.transmit_key(recipient->device,state.mapped,Hub::audio_key(raw));
         engine.executing_auth=previous;engine.sending_key=nullptr;
-        if(sent){state.waiting=true;state.emitted=true;}else{flight->used=false;state.phase=KeyPhase::failed;state.waiting=false;if(state.emitted)key_cleanup_roles|=key_role(raw);}
+        if(sent){state.waiting=true;state.emitted=true;flight->mapped=state.mapped;flight->press=engine.hub.last_playback_press();}else{flight->used=false;state.phase=KeyPhase::failed;state.waiting=false;if(state.emitted)key_cleanup_roles|=key_role(raw);}
         return true;
     }
 
@@ -1686,7 +1686,7 @@ bool HubService::Adapter::complete_transmissions() {
         bool changed=false;auto& root=owner;
         for(auto& flight:flights){if(!flight.used)continue;const auto result=flight.completion.result.load(std::memory_order_acquire);if(result==cec::TxResult::Pending)continue;
             flight.used=false;
-            if(flight.key>=0){auto& state=root.keys[static_cast<size_t>(flight.key)];if(state.instance==flight.instance){state.waiting=false;if(result!=cec::TxResult::Success){state.phase=Impl::KeyPhase::failed;if(state.emitted)root.key_cleanup_roles|=Impl::key_role(static_cast<uint8_t>(flight.key));}}}
+            if(flight.key>=0){hub.press_completed(flight.press,flight.mapped,result==cec::TxResult::Success);auto& state=root.keys[static_cast<size_t>(flight.key)];if(state.instance==flight.instance){state.waiting=false;if(result!=cec::TxResult::Success){state.phase=Impl::KeyPhase::failed;if(state.emitted)root.key_cleanup_roles|=Impl::key_role(static_cast<uint8_t>(flight.key));}}}
             changed=true;
         }
         return changed;

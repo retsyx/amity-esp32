@@ -149,7 +149,8 @@ keys (`65`/`66`) go to audio. These extra status queries are required for
 truthful Matter state and do not change the activity power/routing rules.
 Queries after volume/mute input are coalesced with a 500 ms scheduling delay
 and no active audio hold. CEC traffic and queue admission can delay the actual
-request or reply. A rejected initial press does not change play/pause emulation.
+request or reply. A press that is rejected or not acknowledged does not change
+play/pause emulation. One whose result is awaited counts as received until then.
 
 Siri's fixed activity macros follow Python's default Power+Select/Up/Right/Down/
 Left combinations, selecting activities 0–4 on a short selector hold and 5–9

@@ -484,6 +484,49 @@ static void cec_ack_controls_hold(){
     assert(hub.press_key(0x41,true));run_one_command();assert(presses()==2);
     assert(hub.release_key(0x41));run_one_command();fixture_complete_all();fixture_async_autocomplete=true;fixture_present=true;
 }
+// Play/Pause alternates by the presses that reached the source. While one is
+// still on its way, the next one takes it for delivered.
+static void playback_follows_delivered_presses(){
+    fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;
+    HubService hub;hub.set_system_identity(group,controller);hub.set_boot_identity(boot);assert(fixture_start(hub,1,2)==ESP_OK);
+    assert(hub.configure_scoped({{"Watch","display","source","","",0},{"Listen","display","source","source","",0},{"Off air","display","","","",0}},
+        {{"display",named(controller,m::Side::front,"TV")},{"source",named(controller,m::Side::back,"Source")}},{},controller,1)==ESP_OK);
+    run_one_command();fixture_finish_discovery(hub);
+    enum {watch,listen,off_air};
+    constexpr uint8_t toggle=0x61,play=0x44,pause=0x46;constexpr auto ok=cec::TxResult::Success,lost=cec::TxResult::Nack;
+    const auto select=[&](int index){fixture_complete_all();fixture_async_autocomplete=true;assert(fixture_select(hub,index));run_one_command();finish_local(hub);run_idle(4);fixture_tick=0;fixture_async_autocomplete=false;};
+    // A new source starts with Play.
+    const auto fresh=[&]{select(off_air);select(watch);};
+    const auto last=[](){for(auto tx=fixture_sent.rbegin();tx!=fixture_sent.rend();++tx)if(tx->gpio==2&&tx->frame.size==3&&tx->frame.data[1]==0x44)return tx->frame.data[2];assert(false);return uint8_t{};};
+    const auto press=[&](uint8_t key){assert(hub.press_key(key));run_one_command();return last();};
+    const auto finish=[&](cec::TxResult result){assert(fixture_pending.size()==2);assert(fixture_complete_next(result,2)&&fixture_complete_next(ok,2));run_idle(2);};
+    const auto tap=[&](uint8_t key,cec::TxResult result){const auto sent=press(key);finish(result);return sent;};
+    // The source missed it, so the next press repeats it.
+    fresh();assert(tap(toggle,lost)==play&&tap(toggle,ok)==play&&tap(toggle,lost)==pause&&tap(toggle,ok)==pause&&tap(toggle,ok)==play);
+    // The same goes for the commands of home apps.
+    fresh();for(const uint8_t stops:{0x46,0x45}){tap(play,lost);assert(tap(toggle,ok)==play);tap(stops,lost);assert(tap(toggle,ok)==pause);tap(play,ok);tap(stops,ok);}
+    // A held button repeats what its first press sent. One lost repeat takes nothing back.
+    fresh();assert(hub.press_key(toggle,true));run_one_command();
+    for(const auto result:{ok,ok,lost}){assert(last()==play&&fixture_complete_next(result,2));run_idle(1);}
+    assert(hub.release_key(toggle));run_one_command();fixture_complete_all();run_idle(2);assert(tap(toggle,ok)==pause);
+    // A second press before the first one's result, and also if the owner sees both results at once.
+    for(const auto first:{ok,lost})for(const auto second:{ok,lost})for(const bool together:{false,true}){
+        fresh();assert(press(toggle)==play&&press(toggle)==pause);
+        for(const auto result:{first,ok,second,ok}){assert(fixture_complete_next(result,2));if(!together)run_idle(1);}
+        run_idle(2);assert(press(toggle)==(second==ok||first==lost?play:pause));
+    }
+    // Its result comes after another activity has begun. Only the same source is still playing.
+    for(const int next:{listen,off_air}){
+        fresh();fixture_admission=[](int,const cec::Frame& frame){return frame.size!=2||frame.data[1]!=0x45;}; // Nothing holds the activity back.
+        assert(press(toggle)==play);fixture_admission={};fixture_pending.front().fence={}; // It is on the wire already.
+        const auto change=[&](int index){assert(fixture_select(hub,index));run_one_command();run_idle(1);assert(hub.snapshot().current_activity==index);};
+        change(next);if(next==off_air)change(watch);
+        assert(fixture_pending.front().frame.data[1]==0x44&&fixture_pending.front().frame.data[2]==play);
+        fixture_complete_all();fixture_async_autocomplete=true;fixture_tick=100000;finish_local(hub);run_idle(4);fixture_tick=0;fixture_async_autocomplete=false;
+        assert(press(toggle)==(next==listen?pause:play));
+    }
+    fixture_complete_all();fixture_async_autocomplete=true;fixture_tick=100000;
+}
 static void queued_request_lifetime(){
     fixture_present=true;HubService hub;
     hub.set_system_identity(group,member);hub.set_boot_identity(boot);hub.set_coordinator_authority(false);
@@ -1124,4 +1167,4 @@ static void distinct_activity_ids_with_identical_equipment(bool remote){
     if(other)assert(delivered_generations.back()!=second_wire_generation);
     assert(primary.request_activity(-1)==ESP_OK);finish(-1);latest_task=primary_task;fixture_peer_address={};fixture_tick=100000;
 }
-int main(){compact_keys_and_quiet_publication();member_selection_refreshes_projection_without_discovery();scoped_audio_fallback_chooses_display_owner();volume_belongs_to_the_audio_device();for(bool remote_owner:{false,true})audio_keys_use_audio_or_display(remote_owner);accepted_reports_count_before_the_owner_merges_them();removed_owner_snapshots_release_capacity();replaced_key_owners_reuse_slots();cold_audio_lookup_precedes_finite_switch_transmission();member_maintenance_finishes_key_cleanup();raw_keys_resolve_current_role_on_sparse_adapter();release_without_binding_is_noop();independent_release_and_link_fencing();for(bool down:{false,true})link_fence_during_key_admission(down);link_fence_discards_pending_key_lookup();new_boot_context_replaces_old_routing_at_once();for(bool remote:{false,true})distinct_activity_ids_with_identical_equipment(remote);cold_lookup_waiters_resume_in_arrival_order();transmission_only_rx_does_not_block_a_ready_lookup();local_activity_frames();first_matching_osd();startup_discards_keys();observation_pressure();owner_keys();cec_ack_controls_hold();queued_request_lifetime();every_adapter();explicit_scan_reaches_member_during_selection();remote_receiver_parity();configuration_preserves_discovery();activity_finishes_after_source_tx_without_peer_status();for(int next:{-1,0,1})for(bool looking_up:{false,true})selection_replaces_a_waiting_start(next,looking_up);std::puts("FIFO cold-lookup resumption with responsive cached keys/RX, explicit owner start/standby frames, queued request lifetime, CEC ACK-based hold lifecycle, first OSD match, startup taps, observation pressure, removed-owner snapshot cleanup/capacity reuse, independent owner keys, authorization, and all-adapter discovery passed");}
+int main(){compact_keys_and_quiet_publication();member_selection_refreshes_projection_without_discovery();scoped_audio_fallback_chooses_display_owner();volume_belongs_to_the_audio_device();for(bool remote_owner:{false,true})audio_keys_use_audio_or_display(remote_owner);accepted_reports_count_before_the_owner_merges_them();removed_owner_snapshots_release_capacity();replaced_key_owners_reuse_slots();cold_audio_lookup_precedes_finite_switch_transmission();member_maintenance_finishes_key_cleanup();raw_keys_resolve_current_role_on_sparse_adapter();release_without_binding_is_noop();independent_release_and_link_fencing();for(bool down:{false,true})link_fence_during_key_admission(down);link_fence_discards_pending_key_lookup();new_boot_context_replaces_old_routing_at_once();for(bool remote:{false,true})distinct_activity_ids_with_identical_equipment(remote);cold_lookup_waiters_resume_in_arrival_order();transmission_only_rx_does_not_block_a_ready_lookup();local_activity_frames();first_matching_osd();startup_discards_keys();observation_pressure();owner_keys();cec_ack_controls_hold();playback_follows_delivered_presses();queued_request_lifetime();every_adapter();explicit_scan_reaches_member_during_selection();remote_receiver_parity();configuration_preserves_discovery();activity_finishes_after_source_tx_without_peer_status();for(int next:{-1,0,1})for(bool looking_up:{false,true})selection_replaces_a_waiting_start(next,looking_up);std::puts("FIFO cold-lookup resumption with responsive cached keys/RX, explicit owner start/standby frames, queued request lifetime, CEC ACK-based hold lifecycle, first OSD match, startup taps, observation pressure, removed-owner snapshot cleanup/capacity reuse, independent owner keys, authorization, and all-adapter discovery passed");}
