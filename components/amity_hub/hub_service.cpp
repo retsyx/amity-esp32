@@ -860,8 +860,8 @@ struct HubService::Impl : Adapter {
         }
         if(command.kind==Kind::MaintenanceBegin){
             if(!command.activity_started){
-                release_held_keys();
-                stop_holds();command.activity_started=true;
+                // A press that still waits for its lookup ends with the holds.
+                key_generation.fetch_add(1);apply_emergency_release();command.activity_started=true;
             }
             if(key_cleanup_roles||key_cleanup_pending())return false;
         }
@@ -1649,7 +1649,12 @@ struct HubService::Impl : Adapter {
                     if(starts)p.execution_enabled=true;
                     p.accept(command);
                 }
-                else{p.free_reservation(*command);p.owned_command(*command);delete command;}
+                else{
+                    p.free_reservation(*command);
+                    // No button is held any more, so a release has nothing to end.
+                    if(!p.owned_command(*command)&&cleanup(*command))finish(command->reply,{system::AdmissionCode::accepted,{}});
+                    delete command;
+                }
                 changed=true;
             }
             for(uint8_t id=0;id<amity::max_tentacles;++id)if(auto* engine=p.adapter(id)){

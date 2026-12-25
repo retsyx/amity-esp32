@@ -1125,6 +1125,53 @@ static void member_maintenance_finishes_key_cleanup(){
     assert(releases==1&&!hub.activity_setup_in_progress()&&count(0x86)==1);
     fixture_complete_all();fixture_tick=100000;
 }
+// A press that still waits for its lookup ends when an update begins, as a hold
+// does. A member never hears of its release: the main sends nothing to it until
+// the update is over. Whenever a release does arrive, it finds nothing to end.
+static void maintenance_discards_waiting_presses(bool remote){
+    enum class Release {never,during,after};bool sent=false;
+    for(const auto release:{Release::never,Release::during,Release::after}){
+        fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;fixture_peer_name={};
+        HubService hub;hub.set_system_identity(group,remote?member:controller);hub.set_boot_identity(boot);hub.set_coordinator_authority(!remote);
+        assert(fixture_start(hub,1,2)==ESP_OK);
+        if(remote){
+            assert(hub.bind_owned_controller(controller,1,controller_boot)==ESP_OK);fixture_finish_discovery(hub);
+            m::OwnedAuthorization auth{controller,controller_boot,boot,link,1,0};
+            m::OwnedIntent context;context.kind=m::OwnedIntentKind::context;context.target.port={group,member,0,m::Side::front};context.generation=1;context.selected=true;
+            context.source=context.audio=named(member,m::Side::back,"Late");assert(hub.submit_owned(context,auth));
+        }else{
+            assert(hub.configure_scoped({{"Watch","","late","late","",0}},{{"late",named(controller,m::Side::back,"Late")}},{},controller,1)==ESP_OK);
+            run_one_command();fixture_finish_discovery(hub);assert(fixture_select(hub,0));run_one_command();finish_local(hub);
+        }
+        const auto key=[&](bool down){
+            if(!remote){assert(down?hub.press_key(4,true):hub.release_key(4));run_idle(1);return;}
+            const auto result=hub.submit_key_edges({{{4,down},{}}},1,1,link,0);
+            assert(result.code==(down&&!fixture_peer_name?m::AdmissionCode::pending:m::AdmissionCode::accepted));
+        };
+        const auto count=[](uint8_t opcode){return std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& tx){return tx.gpio==2&&tx.frame.size>1&&tx.frame.data[1]==opcode;});};
+        fixture_tick=0;fixture_time+=130000000;fixture_async_autocomplete=false;fixture_sent.clear();const auto scanned=hub.snapshot().discovery_generation;
+        key(true);assert(!count(0x44));
+        fixture_delay=[]{fixture_complete_next(cec::TxResult::Success);};
+        assert(hub.begin_maintenance()==ESP_OK);fixture_delay={};fixture_complete_all();run_idle(1);assert(hub.maintenance_ready());
+        if(release==Release::during)key(false);
+        hub.end_maintenance();
+        // The device that the press waited for answers the scan.
+        fixture_peer_name=[](int gpio){return std::string(gpio==1?"TV":"Late");};
+        fixture_async_autocomplete=true;fixture_complete_all();fixture_finish_discovery(hub,scanned);run_idle(200);
+        if(release==Release::after)key(false);
+        run_idle(20);
+        if(count(0x44)||count(0x45)){
+            std::fprintf(stderr,"%s, released %s: presses=%td releases=%td\n",remote?"member":"main",
+                release==Release::never?"never":release==Release::during?"during maintenance":"after maintenance",count(0x44),count(0x45));
+            sent=true;fixture_peer_name={};fixture_tick=100000;continue;
+        }
+        // The next press of the same button is a hold of its own.
+        key(true);assert(count(0x44)>=1&&!count(0x45));key(false);run_idle(4);
+        const auto presses=count(0x44);run_idle(20);assert(count(0x44)==presses&&count(0x45)==1);
+        fixture_peer_name={};fixture_tick=100000;
+    }
+    assert(!sent&&"A press outlived the maintenance that it waited in");
+}
 static void distinct_activity_ids_with_identical_equipment(bool remote){
     fixture_present=true;fixture_tick=100000;fixture_async_autocomplete=true;
     fixture_peer_address=[](int gpio)->uint8_t{return gpio%2?0:4;};
@@ -1167,4 +1214,4 @@ static void distinct_activity_ids_with_identical_equipment(bool remote){
     if(other)assert(delivered_generations.back()!=second_wire_generation);
     assert(primary.request_activity(-1)==ESP_OK);finish(-1);latest_task=primary_task;fixture_peer_address={};fixture_tick=100000;
 }
-int main(){compact_keys_and_quiet_publication();member_selection_refreshes_projection_without_discovery();scoped_audio_fallback_chooses_display_owner();volume_belongs_to_the_audio_device();for(bool remote_owner:{false,true})audio_keys_use_audio_or_display(remote_owner);accepted_reports_count_before_the_owner_merges_them();removed_owner_snapshots_release_capacity();replaced_key_owners_reuse_slots();cold_audio_lookup_precedes_finite_switch_transmission();member_maintenance_finishes_key_cleanup();raw_keys_resolve_current_role_on_sparse_adapter();release_without_binding_is_noop();independent_release_and_link_fencing();for(bool down:{false,true})link_fence_during_key_admission(down);link_fence_discards_pending_key_lookup();new_boot_context_replaces_old_routing_at_once();for(bool remote:{false,true})distinct_activity_ids_with_identical_equipment(remote);cold_lookup_waiters_resume_in_arrival_order();transmission_only_rx_does_not_block_a_ready_lookup();local_activity_frames();first_matching_osd();startup_discards_keys();observation_pressure();owner_keys();cec_ack_controls_hold();playback_follows_delivered_presses();queued_request_lifetime();every_adapter();explicit_scan_reaches_member_during_selection();remote_receiver_parity();configuration_preserves_discovery();activity_finishes_after_source_tx_without_peer_status();for(int next:{-1,0,1})for(bool looking_up:{false,true})selection_replaces_a_waiting_start(next,looking_up);std::puts("FIFO cold-lookup resumption with responsive cached keys/RX, explicit owner start/standby frames, queued request lifetime, CEC ACK-based hold lifecycle, first OSD match, startup taps, observation pressure, removed-owner snapshot cleanup/capacity reuse, independent owner keys, authorization, and all-adapter discovery passed");}
+int main(){compact_keys_and_quiet_publication();member_selection_refreshes_projection_without_discovery();scoped_audio_fallback_chooses_display_owner();volume_belongs_to_the_audio_device();for(bool remote_owner:{false,true})audio_keys_use_audio_or_display(remote_owner);accepted_reports_count_before_the_owner_merges_them();removed_owner_snapshots_release_capacity();replaced_key_owners_reuse_slots();cold_audio_lookup_precedes_finite_switch_transmission();member_maintenance_finishes_key_cleanup();for(bool remote:{false,true})maintenance_discards_waiting_presses(remote);raw_keys_resolve_current_role_on_sparse_adapter();release_without_binding_is_noop();independent_release_and_link_fencing();for(bool down:{false,true})link_fence_during_key_admission(down);link_fence_discards_pending_key_lookup();new_boot_context_replaces_old_routing_at_once();for(bool remote:{false,true})distinct_activity_ids_with_identical_equipment(remote);cold_lookup_waiters_resume_in_arrival_order();transmission_only_rx_does_not_block_a_ready_lookup();local_activity_frames();first_matching_osd();startup_discards_keys();observation_pressure();owner_keys();cec_ack_controls_hold();playback_follows_delivered_presses();queued_request_lifetime();every_adapter();explicit_scan_reaches_member_during_selection();remote_receiver_parity();configuration_preserves_discovery();activity_finishes_after_source_tx_without_peer_status();for(int next:{-1,0,1})for(bool looking_up:{false,true})selection_replaces_a_waiting_start(next,looking_up);std::puts("FIFO cold-lookup resumption with responsive cached keys/RX, explicit owner start/standby frames, queued request lifetime, CEC ACK-based hold lifecycle, first OSD match, startup taps, observation pressure, removed-owner snapshot cleanup/capacity reuse, independent owner keys, authorization, and all-adapter discovery passed");}
