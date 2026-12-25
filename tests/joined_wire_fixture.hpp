@@ -88,7 +88,7 @@ inline const auto group=identity<m::ConsortiumId>('1');
 enum class VendorId {tells,refuses,ignores};
 struct Device {
     std::string name;uint8_t address;uint16_t physical;uint8_t type;uint32_t vendor=0x10;
-    bool on=false,answers_name=true;
+    bool on=false,answers_name=true,answers_address=true;
     VendorId answers_vendor=VendorId::tells; // When somebody asks for it.
     bool answers_route=false; // Wakes and announces itself when Set Stream Path selects it.
     unsigned speaks_after=0;  // A switch or display that announces itself after these.
@@ -138,7 +138,7 @@ inline void hear(Line& line,Device& device,const cec::Frame& heard){
     if((op==0x86&&(device.speaks_after&set_stream_path)&&input_of_device(device,input))||(op==0x44&&heard.data[2]==0x69&&(device.speaks_after&input_command))||
        (op==0x82&&(device.speaks_after&active_source_heard)&&input_of_device(device,input)))say(device,active_source(device.address,device.physical));
     if(heard.destination()==15)return;
-    if(op==0x83)say(device,physical_report(device));
+    if(op==0x83&&device.answers_address)say(device,physical_report(device));
     if(op==0x46&&device.answers_name){auto reply=frame({static_cast<uint8_t>(device.address<<4|heard.source()),0x47});for(const char c:device.name)reply.data[reply.size++]=static_cast<uint8_t>(c);say(device,reply);}
     if(op==0x8c&&device.answers_vendor==VendorId::refuses)say(device,frame({static_cast<uint8_t>(device.address<<4|heard.source()),0x00,0x8c,0}));
     if(op==0x8c&&device.answers_vendor==VendorId::tells)say(device,frame({static_cast<uint8_t>(device.address<<4|15),0x87,static_cast<uint8_t>(device.vendor>>16),static_cast<uint8_t>(device.vendor>>8),static_cast<uint8_t>(device.vendor)}));

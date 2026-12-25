@@ -2055,6 +2055,10 @@ system::AdmissionResult HubService::Adapter::execute_owned(const system::OwnedIn
         }
         if(!local_step&&intent.generation<received_generation)return {system::AdmissionCode::stale,"Activity input was superseded"};
         if(!local_step)received_generation=intent.generation;
+        const bool announces=!input_announced&&hub.source_input_announcement_here(intent);
+        // Without its address no request can name the source's input. Its switch has
+        // to be told one, as for a source that is absent.
+        std::optional<bool> present;
         if(intent.kind==K::power||intent.kind==K::source_input||intent.kind==K::switch_input||intent.kind==K::query_audio){
             const auto* device=hub.find_device(intent.target.osd_name,intent.target.port.side==system::Side::front?BusSide::Front:BusSide::Back);
             if(hub.pending_resolution())return {system::AdmissionCode::pending,"Original owner lookup is in progress"};
@@ -2062,12 +2066,13 @@ system::AdmissionResult HubService::Adapter::execute_owned(const system::OwnedIn
             if(!device)return intent.kind==K::source_input?
                 system::AdmissionResult{system::AdmissionCode::unresolved,"The named source is absent from this owner",false}:
                 system::AdmissionResult{system::AdmissionCode::unresolved,"The named equipment is absent from this owner"};
+            if(intent.kind==K::source_input)present=announces||device->physical_address!=0xffff;
         }
         struct SettingScope {bool& value;bool previous;~SettingScope(){value=previous;}} setting_scope{setting_activity,setting_activity};
         if(Impl::owner_activity(intent))setting_activity=true;
         executing_auth=&auth;executing_activity_step=local_step;executing_activity_instance=instance;
         bool admitted=false;
-        if(!input_announced&&hub.source_input_announcement_here(intent))admitted=hub.announce_owned_input();
+        if(announces)admitted=hub.announce_owned_input();
         else admitted=hub.execute_owned(intent);
         executing_auth=nullptr;executing_activity_step=false;
         if(intent.kind==K::context&&admitted){
@@ -2075,7 +2080,6 @@ system::AdmissionResult HubService::Adapter::execute_owned(const system::OwnedIn
             if(!local_step)root.establish_input_context(auth);
         }
         if(hub.pending_resolution())return {system::AdmissionCode::pending,"Original owner lookup is in progress"};
-        const auto present=intent.kind==K::source_input?std::optional<bool>{true}:std::nullopt;
         return admitted?system::AdmissionResult{system::AdmissionCode::accepted,{},present}:
             system::AdmissionResult{system::AdmissionCode::overloaded,"Original action could not enter the CEC FIFO or resolve its equipment",present};
     }

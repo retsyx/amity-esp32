@@ -150,6 +150,10 @@ explicitly; see [Run functional tests](#run-functional-tests) and
 - `functional_tests/missing_equipment.py`: retains a missing source selection,
   verifies switch fallback and lookup-scan cooldown, then uses its passive
   return without editing the activity.
+- `functional_tests/source_without_address.py` (`--test source_without_address`):
+  the source tells its name but not its HDMI address. Starts and the repair after
+  a source theft must send the configured switch input, ask for the address and
+  never request the unknown one. Once the source tells it, its input is selected.
 - `functional_tests/equipment_fields.py` (`--test equipment_fields`): adds a TV
   by hand from Audio and then from Display, and a receiver from Switch Device and
   then from Audio. Each second activity must start its equipment.
@@ -1730,6 +1734,7 @@ three-owner scenario, `--test consortium_four_duts` for the four-owner scenario,
 `--test source_theft_isolated` for suppression ahead of the AVR,
 `--test qualified_names` for identical equipment identities on two owners,
 `--test missing_equipment` for source disappearance, cooldown and passive return,
+`--test source_without_address` for a source that does not tell its HDMI address,
 `--test equipment_fields` for equipment added by hand from one activity field and then another,
 `--test removal_cascade` for stale removal confirmation and exact activity/member cleanup,
 `--test removal_replacement` for removing an earlier member, retaining a later member's

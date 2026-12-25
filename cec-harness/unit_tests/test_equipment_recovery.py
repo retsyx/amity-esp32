@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from amity_harness import DUT, Frame, TestBed
 from amity_harness.recovery import (LOOKUP_COOLDOWN_SECONDS, LookupScans, _fresh_return, assert_returned,
-                                    assert_switch_commands)
+                                    assert_switch_commands, wire_commands)
 from test_activity import Fixture
 import test_keys as key_fixture
 from unit_tests.virtual_time import use_virtual_time
@@ -631,6 +631,24 @@ class EquipmentRecoveryTests(unittest.TestCase):
                 else:
                     with self.assertRaises(AssertionError):
                         assert_switch_commands(fixture.avr, 4, since=boundary, count=1)
+
+    def test_wire_commands_are_fresh_messages_from_amity_to_the_component(self):
+        fixture, scan = self.fixture()
+
+        def heard(source, opcode, operands=b"", *, component=fixture.avr, destination=5, **changes):
+            self.record(fixture, component, "rx", Frame(source, destination, opcode, operands,
+                                                        timestamp_ns=time.monotonic_ns()), **changes)
+
+        heard(0, 0x86, b"\x11\x00", destination=15)
+        since = time.monotonic_ns()
+        heard(0, 0x86, b"\xff\xff", destination=15)
+        heard(4, 0x86, b"\x12\x00", destination=15)
+        heard(0, 0x86, b"\x13\x00", destination=15, transport="virtual")
+        heard(0, 0x86, b"\x14\x00", destination=15, component=fixture.player)
+        heard(0, 0x83)
+        heard(0, 0x86, b"\x11\x00", destination=15)
+        self.assertEqual(wire_commands(fixture.avr, 0x86, since=since), [b"\xff\xff", b"\x11\x00"])
+        self.assertEqual(wire_commands(fixture.avr, 0x83, since=since), [b""])
 
 
 if __name__ == "__main__":

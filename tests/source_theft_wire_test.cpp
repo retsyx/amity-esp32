@@ -833,6 +833,40 @@ static void quick_second_choice_behind_a_switch(){
     }
 }
 
+// The scan heard the source's name but not its HDMI address, so no request can
+// name its input. Its switch is told one instead, at the start and after a theft.
+// The source is asked for its address each time, and nothing waits for that.
+static void source_without_an_address(){
+    enum class Place{on_the_receiver,behind_b,on_a_switch_behind_b};
+    for(const auto owners:any_owners)for(const auto place:{Place::on_the_receiver,Place::behind_b,Place::on_a_switch_behind_b}){
+        const bool on_a_switch=place==Place::on_a_switch_behind_b,behind_b=place!=Place::on_the_receiver;
+        const char* name=behind_b?"Console":"Streamer";const uint8_t input=place==Place::behind_b?2:1;const int gpio=behind_b?6:2;
+        auto wired=theater(false);
+        if(on_a_switch){wired[console_line].devices[0].physical=0x1210;wired[console_line].devices.push_back({"Box",9,0x1200,3});}
+        for(auto& line:wired)for(auto& device:line.devices)if(device.name==name)device.answers_address=false;
+        Theater t(std::move(wired));add_amities(t,owners);
+        t.configure({{"Switched","tv","source","receiver",on_a_switch?"box":"receiver",input},{"Direct","tv","source","receiver","",0}},
+            {{"tv",on_a(t,owners,m::Side::front,"TV")},{"receiver",on_a(t,owners,m::Side::back,"Receiver")},{"box",on_b(t,owners,m::Side::back,"Box")},
+             {"source",behind_b?on_b(t,owners,m::Side::back,name):on_a(t,owners,m::Side::back,name)}});
+        t.boot();auto &source=device(name),&thief=device("Disc");
+        const auto running=[&]{return lines[display_line].route==0x1000&&lines[receiver_line].route==(behind_b?0x1200:0x1100)&&source.on&&device("TV").on&&device("Receiver").on;};
+        const auto unknown=[&]{return count(2,{0x86,0xff,0xff})+count(6,{0x86,0xff,0xff});};
+        const auto asked=[&]{return std::count_if(passed.begin(),passed.end(),[&](const Passed& sent){return sent.gpio==gpio&&sent.frame.size==2&&sent.frame.destination()==source.address&&sent.frame.data[1]==0x83;});};
+        const auto by_switch=[&](const char* what){
+            EXPECT(running()&&!unknown()&&count(on_a_switch?6:2,{0x44,0x69,input})==1&&count(5,{0x82,0x12,0x00})<=1&&asked()==1,"owners=%d place=%d %s",static_cast<int>(owners),static_cast<int>(place),what);
+        };
+        for(const int from:{-1,1}){t.select(from);t.select(0);by_switch("start");}
+        t.select(1);EXPECT(!unknown()&&source.on,"owners=%d place=%d without a switch",static_cast<int>(owners),static_cast<int>(place));t.select(0);
+        for(int phase=0;phase<10;phase+=3){t.run_ms(phase);passed.clear();announce(thief);t.run_ms(2500);by_switch("theft");CHECK(!thief.on&&standbys()==1);}
+        require_silence(t,"source without an address");
+        // Only its first answers were lost. This one selects the source itself.
+        source.answers_address=true;t.select(-1);t.select(0);by_switch("answer");
+        CHECK(count(gpio,{0x86,static_cast<uint8_t>(source.physical>>8),static_cast<uint8_t>(source.physical)})==1);
+        passed.clear();announce(thief);t.run_ms(2500);EXPECT(running()&&!thief.on&&!asked()&&!unknown(),"owners=%d place=%d theft from a known input",static_cast<int>(owners),static_cast<int>(place));
+        require_silence(t,"source with its address");
+    }
+}
+
 int main(int argc,char** argv){
     return amity_test::run(argc,argv,{{"one-theft",one_theft},{"two-thieves",two_thieves},{"adapters-without-ids",adapters_without_ids},
         {"source-heard-twice",source_heard_twice},{"path-through-two-adapters",path_through_two_adapters},{"display-is-the-switch",display_is_the_switch},{"switch-ahead-of-an-adapter",switch_ahead_of_an_adapter},
@@ -848,5 +882,5 @@ int main(int argc,char** argv){
         {"selection-arrives-late",selection_arrives_late},{"member-is-out-of-reach",member_is_out_of_reach},{"one-of-two-members-is-lost",one_of_two_members_is_lost},
         {"thief-after-a-request",thief_after_a_request},{"main-restarts-before-a-choice",main_restarts_before_a_choice},
         {"source-behind-a-switch",source_behind_a_switch},{"source-goes-to-standby",source_goes_to_standby},{"switch-ahead-of-the-source-announces-itself",switch_ahead_of_the_source_announces_itself},
-        {"quick-second-choice-behind-a-switch",quick_second_choice_behind_a_switch}});
+        {"quick-second-choice-behind-a-switch",quick_second_choice_behind_a_switch},{"source-without-an-address",source_without_an_address}});
 }

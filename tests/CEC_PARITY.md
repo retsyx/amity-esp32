@@ -74,7 +74,7 @@ inference is a heuristic when the directly attached device stays silent.
 | Switch activity | Standby (`36`) only devices no longer used |
 | Power off | Send Standby |
 | Reselect current activity | Power on its devices again and restore routing |
-| Known source | Broadcast Set Stream Path (`86:PAhi:PAlo`) on its bus |
+| Known source | Broadcast Set Stream Path (`86:PAhi:PAlo`) on its bus; if it has not told its address, ask for it (`83`) and go on as for a missing one |
 | Missing/absent source with configured switch | Send `44:69:input`, `45`, then front Active Source |
 | Already off and power-off requested through `standby()` | Broadcast Standby on both buses |
 | Backend Image View On / Active Source while off | Broadcast Standby on both buses |

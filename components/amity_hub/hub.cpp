@@ -246,8 +246,16 @@ void Hub::input_selected(BusSide side, uint16_t physical, uint64_t at, bool own)
     input = {physical, at, own || input.own};
 }
 
+// A source that has not told its address is asked for it. resolve_device() selects
+// its input once it answers.
 bool Hub::select_source(const Device &source) {
-    source_is_at(source.bus, source.physical_address); source_missing_ = false;
+    source_missing_ = false;
+    if (source.physical_address == 0xffff) {
+        const bool admitted = send(source.bus, source.address, {0x83});
+        if (admitted) type_requested_[source.bus == BusSide::Front ? 0 : 1][source.address] = now_us_;
+        return admitted;
+    }
+    source_is_at(source.bus, source.physical_address);
     return ask_for(source.bus, source.physical_address);
 }
 

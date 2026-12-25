@@ -27,6 +27,16 @@ def assert_switch_commands(receiver, number, *, since, count):
                                      "count": count})
 
 
+def wire_commands(component, opcode, *, since):
+    """Operands of every message with this opcode that Amity sent and this component heard, in order."""
+    session, started, initiator, _ = component._wire_context(since)
+    return [bytes.fromhex(row["frame"].replace(":", ""))[2:] for row in session.records
+            if row.get("transport") == "wire" and row.get("direction") == "rx"
+            and row.get("gpio") == component.gpio and row.get("component") == component.name
+            and row.get("source") == initiator and row.get("opcode") == opcode
+            and row.get("wire_timestamp_ns", 0) >= started]
+
+
 class LookupScans:
     """Observe lookup enumeration on known, independently isolated wires.
 

@@ -107,7 +107,8 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             quick-second-choice second-choice-for-another-amity second-choice-of-three-amities third-amity-is-late during-a-scan while-off
             source-answers-before-the-news off-before-the-source-answers
             selection-arrives-late member-is-out-of-reach one-of-two-members-is-lost thief-after-a-request main-restarts-before-a-choice
-            source-behind-a-switch source-goes-to-standby switch-ahead-of-the-source-announces-itself quick-second-choice-behind-a-switch)
+            source-behind-a-switch source-goes-to-standby switch-ahead-of-the-source-announces-itself quick-second-choice-behind-a-switch
+            source-without-an-address)
     target_compile_options(source_theft_wire_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(main_reboot_member_test
         SOURCES "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/main_reboot_member_test.cpp"
