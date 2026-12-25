@@ -320,9 +320,8 @@ void Hub::press_completed(uint32_t press,uint8_t mapped,bool delivered){
 }
 
 bool Hub::transmit_release(const Device& recipient,bool audio){
-    const bool admitted=send(recipient.bus,recipient.address,{0x45});
-    if(admitted)key_released(audio);
-    return admitted;
+    key_released(audio);
+    return send(recipient.bus,recipient.address,{0x45});
 }
 
 void Hub::key_released(bool audio){

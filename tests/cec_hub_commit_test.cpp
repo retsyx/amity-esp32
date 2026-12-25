@@ -347,6 +347,22 @@ int main() {
         assert(hub.release_key(0x41));run_one_command();run_idle(2);assert(releases()==1);
         fixture_present=false;
     }
+    { // The end of a hold asks for the volume once, also if its release was dropped.
+        fixture_present=true;
+        for(const bool dropped:{false,true}){
+            LocalHubService hub;assert(fixture_start(hub,1,2)==ESP_OK);
+            assert(fixture_configure(hub,{{"Watch","TV","Source","Source","",0}}));run_one_command();fixture_finish_discovery(hub);assert(fixture_select(hub,0));run_one_command();finish_activity(hub,0);run_idle(20);
+            const auto wait_ms=[](int ms){for(;ms>0;ms-=10){fixture_time+=10000;run_idle(1);}};
+            const auto count=[](uint8_t opcode){return std::count_if(fixture_sent.begin(),fixture_sent.end(),[&](const auto& sent){return sent.frame.size==2&&sent.frame.data[1]==opcode;});};
+            fixture_tick=0;for(const uint8_t key:{0x41,0x42}){assert(hub.press_key(key,true));run_one_command();}
+            fixture_sent.clear();fixture_admission=[&](int,const cec::Frame& frame){return !dropped||frame.size!=2||frame.data[1]!=0x45;};
+            assert(hub.release_key(0x41));run_one_command();wait_ms(1000);assert(!count(0x45)&&!count(0x71)); // The other button is still down.
+            assert(hub.release_key(0x42));run_one_command();wait_ms(450);assert(count(0x45)==1&&!count(0x71));
+            fixture_admission={};wait_ms(100);assert(count(0x71)==1);wait_ms(2000);assert(count(0x71)==1&&count(0x45)==1);
+            fixture_tick=100000;
+        }
+        fixture_present=false;
+    }
     { // Releasing during the initial pending attempt preserves one tap.
         fixture_present = true;
         LocalHubService hub; assert(fixture_start(hub,1,2) == ESP_OK);
