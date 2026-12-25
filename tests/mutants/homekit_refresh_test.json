@@ -291,22 +291,22 @@
       "id": "write-input-name-64",
       "check": "an input name is at most 63 bytes",
       "file": "components/amity_homekit/homekit.cpp",
-      "find": "if(d.val.s&&strlen(d.val.s)>0&&strlen(d.val.s)<=63)result=save_input(n,d.val.s,-1);",
-      "replace": "if(d.val.s&&strlen(d.val.s)>0&&strlen(d.val.s)<=64)result=save_input(n,d.val.s,-1);"
+      "find": "strlen(name)<=63",
+      "replace": "strlen(name)<=64"
     },
     {
       "id": "write-input-name-empty",
       "check": "an empty input name is refused",
       "file": "components/amity_homekit/homekit.cpp",
-      "find": "if(d.val.s&&strlen(d.val.s)>0&&strlen(d.val.s)<=63)result=save_input(n,d.val.s,-1);",
-      "replace": "if(d.val.s&&strlen(d.val.s)<=63)result=save_input(n,d.val.s,-1);"
+      "find": "return name&&*name&&",
+      "replace": "return name&&"
     },
     {
       "id": "write-name-hides",
       "check": "a rename keeps the visibility",
       "file": "components/amity_homekit/homekit.cpp",
-      "find": "result=save_input(n,d.val.s,-1);",
-      "replace": "result=save_input(n,d.val.s,1);"
+      "find": "if(valid_name(d.val.s))result=save_input(n,d.val.s,-1);",
+      "replace": "if(valid_name(d.val.s))result=save_input(n,d.val.s,1);"
     },
     {
       "id": "write-visibility-range",

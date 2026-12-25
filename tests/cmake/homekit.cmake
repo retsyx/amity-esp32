@@ -102,7 +102,7 @@ elseif(AMITY_TEST_TIER STREQUAL sdk)
             OpenSSL::Crypto
         REGISTRY
         SCENARIOS saved-names cheap-refresh presentation-edits replacement-and-tombstone display-order home-app-edits
-            edits-refused rejected-save no-request-id input-selection slot-reuse)
+            escaped-names edits-refused rejected-save no-request-id input-selection slot-reuse)
 
     # The HomeKit HTTP server: the pinned SDK's server and the fork's sessions,
     # with the connection limits of sdkconfig.defaults
@@ -152,6 +152,7 @@ elseif(AMITY_TEST_TIER STREQUAL sdk)
     amity_python_tests(
         homekit_crypto_test.py
         homekit_notifications_test.py
+        homekit_write_test.py
     )
     amity_host_mbedtls_python_tests(homekit_crypto_test.py)
 endif()

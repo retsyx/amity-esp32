@@ -288,6 +288,22 @@ void home_app_edits() {
     CHECK(count("config_store::read") == 2 && count("config_store::write") == 0);
 }
 
+// A name with characters that JSON escapes is one name everywhere: in the saved
+// configuration, which is also the backup, and for every reader of input names.
+void escaped_names() {
+    setup(two_activities());
+    auto &s = saved();
+    for (const std::string value : {"Kid \"A\"", "TV/PC", "C:\\TV", "caf\xc3\xa9 \xf0\x9f\x93\xba"}) {
+        CHECK(edit_name(1, value.c_str()) == HAP_STATUS_SUCCESS);
+        Configuration backup;
+        std::string error;
+        CHECK(parse_configuration(serialize_configuration(s.configuration), backup, error));
+        CHECK(backup.external_slots[1].alias == value && external_inputs(backup)[1].name == value);
+        refresh();
+        CHECK(name(1).text == value && label(1).text == value);
+    }
+}
+
 // An unchanged edit saves nothing; an edit of an unused input or an invalid
 // value is refused.
 void edits_refused() {
@@ -300,6 +316,7 @@ void edits_refused() {
     CHECK(edit_name(2, "Unused") == HAP_STATUS_VAL_INVALID && edit_visibility(5, 0) == HAP_STATUS_VAL_INVALID);
     CHECK(edit_name(1, "") == HAP_STATUS_VAL_INVALID && edit_visibility(1, 2) == HAP_STATUS_VAL_INVALID);
     CHECK(edit_name(1, std::string(64, 'x').c_str()) == HAP_STATUS_VAL_INVALID);
+    for (const char *value : {"Sofa\n", "\x01", "\x7f"}) CHECK(edit_name(1, value) == HAP_STATUS_VAL_INVALID);
     CHECK((s.activations == 0 && s.configuration.revisions() == RevisionPair{1, 1}));
     CHECK(edit_name(1, std::string(63, 'x').c_str()) == HAP_STATUS_SUCCESS && s.activations == 1);
 }
@@ -431,6 +448,7 @@ int main(int argc, char **argv) {
                             {"replacement-and-tombstone", replacement_and_tombstone},
                             {"display-order", display_order_follows_activities},
                             {"home-app-edits", home_app_edits},
+                            {"escaped-names", escaped_names},
                             {"edits-refused", edits_refused},
                             {"rejected-save", rejected_save},
                             {"no-request-id", no_request_id},

@@ -89,6 +89,7 @@ class _Layout:
         self.chars = {"active": (aid, characteristic(tv, "B0")["iid"]),
                       "current_input": (aid, characteristic(tv, "E7")["iid"]),
                       "key": (aid, characteristic(tv, "E1")["iid"]),
+                      "name": (aid, characteristic(tv, "E3")["iid"]),
                       "speaker_active": (aid, characteristic(speaker, "B0")["iid"]),
                       "mute": (aid, characteristic(speaker, "11A")["iid"]),
                       "volume": (aid, characteristic(speaker, "EA")["iid"])}
@@ -100,7 +101,8 @@ class _Layout:
                         for name, kind in (("level", "68"), ("low", "79"), ("charging", "8F"))} if batteries else None
         self.inputs = [{name: (aid, characteristic(service, kind)["iid"])
                         for name, kind in (("index", "E6"), ("name", "E3"),
-                                           ("configured", "D6"), ("visibility", "135"))}
+                                           ("configured", "D6"), ("visibility", "135"),
+                                           ("hidden", "134"))}
                        for service in services("D9")]
         if not self.inputs:
             raise HomeKitError("HomeKit advertises no input services")
@@ -190,7 +192,8 @@ class _Session:
             raise HomeKitError("HomeKit has no verified pairing")
         chars = self.layout.chars
         if operation == "read_inputs":
-            locations = [chars["current_input"], *(location for row in self.layout.inputs for location in row.values())]
+            locations = [chars["current_input"], *(row[name] for row in self.layout.inputs
+                                                   for name in ("index", "name", "configured", "visibility"))]
             values = await self._read(locations)
             inputs = [{"index": values[row["index"]], "name": values[row["name"]]}
                       for row in self.layout.inputs
@@ -223,8 +226,15 @@ class _Session:
                 values.reverse()
             statuses = await self._write(self.pairing, [(chars[name], value) for name, value in values])
             return {name: status for (name, _), status in zip(values, statuses)}
+        if operation == "read_name":
+            return (await self._read([chars["name"]]))[chars["name"]]
+        if operation == "edit_inputs":
+            numbers = await self._read([row["index"] for row in self.layout.inputs])
+            rows = {numbers[row["index"]]: row for row in self.layout.inputs}
+            return await self._write(self.pairing, [(rows[index][field], value)
+                                                    for index, field, value in arguments["value"]])
         names = {"select_input": "current_input", "send_key": "key", "power": "active",
-                 "mute": "mute", "volume": "volume"}
+                 "mute": "mute", "volume": "volume", "set_name": "name"}
         location = chars[names[operation]]
         sender = self.pairing.device(arguments["device"]) if "device" in arguments else self.pairing
         status, = await self._write(sender, [(location, arguments["value"])])
@@ -442,10 +452,17 @@ class HomeKitAccessory:
             if (not isinstance(result, dict) or set(result) != {"active", "current_input"}
                     or any(type(status) is not int for status in result.values())):
                 raise HomeKitError("HomeKit returned no characteristic status")
+        elif operation == "read_name":
+            if not isinstance(result, str):
+                raise HomeKitError("HomeKit returned an invalid television name")
+        elif operation == "edit_inputs":
+            if (not isinstance(result, list) or len(result) != len(value)
+                    or any(type(status) is not int for status in result)):
+                raise HomeKitError("HomeKit returned no characteristic status")
         elif type(result) is not int:
             raise HomeKitError("HomeKit returned no characteristic status")
         event("homekit.command", dut=self.dut.name, operation=operation, **sender,
-              **({"status": result} if type(result) is int or operation == "power_on_input" else {}))
+              **({"status": result} if type(result) is int or operation in ("power_on_input", "edit_inputs") else {}))
         return result
 
     def read_inputs(self):
@@ -475,6 +492,28 @@ class HomeKitAccessory:
             raise ValueError("The order of the two values must be a boolean")
         return self._operation("power_on_input", _integer(index, 0xffffffff, "Input index"),
                                input_first=input_first)
+
+    def edit_inputs(self, edits):
+        """Rename, hide and show inputs in one request, in this order, and return each status.
+
+        An edit is an input index with "name" and its text or "hidden" and a boolean.
+        """
+        edits = [(_integer(index, 16, "Input index"), field, value) for index, field, value in edits]
+        if not edits or any(type(value) is not {"name": str, "hidden": bool}.get(field) for _, field, value in edits):
+            raise ValueError("Edit the name or the visibility of an input")
+        if len({edit[:2] for edit in edits}) != len(edits):
+            raise ValueError("A response reports one status for each characteristic")
+        return self._operation("edit_inputs", [[index, field, value if field == "name" else int(value)]
+                                               for index, field, value in edits])
+
+    def read_name(self):
+        """The TV's name in the home app."""
+        return self._operation("read_name")
+
+    def set_name(self, name):
+        if type(name) is not str:
+            raise ValueError("A name must be text")
+        return self._operation("set_name", name)
 
     def set_mute(self, muted):
         if type(muted) is not bool:
@@ -548,7 +587,7 @@ async def _worker_main(storage, timeout, output):
                     await asyncio.wait_for(session.close(), timeout)
                     result = {"closed": True}
                 elif operation in ("read_inputs", "read_state", "read_battery", "select_input", "send_key", "power",
-                                   "power_on_input", "mute", "volume"):
+                                   "power_on_input", "mute", "volume", "edit_inputs", "read_name", "set_name"):
                     result = await asyncio.wait_for(session.operation(operation, arguments), timeout)
                 elif operation in HOME_OPERATIONS:
                     result = await asyncio.wait_for(session.home(operation, arguments), timeout)

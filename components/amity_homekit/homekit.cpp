@@ -76,6 +76,8 @@ void update_string(hap_char_t *hc,const std::string &value){
     if(value==hap_char_get_val(hc)->s)return;
     hap_val_t v{};v.s=text(value.c_str());hap_char_update_val(hc,&v);
 }
+// A name given in a home app follows the rules of one entered on the web page.
+bool valid_name(const char *name){return name&&*name&&strlen(name)<=63&&config_store::valid_label(name);}
 // Input names and visibility live only in the saved configuration, which Matter
 // and backups share. A Home app edit is saved like any other configuration change.
 esp_err_t save_input(unsigned slot,const char *name,int hidden){
@@ -188,11 +190,11 @@ int write(hap_write_data_t data[],int count,void *,void *){
             if(d.val.i==11)result=callbacks.key(0x61,callbacks.context);
             else for(const auto &key:keys)if(key.first==d.val.i){result=callbacks.key(key.second,callbacks.context);break;}
         }
-        else if(d.hc==tv_name&&d.val.s&&strlen(d.val.s)>0&&strlen(d.val.s)<=63)
+        else if(d.hc==tv_name&&valid_name(d.val.s))
             result=config_store::write("hap_name",d.val.s);
         else for(unsigned n=0;n<inputs.size();++n){
             const auto &in=inputs[n];
-            if(d.hc==in.name){if(d.val.s&&strlen(d.val.s)>0&&strlen(d.val.s)<=63)result=save_input(n,d.val.s,-1);break;}
+            if(d.hc==in.name){if(valid_name(d.val.s))result=save_input(n,d.val.s,-1);break;}
             if(d.hc==in.target_visible){if(d.val.i==0||d.val.i==1)result=save_input(n,nullptr,d.val.i);break;}
         }
         *d.status=result==ESP_OK?HAP_STATUS_SUCCESS:result==ESP_ERR_INVALID_ARG?HAP_STATUS_VAL_INVALID:HAP_STATUS_COMM_ERR;

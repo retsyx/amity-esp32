@@ -33,11 +33,11 @@ def accessory_graph(serial="68EE8F502B44"):
 
     return [{"aid": 41, "services": [
         service("3E", [("30", serial)]),
-        service("D8", [("B0", 0), ("E7", 0), ("E1", 0)]),
+        service("D8", [("B0", 0), ("E7", 0), ("E1", 0), ("E3", "Amity")]),
         service("113", [("B0", 0), ("11A", False), ("EA", 0)]),
-        service("D9", [("E6", 8), ("E3", "Watch"), ("D6", 1), ("135", 0)]),
-        service("D9", [("E6", 9), ("E3", "Unused"), ("D6", 0), ("135", 1)]),
-        service("D9", [("E6", 10), ("E3", "Hidden"), ("D6", 1), ("135", 1)]),
+        service("D9", [("E6", 8), ("E3", "Watch"), ("D6", 1), ("135", 0), ("134", 0)]),
+        service("D9", [("E6", 9), ("E3", "Unused"), ("D6", 0), ("135", 1), ("134", 1)]),
+        service("D9", [("E6", 10), ("E3", "Hidden"), ("D6", 1), ("135", 1), ("134", 1)]),
     ]}]
 
 
@@ -74,6 +74,7 @@ class FakeWorker:
         self.calls = []
         self.failed_close = False
         self.statuses = {"active": 0, "current_input": 0}
+        self.name, self.edited = "Amity", [0, -70410]
 
     def start(self, identity):
         self.calls.append(("start", identity))
@@ -95,6 +96,10 @@ class FakeWorker:
             return {"active": True, "current_input": 8, "speaker_active": True}
         if operation == "power_on_input":
             return self.statuses
+        if operation == "read_name":
+            return self.name
+        if operation == "edit_inputs":
+            return self.edited
         return -70410 if arguments["value"] == 255 else 0
 
     def stop(self):
@@ -207,6 +212,34 @@ class HomeKitAccessoryTests(unittest.TestCase):
                 with self.subTest(statuses=statuses), self.assertRaisesRegex(HomeKitError, "no characteristic status"):
                     accessory.power_on_with_input(3, input_first=False)
 
+    def test_input_edits_are_one_request_with_a_status_each(self):
+        _, worker, accessory = self.fixture()
+        with accessory:
+            self.assertEqual(accessory.edit_inputs([(3, "name", 'Kid "A"'), (4, "hidden", True)]), [0, -70410])
+            self.assertEqual(worker.calls[-1], ("edit_inputs", {"value": [[3, "name", 'Kid "A"'], [4, "hidden", 1]]}))
+            for statuses in ([0], [0, None], 0, {"3": 0}):
+                worker.edited = statuses
+                with self.subTest(statuses=statuses), self.assertRaisesRegex(HomeKitError, "no characteristic status"):
+                    accessory.edit_inputs([(3, "name", "Den"), (4, "hidden", False)])
+            before = list(worker.calls)
+            for edits in ([], [(17, "name", "Den")], [(3, "name", 1)], [(3, "hidden", 1)], [(3, "label", "Den")],
+                          [(3, "name", "Den"), (3, "name", "Attic")]):
+                with self.subTest(edits=edits), self.assertRaises(ValueError):
+                    accessory.edit_inputs(edits)
+            self.assertEqual(worker.calls, before)
+
+    def test_television_name_is_read_and_set(self):
+        _, worker, accessory = self.fixture()
+        with accessory:
+            self.assertEqual(accessory.read_name(), "Amity")
+            self.assertEqual(accessory.set_name('The "big" TV'), 0)
+            self.assertEqual(worker.calls[-1], ("set_name", {"value": 'The "big" TV'}))
+            with self.assertRaises(ValueError):
+                accessory.set_name(None)
+            worker.name = None
+            with self.assertRaisesRegex(HomeKitError, "television name"):
+                accessory.read_name()
+
     def test_invalid_public_values_never_reach_the_worker(self):
         _, worker, accessory = self.fixture()
         with accessory:
@@ -265,7 +298,7 @@ class HomeKitGraphTests(unittest.TestCase):
         graph[0]["services"][1]["type"] = "000000D8-0000-1000-8000-0026BB765291"
         layout = _Layout(graph, "68EE8F502B44")
         self.assertEqual(layout.chars["active"], (41, 106))
-        self.assertEqual(layout.chars["volume"], (41, 121))
+        self.assertEqual(layout.chars["volume"], (41, 124))
         self.assertEqual(_uuid("0000011A-0000-1000-8000-0026BB765291"), "11A")
 
     def test_wrong_serial_missing_characteristic_and_ambiguous_tv_are_rejected(self):
@@ -388,15 +421,35 @@ class HomeKitOperationTests(unittest.IsolatedAsyncioTestCase):
                              {"active": -70402, "current_input": -70410})
             put.assert_awaited_once_with([(*selected, 3), (*active, 1)])
 
-    async def test_the_worker_process_accepts_the_combined_request(self):
-        request = json.dumps({"id": 1, "operation": "power_on_input", "arguments": {"value": 3, "input_first": True}})
-        output, session = StringIO(), SimpleNamespace(operation=AsyncMock(return_value={"active": 0, "current_input": 0}),
-                                                      close=AsyncMock())
-        with patch("amity_harness.homekit._Session", return_value=session), \
-                patch.object(sys, "stdin", SimpleNamespace(buffer=BytesIO(request.encode() + b"\n"))):
-            await _worker_main("unused", 1, output)
-        self.assertEqual(json.loads(output.getvalue()), {"id": 1, "ok": True, "result": {"active": 0, "current_input": 0}})
-        session.operation.assert_awaited_once_with("power_on_input", {"value": 3, "input_first": True})
+    async def test_input_edits_find_their_inputs_by_number(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session, _ = self.fixture(directory)
+            first, _, third = session.layout.inputs
+            put = session.pairing.put_characteristics
+            put.return_value = {third["hidden"]: {"status": -70402}, first["name"]: {"status": 0}}
+            self.assertEqual(await session.operation("edit_inputs", {"value": [[10, "hidden", 0], [8, "name", "Den"]]}),
+                             [-70402, 0])
+            put.assert_awaited_once_with([(*third["hidden"], 0), (*first["name"], "Den")])
+
+    async def test_television_name_is_its_own_characteristic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session, _ = self.fixture(directory)
+            self.assertEqual(await session.operation("read_name", {}), "Amity")
+            self.assertEqual(await session.operation("set_name", {"value": "Den"}), 0)
+            session.pairing.put_characteristics.assert_awaited_once_with([(*session.layout.chars["name"], "Den")])
+
+    async def test_the_worker_process_accepts_the_requests_with_several_values(self):
+        for operation, arguments, result in (
+                ("power_on_input", {"value": 3, "input_first": True}, {"active": 0, "current_input": 0}),
+                ("edit_inputs", {"value": [[3, "name", 'Kid "A"']]}, [0]), ("read_name", {}, "Amity"),
+                ("set_name", {"value": "Den"}, 0)):
+            request = json.dumps({"id": 1, "operation": operation, "arguments": arguments})
+            output, session = StringIO(), SimpleNamespace(operation=AsyncMock(return_value=result), close=AsyncMock())
+            with self.subTest(operation=operation), patch("amity_harness.homekit._Session", return_value=session), \
+                    patch.object(sys, "stdin", SimpleNamespace(buffer=BytesIO(request.encode() + b"\n"))):
+                await _worker_main("unused", 1, output)
+                self.assertEqual(json.loads(output.getvalue()), {"id": 1, "ok": True, "result": result})
+                session.operation.assert_awaited_once_with(operation, arguments)
 
     async def test_failed_characteristic_read_cannot_be_used_as_observed_state(self):
         with tempfile.TemporaryDirectory() as directory:

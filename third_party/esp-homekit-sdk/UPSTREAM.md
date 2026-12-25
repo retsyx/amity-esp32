@@ -20,6 +20,7 @@ Local adaptations:
 - Request bodies are capped and read with an absolute deadline before taking
   the HAP mutex. Pairing restarts publish replacement session contexts; pairing
   TLVs and characteristic identifiers are validated before use.
+- Written string values are decoded from their JSON escapes with cJSON.
 - The connection that takes the HTTP server's last place shuts down another one,
   first the oldest without a proven pairing, then the paired controller quiet
   the longest. The server's own purging is off, because it can choose a paired

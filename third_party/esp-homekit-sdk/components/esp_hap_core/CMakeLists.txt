@@ -41,7 +41,7 @@ else()
 
 endif()
 
-set(priv_req libsodium esp_http_server hkdf-sha mu_srp json_generator json_parser esp_hap_platform esp_hap_apple_profiles mdns)
+set(priv_req libsodium esp_http_server hkdf-sha mu_srp json_generator json_parser espressif__cjson esp_hap_platform esp_hap_apple_profiles mdns)
 # esp_timer component was introduced in v4.2
 if("${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}" VERSION_GREATER "4.1")
     list(APPEND priv_req esp_timer)

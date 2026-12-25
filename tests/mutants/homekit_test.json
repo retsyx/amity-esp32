@@ -753,15 +753,22 @@
       "id": "write-name-64",
       "check": "a television name is at most 63 bytes",
       "file": "components/amity_homekit/homekit.cpp",
-      "find": "d.hc==tv_name&&d.val.s&&strlen(d.val.s)>0&&strlen(d.val.s)<=63)",
-      "replace": "d.hc==tv_name&&d.val.s&&strlen(d.val.s)>0&&strlen(d.val.s)<=64)"
+      "find": "strlen(name)<=63",
+      "replace": "strlen(name)<=64"
     },
     {
       "id": "write-name-empty",
       "check": "an empty television name is refused",
       "file": "components/amity_homekit/homekit.cpp",
-      "find": "d.hc==tv_name&&d.val.s&&strlen(d.val.s)>0&&",
-      "replace": "d.hc==tv_name&&d.val.s&&"
+      "find": "return name&&*name&&",
+      "replace": "return name&&"
+    },
+    {
+      "id": "write-name-control",
+      "check": "a television name has no control characters",
+      "file": "components/amity_homekit/homekit.cpp",
+      "find": "&&config_store::valid_label(name);",
+      "replace": ";"
     },
     {
       "id": "write-name-key",

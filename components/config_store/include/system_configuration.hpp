@@ -73,6 +73,10 @@ constexpr size_t max_configured_activities = 16;
 // Every configured activity has a slot, so home apps can show all of them.
 constexpr size_t external_slot_count = 16;
 static_assert(external_slot_count >= max_configured_activities);
+// What a saved activity or input name can be.
+inline bool valid_label(std::string_view text) {
+    return text.size() <= 128 && std::none_of(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c == 127; });
+}
 bool validate_configuration(const Configuration&, std::string& error);
 bool parse_configuration(const std::string&, Configuration&, std::string& error);
 std::string serialize_configuration(const Configuration&, bool executable_policy_only = false);

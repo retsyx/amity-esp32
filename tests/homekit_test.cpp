@@ -792,6 +792,10 @@ void write_dispatch() {
     CHECK(hap::write(name, text(longest.c_str())) == HAP_STATUS_SUCCESS && name.text == longest);
     CHECK(hap::write(name, text((longest + "n").c_str())) == HAP_STATUS_VAL_INVALID);
     CHECK(hap::write(name, text("")) == HAP_STATUS_VAL_INVALID && name.text == longest);
+    // Control characters are refused, as in a name entered on the web page.
+    for (const char *refused : {"Living\nroom", "\x01", "Den\x7f"})
+        CHECK(hap::write(name, text(refused)) == HAP_STATUS_VAL_INVALID && name.text == longest);
+    CHECK(state().saved["hap_name"] == longest);
     state().write_errors["hap_name"] = ESP_FAIL;
     CHECK(hap::write(name, text("Den")) == HAP_STATUS_COMM_ERR && name.text == longest);
     CHECK(hap::write(input(0).characteristic("E3"), text("Couch")) == HAP_STATUS_COMM_ERR);

@@ -320,7 +320,6 @@ bool propose_octopus_removal(const Configuration& previous,model::OctopusId owne
 bool validate_configuration(const Configuration& c,std::string& error) {
     const auto fail=[&](const char* reason){error=reason;return false;};
     if(!c.consortium_id||!c.config_revision||!c.presentation_revision||c.activities.size()>max_configured_activities||c.external_slots.size()>external_slot_count||c.octopuses.empty()||c.octopuses.size()>64)return fail("Configuration identifiers, revisions or capacity invalid");
-    const auto valid_label=[](const std::string& value){return value.size()<=128&&std::none_of(value.begin(),value.end(),[](unsigned char byte){return byte<32||byte==127;});};
     std::set<model::OctopusId> owners;std::set<model::ActivityId> activities;
     for(const auto& b:c.octopuses)if(!b.octopus_id||!owners.insert(b.octopus_id).second||!b.supported_tentacles||b.supported_tentacles>amity::max_tentacles)return fail("Invalid Amity identity or adapter capacity");
     if(!c.controller_octopus_id||!*c.controller_octopus_id||!owners.count(*c.controller_octopus_id))return fail("The main Amity must be retained");

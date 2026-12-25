@@ -23,6 +23,7 @@
  */
 
 #include <json_generator.h>
+#include <cJSON.h>
 #include "amity_hap.h"
 #include <json_parser.h>
 #include <hap_platform_memory.h>
@@ -638,6 +639,25 @@ static void remove_escape_char(char *data, uint32_t *buf_len)
     }
 }
 
+/* The JSON parser returns a string as it was sent. This replaces a quoted one
+ * with the text it stands for, which is never longer. A NUL would end that text
+ * early, so it is refused like the escapes that stand for no character. */
+static int hap_json_decode_string(char *text)
+{
+    for (const char *p = text; (p = strchr(p, '\\')) != NULL; p += 2) {
+        if (!strncmp(p, "\\u0000", 6))
+            return HAP_FAIL;
+    }
+    cJSON *decoded = cJSON_Parse(text);
+    int ret = HAP_FAIL;
+    if (cJSON_IsString(decoded)) {
+        strcpy(text, decoded->valuestring);
+        ret = HAP_SUCCESS;
+    }
+    cJSON_Delete(decoded);
+    return ret;
+}
+
 static int hap_http_handle_set_char(jparse_ctx_t *jctx, char *outbuf, int buf_size,
 		httpd_req_t *req)
 {
@@ -807,15 +827,18 @@ static int hap_http_handle_set_char(jparse_ctx_t *jctx, char *outbuf, int buf_si
 				int str_len = 0;
 				json_ret = json_obj_get_strlen(jctx, "value", &str_len);
 				if (json_ret == HAP_SUCCESS) {
-                    /* Increment string length, for NULL termination byte */
-                    str_len++;
-                    val.s = hap_platform_memory_calloc(str_len, 1);
+                    /* Room for the quotes and the NULL termination byte */
+                    val.s = hap_platform_memory_calloc(str_len + 3, 1);
                     if (!val.s) {
                         hap_set_char_report_status(&include_status, &jstr,
                                 aid, iid, HAP_STATUS_OO_RES);
                         continue;
                     }
-                    json_obj_get_string(jctx, "value", val.s, str_len);
+                    json_obj_get_string(jctx, "value", val.s + 1, str_len + 1);
+                    val.s[0] = val.s[str_len + 1] = '"';
+                    json_ret = hap_json_decode_string(val.s);
+                    if (json_ret != HAP_SUCCESS)
+                        hap_platform_memory_free(val.s);
 				}
 				break;
 			}
