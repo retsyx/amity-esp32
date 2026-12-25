@@ -370,6 +370,9 @@ def use_virtual_time(test, *modules, start=1000.0):
     clock = VirtualClock(start)
     clock.install(*modules)
     test.addCleanup(clock.close)
+    # Boards that restart keep their times on this clock, beyond their objects.
+    from amity_harness.dut import DUT
+    test.addCleanup(DUT._watches_button_at.clear)
     return clock
 
 

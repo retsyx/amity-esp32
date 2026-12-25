@@ -26,6 +26,12 @@ from .trace import event
 from .http_transport import HTTPSOpener
 
 
+# A hold this long resets a board to factory settings. After the reset, however
+# it was started, the board needs a few seconds until it watches its button again.
+FACTORY_RESET_HOLD_SECONDS = 10
+RESET_RESTART_SECONDS = 6
+
+
 class AmityHTTPError(RuntimeError):
     def __init__(self, status, message, *, code=None):
         self.status = status
@@ -101,6 +107,9 @@ class DUT:
     operation and never presses a button or sends CEC.
     """
 
+    # By board, because the next test creates its own objects.
+    _watches_button_at = {}
+
     def __init__(self, name, *, wiring=None, url=None, password=None, credentials=None,
                  gpio=None, cafile=None, insecure=None, opener=None):
         self._runtime = current_config()
@@ -156,15 +165,25 @@ class DUT:
         from .connections import Tentacle
         return Tentacle(self, index, tv_input)
 
+    def factory_reset_started(self):
+        """Note that this board resets now, so that the next hold waits until it has started again."""
+        self._watches_button_at[self.name] = time.monotonic() + RESET_RESTART_SECONDS
+
     def press_fw_reset(self, seconds):
         """Hold FW RESET active-low for ``seconds``, then release in all cases.
 
         The firmware decides the gesture: three to below ten seconds opens Add,
         while ten seconds requests factory reset. This method preserves those
-        existing meanings and performs exactly the requested physical hold.
+        existing meanings and performs exactly the requested physical hold. A
+        board that is still starting after a factory reset would miss a part of
+        the hold, so the hold begins once it watches its button again.
         """
         _positive_seconds(seconds, "FW RESET hold")
         gpio = self.wiring.reset_gpio(self.name)
+        waiting = self._watches_button_at.pop(self.name, 0) - time.monotonic()
+        if waiting > 0:
+            event("gpio.reset.wait", dut=self.name, seconds=waiting)
+            time.sleep(waiting)
         event("gpio.reset.start", dut=self.name, device_id=self.identity.device_id,
               gpio=gpio, hold_seconds=seconds)
         try:
@@ -179,6 +198,8 @@ class DUT:
                     self.gpio.release(gpio)
                     event("gpio.reset.released", dut=self.name, gpio=gpio)
             event("gpio.reset.complete", dut=self.name, gpio=gpio, released=True)
+            if seconds >= FACTORY_RESET_HOLD_SECONDS:
+                self.factory_reset_started()
             return result
         except BaseException as error:
             event("gpio.reset.failed", level=logging.ERROR, dut=self.name, gpio=gpio,

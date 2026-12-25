@@ -6,13 +6,14 @@ import ssl
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from amity_harness.dut import AmityHTTPError, DUT, PinctrlGPIO
+from amity_harness.dut import AmityHTTPError, DUT, RESET_RESTART_SECONDS, PinctrlGPIO
 from amity_harness.config import RunConfig, use_config
 from amity_harness.wiring import DEFAULT_WIRING, Wiring
 from unit_tests.harness_pins import cec_gpio, reset_gpio, wiring
@@ -316,6 +317,26 @@ class DUTTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dut.press_fw_reset(seconds)
         self.assertFalse(gpio.calls)
+
+    def test_hold_waits_for_a_board_that_restarts_after_a_factory_reset(self):
+        clock = self.clock
+        gpio = SimpleNamespace(hold_low=lambda pin, seconds: holds.append((round(clock.monotonic(), 3), pin, seconds)))
+        board = lambda name="amity-dut": DUT(name, wiring=wiring(), gpio=gpio)
+        pin, holds = wiring().reset_gpio("amity-dut"), []
+        start = round(clock.monotonic(), 3)
+        board().press_fw_reset(3.5)
+        board().factory_reset_started()
+        board("amity-dut-2").press_fw_reset(3.5)
+        self.assertEqual([at for at, _, _ in holds], [start, start])
+        # Another object of the same board waits, once.
+        board().press_fw_reset(3.5)
+        board().press_fw_reset(3.5)
+        # A hold that resets the board has the same effect.
+        board().press_fw_reset(10.5)
+        board().press_fw_reset(3.5)
+        restarted = start + RESET_RESTART_SECONDS
+        self.assertEqual(holds[2:], [(restarted, pin, 3.5), (restarted, pin, 3.5), (restarted, pin, 10.5),
+                                     (restarted + RESET_RESTART_SECONDS, pin, 3.5)])
 
     def test_pinctrl_release_is_high_impedance_without_pull(self):
         calls = []

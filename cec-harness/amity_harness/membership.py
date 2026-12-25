@@ -698,6 +698,7 @@ class AddedAmity:
                     time.sleep(min(0.25, self._remaining(deadline)))
                 if operation.get("reset") == "scheduled":
                     self._log("membership.remove.reset_scheduled", operation_id=self._remove_id)
+                    self.candidate.factory_reset_started()
                 elif self._reset_if_offline:
                     self._log("membership.remove.reset_offline", operation_id=self._remove_id,
                               reset=operation.get("reset"))
