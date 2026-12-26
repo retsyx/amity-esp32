@@ -28,6 +28,7 @@ struct Port {
     std::deque<cec::Frame> received;
 };
 inline std::map<int,Port*> ports; // The Amities' connections by GPIO.
+inline std::array<Port*,64> port_at{}; // The same ones, for every tick.
 inline int starting_board=0;
 // The bus worker begins frames submitted in one owner pass this far apart.
 inline int submission_gap_us=25;
@@ -69,9 +70,10 @@ inline bool submit(Port& p,const cec::Frame& frame,cec::ExecutionFence fence,cec
 namespace cec {
 struct Bus::Impl:joined::Port{};
 Bus::Bus():impl_(new Impl){}
-Bus::~Bus(){if(impl_)joined::ports.erase(impl_->gpio);}
-esp_err_t Bus::start(int gpio){impl_->gpio=gpio;impl_->board=joined::starting_board;joined::ports[gpio]=impl_.get();return ESP_OK;}
-void Bus::stop(){joined::ports.erase(impl_->gpio);impl_.reset(new Impl);}
+static void disconnect(int gpio){joined::ports.erase(gpio);if(gpio>=0)joined::port_at.at(static_cast<size_t>(gpio))=nullptr;}
+Bus::~Bus(){if(impl_)disconnect(impl_->gpio);}
+esp_err_t Bus::start(int gpio){impl_->gpio=gpio;impl_->board=joined::starting_board;joined::ports[gpio]=joined::port_at.at(static_cast<size_t>(gpio))=impl_.get();return ESP_OK;}
+void Bus::stop(){disconnect(impl_->gpio);impl_.reset(new Impl);}
 void Bus::set_address(uint8_t address){impl_->address=address;impl_->engine.set_address(address);}
 bool Bus::install_receive_policy(ReceivePolicy policy){impl_->address=policy.ack_address;return impl_->engine.install_receive_policy(policy);}
 bool Bus::send_guarded(const Frame& frame,ExecutionFence fence,unsigned attempts){return joined::submit(*impl_,frame,fence,nullptr,attempts);}
@@ -163,28 +165,28 @@ inline int step_us=25;
 inline void tick(){
     fixture_time+=step_us;const int board=static_cast<int>(fixture_time/step_us%(50/step_us));
     for(size_t i=0;i<replies.size();)if(replies[i].due<=fixture_time){auto& port=*replies[i].port;port.queue.push_back({replies[i].frame,4,{},nullptr});if(port.service_at<0)port.service_at=fixture_time;replies.erase(replies.begin()+static_cast<long>(i));}else ++i;
-    static std::vector<std::pair<Port*,bool>> outputs;outputs.clear();
+    static std::array<std::pair<Port*,bool>,64> outputs;size_t output_count=0;
     const auto run=[&](Port& port,bool low,Line* line,Device* device){
         if(port.service_at>=0&&port.service_at<=fixture_time){port.service_at=-1;service(port);}
         if(port.board!=board||(port.gpio&&fixture_time<timer_held_until[static_cast<size_t>(board)]))return;
-        outputs.push_back({&port,port.engine.tick(static_cast<uint64_t>(fixture_time),!low)});
+        outputs.at(output_count++)={&port,port.engine.tick(static_cast<uint64_t>(fixture_time),!low)};
         cec::Frame heard;if(port.engine.take_received(heard)){if(device)hear(*line,*device,heard);else if(!(missed&&missed(port.gpio,heard))&&port.received.size()<32)port.received.push_back(heard);}
         if(const auto result=port.engine.take_result();result!=cec::TxResult::Pending){port.result=result;port.service_at=fixture_time+25;}
     };
-    static std::vector<Port*> wired;wired.clear();
+    static std::array<Port*,64> wired;size_t wired_count=0;
     for(auto& line:lines){
         while(!line.dead&&!line.from_devices.empty()){for(const auto& d:line.devices)if(d.address==line.from_devices.front().source())say(d,line.from_devices.front());line.from_devices.pop_front();}
         bool low=line.dead;
         for(const auto& d:line.devices)low=low||d.port->pulls_low;
-        const auto first=wired.size();
-        for(const int gpio:line.gpios)if(const auto found=ports.find(gpio);found!=ports.end()){wired.push_back(found->second);low=low||found->second->pulls_low;}
+        const auto first=wired_count;
+        for(const int gpio:line.gpios)if(auto* port=port_at[static_cast<size_t>(gpio)]){wired.at(wired_count++)=port;low=low||port->pulls_low;}
         if(low)last_low=fixture_time;
-        for(size_t i=first;i<wired.size();++i)run(*wired[i],low,&line,nullptr);
+        for(size_t i=first;i<wired_count;++i)run(*wired[i],low,&line,nullptr);
         for(auto& d:line.devices)run(*d.port,low,&line,&d);
     }
     // An adapter with nothing attached never sees its line go high.
-    for(auto& [gpio,port]:ports)if(std::find(wired.begin(),wired.end(),port)==wired.end())run(*port,true,nullptr,nullptr);
-    for(const auto& [port,low]:outputs)port->pulls_low=low;
+    for(auto& [gpio,port]:ports)if(const auto end=wired.begin()+wired_count;std::find(wired.begin(),end,port)==end)run(*port,true,nullptr,nullptr);
+    for(size_t i=0;i<output_count;++i)outputs[i].first->pulls_low=outputs[i].second;
 }
 // No frame is on any line and none is about to start.
 inline bool quiet(){

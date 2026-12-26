@@ -60,6 +60,15 @@ if(AMITY_TEST_TIER STREQUAL standalone)
     # Activities, HDMI-CEC and the hub
     set(hub_includes "${T}/cec_hub_fakes" "${C}/amity_system/include" "${C}/config_store/include"
         "${C}/cec/include" "${C}/amity_hub/include")
+    # The hub, compiled once for the tests that use it with the same fakes. Those
+    # that model hours of wire time take the optimized one, with the bit engine.
+    add_library(hub_objects OBJECT "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp")
+    add_library(wire_objects OBJECT "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp")
+    target_compile_options(wire_objects PRIVATE -O2)
+    foreach(library hub_objects wire_objects)
+        target_include_directories(${library} PRIVATE ${hub_includes} "${T}/fakes")
+        target_link_libraries(${library} PRIVATE strict)
+    endforeach()
     amity_test(cec_hub_test
         SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${T}/cec_hub_test.cpp"
         INCLUDES "${C}/amity_system/include" "${C}/config_store/include" "${C}/cec/include"
@@ -68,36 +77,36 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             owned_configuration_revision_test cec_scan_policy_test owned_source_theft_test
             owned_hub_settling_test device_announcement_test native_ports_test)
         amity_test(${test}
-            SOURCES "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/${test}.cpp"
+            SOURCES "${T}/${test}.cpp"
             INCLUDES ${hub_includes}
-            LIBS amity_model)
+            LIBS hub_objects amity_model)
     endforeach()
     amity_test(local_activity_step_test
-        SOURCES "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/local_activity_step_test.cpp"
+        SOURCES "${T}/local_activity_step_test.cpp"
         INCLUDES ${hub_includes}
-        LIBS amity_model
+        LIBS hub_objects amity_model
         SCENARIOS settings-commit ipc-full ipc-slots fifo-full-drop wires-full-drop display-other-adapter source-other-adapter reaction-frame
             authority-loss authority-kept lookup-waiter-first lookup-step-first route-policy audio-key-released audio-key-held
             audio-key-held-deferred press-lookup-keys press-lookup-repair press-lookup-selection
             lookup-choice-same lookup-choice-other lookup-choice-no-source lookup-choice-off lookup-choice-repair)
     amity_test(source_policy_wire_test
-        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/source_policy_wire_test.cpp"
+        SOURCES "${T}/source_policy_wire_test.cpp"
         INCLUDES ${hub_includes}
-        LIBS amity_model
+        LIBS wire_objects amity_model
         SCENARIOS current-at-once display-asks-questions source-announces-itself source-announces-itself-during-lookup one-amity
             two-isolating-adapters two-amities foreign-player no-cec-source)
     target_compile_options(source_policy_wire_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(scan_command_test
-        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/scan_command_test.cpp"
+        SOURCES "${T}/scan_command_test.cpp"
         INCLUDES ${hub_includes}
-        LIBS amity_model
+        LIBS wire_objects amity_model
         SCENARIOS start off before-the-first-scan-ends off-at-boot no-address-left held-volume another-tv volume-at-boot
             unused-ports settings-after-off activity-after-off off-replaced)
     target_compile_options(scan_command_test PRIVATE -O2) # Minutes of modelled wire time.
     amity_test(source_theft_wire_test
-        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/source_theft_wire_test.cpp"
+        SOURCES "${T}/source_theft_wire_test.cpp"
         INCLUDES ${hub_includes}
-        LIBS amity_model
+        LIBS wire_objects amity_model
         SCENARIOS one-theft two-thieves adapters-without-ids source-heard-twice path-through-two-adapters display-is-the-switch
             switch-ahead-of-an-adapter switch-shares-its-name same-name-on-another-wire display-shows-something-else
             displays-on-one-receiver adapter-takes-over-an-address two-players-on-one-input receiver-announces-itself
@@ -111,42 +120,42 @@ if(AMITY_TEST_TIER STREQUAL standalone)
             source-without-an-address)
     target_compile_options(source_theft_wire_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(main_reboot_member_test
-        SOURCES "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/main_reboot_member_test.cpp"
+        SOURCES "${T}/main_reboot_member_test.cpp"
         INCLUDES ${hub_includes}
-        LIBS amity_model
+        LIBS hub_objects amity_model
         SCENARIOS one-adapter one-adapter-hold two-adapters unreferenced-adapter roster-only reselect-after-forced-standby
             member-settings shared-after-forced-standby reboot-mid-recipe standby-after-reboot unconfigured-context dropped-equipment
             outage-keeps-activity release-before-adoption context-during-repair connection-lost-before-start)
     amity_test(shared_equipment_test
-        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/shared_equipment_test.cpp"
+        SOURCES "${T}/shared_equipment_test.cpp"
         INCLUDES ${hub_includes}
-        LIBS amity_model
+        LIBS wire_objects amity_model
         SCENARIOS one-tv-one-amity one-tv-two-amities several-adapters receiver-ahead-and-behind started-soon-after tv-and-projector
             two-rooms what-shows-one-wire identical-receivers twice-in-one-activity repeated member-returns off-while-member-away adapter-moves remembered
             evidence-lost edited remembered-name-not-saved on-again-soon selected-twice main-restarts chosen-before-member-is-back member-removed)
     target_compile_options(shared_equipment_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(address_claim_test
-        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/address_claim_test.cpp"
+        SOURCES "${T}/address_claim_test.cpp"
         INCLUDES ${hub_includes}
-        LIBS amity_model
+        LIBS wire_objects amity_model
         SCENARIOS one-display display-gets-power nothing-attached plugged-in-later used-while-claiming displays-on-one-receiver
             every-adapter-knows-the-display introduced-before-the-scan asked-before-the-address display-line-in-use devices-talk-to-each-other each-device-asked-once tv-called-tv separate-displays falls-quiet isolating-adapters-fall-quiet
             timer-held-up-in-a-claim timer-held-up-in-a-scan answer-lost-in-a-scan line-busy-in-a-claim line-busy-in-a-scan line-busy-between-two-polls
             polls-repeated-with-an-end)
     target_compile_options(address_claim_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(osd_name_test
-        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/osd_name_test.cpp"
+        SOURCES "${T}/osd_name_test.cpp"
         INCLUDES ${hub_includes}
-        LIBS amity_model
+        LIBS wire_objects amity_model
         SCENARIOS its-hostname every-adapter-has-it renamed-while-running becomes-the-main display-falls-quiet asked-before-the-name not-known-yet
             asked-by-the-scan silent-in-a-scan address-of-an-amity-that-left no-amity-replaces-another device-with-the-name-of-an-amity theft-waits-for-the-vendor-id
             announced-while-off request-before-the-vendor-id answer-before-the-vendor-id switch-told-before-the-vendor-id
             address-waits-for-the-vendor-id activity-with-such-a-device reported-by-another-amity)
     target_compile_options(osd_name_test PRIVATE -O2) # Hours of modelled wire time.
     amity_test(adapter_address_test
-        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/adapter_address_test.cpp"
+        SOURCES "${T}/adapter_address_test.cpp"
         INCLUDES ${hub_includes}
-        LIBS amity_model
+        LIBS wire_objects amity_model
         SCENARIOS found-by-a-start announced-later player-before-receiver corrected-report stays-after-detection during-an-activity source-ahead-of-the-adapter
             on-an-added-amity guess-of-another-adapter receiver-stays several-consoles receiver-later console-wakes one-receiver-through-two-adapters
             display-without-address two-displays-without-address default-withdrawn-during-an-activity default-in-use)
@@ -178,9 +187,9 @@ if(AMITY_TEST_TIER STREQUAL standalone)
         INCLUDES "${T}/cec_runtime_fakes" "${C}/amity_system/include" "${C}/cec/include")
 
     amity_test(lost_collision_test
-        SOURCES "${C}/cec/engine.cpp" "${C}/amity_hub/hub.cpp" "${C}/amity_hub/hub_service.cpp" "${T}/lost_collision_test.cpp"
+        SOURCES "${T}/lost_collision_test.cpp"
         INCLUDES ${hub_includes}
-        LIBS amity_model
+        LIBS wire_objects amity_model
         SCENARIOS held-volume power-on scan)
     target_compile_options(lost_collision_test PRIVATE -O2) # Minutes of modelled wire time.
 

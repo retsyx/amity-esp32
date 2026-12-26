@@ -17,6 +17,7 @@
 #include "freertos/task.h"
 #include <algorithm>
 #include <cassert>
+#include <csetjmp>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -89,8 +90,18 @@ template<class Service> esp_err_t fixture_start(Service& service,int front,int b
 struct FakeQueue { unsigned capacity; size_t item_size; std::deque<std::vector<unsigned char>> items; };
 struct FakeSemaphore { unsigned capacity, count; bool pump_owner = false; };
 struct FakeTask { TaskFunction_t entry; void *context; };
-struct StopWorker {};
 static FakeTask *latest_task;
+// The owner's task never returns. A pass ends where the task waits for its next
+// command, which leaves nothing behind that needs a destructor. An exception
+// would do the same, but takes longer than the rest of an idle pass.
+struct TaskPass { std::jmp_buf end; TaskPass *outer; };
+static TaskPass *task_pass;
+[[noreturn]] static void end_task_pass() { assert(task_pass); std::longjmp(task_pass->end, 1); }
+static void run_task() {
+    TaskPass pass; pass.outer = task_pass; task_pass = &pass;
+    if (!setjmp(pass.end)) { latest_task->entry(latest_task->context); assert(false); }
+    task_pass = task_pass->outer;
+}
 static int worker_receives = -1;
 static bool fixture_present = false;
 static std::function<uint8_t(int)> fixture_peer_address;
@@ -142,9 +153,9 @@ int xQueueSend(QueueHandle_t q, const void *item, unsigned) {
     q->items.emplace_back(bytes, bytes + q->item_size); return pdTRUE;
 }
 int xQueueReceive(QueueHandle_t q, void *item, unsigned wait) {
-    if (worker_receives == 0) throw StopWorker{};
+    if (worker_receives == 0) end_task_pass();
     if (q->items.empty()) {
-        if (idle_passes == 0) throw StopWorker{};
+        if (idle_passes == 0) end_task_pass();
         if (idle_passes > 0) --idle_passes;
         idle_waits.push_back(wait);
         if (fixture_delay) fixture_delay();
@@ -166,7 +177,7 @@ int xSemaphoreTake(SemaphoreHandle_t s, unsigned wait) {
         const auto previous = worker_receives, previous_idle = idle_passes;
         for (unsigned pass = 0; pass < fixture_reply_passes && !s->count; ++pass) {
             worker_receives = 1; idle_passes = 1;
-            try { latest_task->entry(latest_task->context); assert(false); } catch (const StopWorker&) {}
+            run_task();
         }
         worker_receives = previous; idle_passes = previous_idle;
     }
@@ -188,12 +199,12 @@ void vTaskDelay(unsigned ticks) { fixture_time += ticks * 1000; if (fixture_dela
 int64_t esp_timer_get_time() { return fixture_time += fixture_tick; }
 [[maybe_unused]] static void run_one_command() {
     worker_receives = 1;
-    try { latest_task->entry(latest_task->context); assert(false); } catch (const StopWorker &) {}
+    run_task();
     worker_receives = -1;
 }
 [[maybe_unused]] static void run_idle(unsigned iterations) {
     idle_passes = static_cast<int>(iterations); idle_waits.clear();
-    try { latest_task->entry(latest_task->context); assert(false); } catch (const StopWorker &) {}
+    run_task();
     idle_passes = -1;
 }
 [[maybe_unused]] static void fixture_finish_discovery(amity::HubService &hub, uint32_t after_generation = 0) {
